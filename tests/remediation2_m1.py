@@ -186,10 +186,42 @@ class Transactions(HubCase):
             with self.assertLogs("agent_room", "ERROR"), self.assertRaisesRegex(HubError, f"failed to start \\({error}\\)"):
                 await self.hub.start_agent(a)
             self.assertEqual((self.hub.launches, self.hub.tokens, self.hub.adapters, self.state(a)), ({}, {}, {}, "stopped"))
+            if factory is not none:  # the reason names the error's type, never its text
+                self.assertEqual(self.hub.agent(a)["state_reason"], f"start failed ({error})")
         self.assertEqual((self.fakes["a"].stopped, self.fakes["a"].turns), (True, []))  # never verified, so never delivered to
         self.hub.db.execute("DROP TRIGGER no_idle")
         await self.hub.start_agent(a)  # and none of it is in the way of a good start
         self.assertEqual((self.state(a), len(self.fakes["a"].turns)), ("running", 1))
+
+    async def test_a_write_that_stored_nothing_is_a_failed_write(self):
+        """R17 class: an insert that stored no row hands back no other row's id, and an update that changed nothing is not done."""
+        a = await self.agent("a")
+        b = await self.agent("b")
+        desk, token = self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
+        self.hub.add_profile("antigravity", "me")
+        first, rid = await self.ask(a, command="review")
+        ignore = lambda name, event: self.hub.db.execute(
+            f"CREATE TEMP TRIGGER {name} BEFORE {event} BEGIN SELECT RAISE(IGNORE); END")
+        for table in ("permission_requests", "messages", "permission_rules", "provider_locks"):
+            ignore("skip_" + table, f"INSERT ON {table}")
+        ignore("skip_agents", "UPDATE ON agents")
+        with self.assertLogs("agent_room", "ERROR"):  # b's request is not stored, so it does not exist: not under a's id either
+            self.assertEqual(await self.answer(b, "Bash", {"command": "other"}), (False, "denied: broker error"))
+        self.assertEqual(list(self.hub.pending), [rid])
+        for call, args in ((self.hub.add_rule, ("global", None, "Bash", "ls", "allow")), (self.hub.revoke_attach_token, (desk,)),
+                           (self.hub.issue_attach_token, (desk,)), (self.hub.lock_provider, ("antigravity", "me"))):
+            with self.assertRaises(sqlite3.IntegrityError, msg=call.__name__):
+                call(*args)
+        with self.assertRaises(sqlite3.IntegrityError):
+            await self.hub.post(self.room, None, ["b"], "to nobody")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.hub.decide(rid, True, remember="global")  # its rule cannot be stored, so neither is the decision
+        self.assertEqual(await first, (False, "denied: the decision could not be stored"))
+        for name in ("permission_requests", "messages", "permission_rules", "provider_locks", "agents"):
+            self.hub.db.execute("DROP TRIGGER skip_" + name)
+        self.assertEqual((self.hub.agent_for_token(token)["name"], self.fakes["b"].turns), ("desk", []))  # nothing was revoked or sent
+        self.assertEqual([self.q(f"SELECT COUNT(*) FROM {t}")[0][0] for t in ("permission_rules", "messages", "deliveries")], [0] * 3)
+        self.assertEqual(self.q("SELECT COUNT(*) FROM provider_locks WHERE provider='antigravity'")[0][0], 0)
 
     async def test_what_belongs_together_is_stored_together(self):
         """R01 class: an event and its effect, a credit and its turn, an attached agent and its token."""
@@ -204,6 +236,10 @@ class Transactions(HubCase):
             await fake.emit({"type": "text", "text": "an answer"})  # logged, not raised into the adapter
         self.hub.db.execute("DROP TRIGGER no_message")
         self.assertEqual(events(), stored)  # no event on record without the message it produced
+        await until(lambda: a not in self.hub.launches)  # and the hub ended the launch it could not keep a record of
+        self.assertEqual((self.state(a), self.hub.agent(a)["state_reason"]), ("stopped", "storage failure (IntegrityError)"))
+        await self.hub.start_agent(a)
+        fake = self.fakes["a"]
 
         self.hub.db.execute(f"CREATE TEMP TRIGGER no_turn BEFORE UPDATE OF state ON agents WHEN new.state='running' {ABORT}")
         with self.assertLogs("agent_room", "ERROR"):
@@ -256,6 +292,74 @@ class Reservation(HubCase):
         await self.hub.close()
         self.assertEqual((fake.stopped, self.hub.launches), (True, {}))
         self.hub = Hub(self.dir, self.factory)
+
+    async def test_deleting_the_lock_file_does_not_admit_a_second_hub(self):
+        """M02 class: the home itself is locked, so a lock file that is deleted and made again changes nothing."""
+        await self.agent("a")
+        os.unlink(Path(self.dir) / "hub.lock")
+        with self.assertRaisesRegex(HubError, "already owns"):
+            Hub(self.dir, Held)
+        self.assertEqual(self.state(1), "idle")  # the running hub's state was not reset
+
+    async def test_an_allow_is_not_handed_to_a_launch_that_was_fenced_meanwhile(self):
+        """R02 class: the fence also covers an answer that was decided but not yet handed over."""
+        a = await self.agent("a")
+        task, rid = await self.ask(a, command="make")
+        self.hub.decide(rid, True)  # decided and stored, the waiter has not run yet
+        await self.fakes["a"].emit({"type": "violation", "detail": "fixture"})
+        self.assertEqual(await task, (False, "agent refused"))
+        self.assertEqual(self.q("SELECT status FROM permission_requests")[0][0], "expired")  # on record as never delivered
+
+    async def test_a_stop_that_ends_in_cancellation_is_a_failed_stop(self):
+        """R03 class: whatever a stop does other than return, the launch is kept and the stop can be retried."""
+        a = await self.agent("a")
+        fake = self.fakes["a"]
+
+        async def cancelled():
+            raise asyncio.CancelledError
+
+        fake.stop, stop = cancelled, fake.stop
+        with self.assertLogs("agent_room", "ERROR"), self.assertRaisesRegex(HubError, "did not confirm"):
+            await self.hub.stop_agent(a)
+        self.assertEqual((self.state(a), a in self.hub.launches), ("stopping", True))
+        fake.stop = stop
+        await self.hub.stop_agent(a)
+        self.assertEqual((self.state(a), a in self.hub.launches, fake.stopped), ("stopped", False, True))
+
+    async def test_an_adapter_that_ignores_cancellation_is_stopped_and_never_goes_live(self):
+        """R03, R14 class: the hub does not depend on an adapter honouring a cancellation."""
+        gate = asyncio.Event()
+        self.addCleanup(gate.set)  # whatever happens, the fixture's start ends with the test
+
+        class Deaf(Held):
+            async def start(self, **kwargs):
+                report = await FakeAdapter.start(self, **kwargs)
+                while not gate.is_set():
+                    try:
+                        await gate.wait()
+                    except asyncio.CancelledError:
+                        pass  # against the contract: a start may be cancelled at any await
+                return report
+
+        self.adapter = Deaf
+        a = await self.agent("a", start=False)
+        starting = asyncio.create_task(self.hub.start_agent(a))
+        await until(lambda: "a" in self.fakes)
+        with patch.object(hub_module, "STOP_TIMEOUT", 0.05):
+            await asyncio.wait_for(self.hub.stop_agent(a), 5)  # the stop is not held up by a start that will not unwind
+        self.assertEqual((self.fakes["a"].stopped, self.state(a)), (True, "stopped"))
+        gate.set()
+        with self.assertRaisesRegex(HubError, "halted while starting"):
+            await starting
+        gate.clear()
+        starting = asyncio.create_task(self.hub.start_agent(a))
+        await asyncio.sleep(0.05)
+        starting.cancel()  # swallowed by the adapter, which then reports correct settings
+        await asyncio.sleep(0.05)
+        gate.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await starting
+        self.assertEqual((self.state(a), a in self.hub.adapters, self.fakes["a"].stopped), ("stopped", False, True))
 
     async def test_only_an_agent_without_a_launch_can_be_confirmed_by_hand(self):
         """R03: while the hub holds the handle, the way to release the account is to stop the agent."""
@@ -601,6 +705,51 @@ class RoomPolicy(ServerCase):
         self.assertNotEqual(await self.status("gate", mine), 401)  # control: one header is accepted
 
 
+class TwoPartBody(httpx2.AsyncClient):
+    """Sends the body of a tools/call request in two parts; the second waits for `release`."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.first_part_sent, self.release = asyncio.Event(), asyncio.Event()
+
+    def build_request(self, method, url, **kwargs):
+        payload = kwargs.get("json")
+        if isinstance(payload, dict) and payload.get("method") == "tools/call":
+            raw = json.dumps(kwargs.pop("json")).encode()
+
+            async def body():
+                yield raw[:1]
+                self.first_part_sent.set()
+                await self.release.wait()
+                yield raw[1:]
+
+            kwargs["content"] = body()
+            kwargs["headers"] = {**(kwargs.get("headers") or {}), "content-type": "application/json"}
+        return super().build_request(method, url, **kwargs)
+
+
+class ServerShutdown(ServerCase):
+    async def test_a_request_in_flight_when_the_server_stops_cannot_hold_it_open(self):
+        """M01 class: an approval that starts to wait only after the server began to stop is denied as well."""
+        await self.agent("a")
+        headers = {"Authorization": f"Bearer {self.fakes['a'].token}"}
+        async with TwoPartBody(headers=headers, timeout=None, trust_env=False) as http:
+            async def ask():
+                async with Client(streamable_http_client(f"{self.hub.base_url}/mcp/gate", http_client=http)) as client:
+                    await client.list_tools()
+                    result = await client.call_tool("permission_prompt", {"tool_name": "Bash", "input": {"command": "make"}})
+                return json.loads("".join(getattr(c, "text", "") for c in result.content))
+
+            call = asyncio.create_task(ask())
+            await asyncio.wait_for(http.first_part_sent.wait(), 5)  # accepted by the server, body incomplete
+            self.server.should_exit = True
+            await until(lambda: not self.server.servers[0].is_serving())  # it has denied what waited and stopped listening
+            http.release.set()  # only now does the request reach the gate
+            await asyncio.wait_for(asyncio.shield(self.server_task), 5)
+            self.assertEqual(await asyncio.wait_for(call, 5), {"behavior": "deny", "message": "server shutting down"})
+        self.assertEqual(self.hub.pending, {})
+
+
 class Boundary(HubCase):
     """R04, R12, R15: nothing a caller supplies is stored or shown unscrubbed, on any path."""
     adapter = Held
@@ -935,6 +1084,19 @@ class Budget(HubCase):
         self.assertEqual((self.budget(), self.q("SELECT state FROM deliveries")[0][0]), ((1, 0), "queued"))
         self.assertEqual([m["text"] for m in self.hub.read_messages(desk)["messages"]], ["from a peer"])
         self.assertEqual(self.budget(), (0, 0))
+
+    async def test_a_turn_whose_record_failed_is_not_sent_to_the_same_launch_again(self):
+        """R16 class: at-least-once allows a duplicate after a restart, not a resend at every idle."""
+        a = await self.agent("a")
+        fake = self.fakes["a"]
+        self.hub.db.execute(f"CREATE TEMP TRIGGER no_mark BEFORE UPDATE ON deliveries {ABORT}")
+        with self.assertLogs("agent_room", "ERROR"):
+            await self.send(None, ["a"], "once")
+            await asyncio.sleep(0.2)  # the turn runs and the agent goes idle, more than once if it is sent again
+        self.hub.db.execute("DROP TRIGGER no_mark")
+        self.assertEqual((len(fake.turns), self.q("SELECT state FROM deliveries")[0][0]), (1, "queued"))
+        await fake.emit({"type": "state", "state": "idle"})  # the next opportunity records it, and sends nothing
+        self.assertEqual((len(fake.turns), self.q("SELECT state FROM deliveries")[0][0]), (1, "delivered"))
 
     async def test_a_room_is_never_paused_while_it_has_credit(self):
         """R07: the invariant itself, in the hub's paths and in the database."""

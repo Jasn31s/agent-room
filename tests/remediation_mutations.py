@@ -2,11 +2,13 @@
 
     uv run --locked python -m tests.remediation_mutations            # every case
     uv run --locked python -m tests.remediation_mutations H01a M02   # some cases
+    MUTATION_JOBS=4 uv run --locked python -m tests.remediation_mutations   # several cases at a time
 
 Same method as tests/audit_mutations.py: a subprocess replaces one source fragment in memory (no
-file is rewritten) and runs one suite. Every case is run against each of the three suites. A suite
+file is rewritten) and runs one suite. Every case is run against each of the five suites. A suite
 that hangs under a mutation counts as having noticed it and is reported as "hung". The run fails if
-a fragment no longer matches exactly once, or if no suite notices a case.
+a fragment no longer matches exactly once, or if no suite notices a case. Run it one case at a time
+for a result to rely on: under load a timing-sensitive test can fail for no other reason.
 """
 import importlib
 import os
@@ -14,9 +16,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-SUITE_TIMEOUT = 30  # seconds; unmutated, the slowest suite takes about five
+SUITE_TIMEOUT = 60  # seconds; unmutated, the slowest suite takes about nine
 
 # label (the finding it belongs to), module, fragment, replacement
 CASES = [
@@ -44,7 +47,9 @@ CASES = [
     ("H05c", "hub", "elif not current.verified:", "elif False:"),
     ("H05d", "hub", "if not (launch and launch.verified and not launch.halted):\n                problem",
      "if False:\n                problem"),
-    ("XCMD", "hub", "        if extras:\n", "        if False:\n"),
+    ("XCMD", "hub", """return json.dumps({k: v for k, v in clean.items()
+                           if k not in COMMAND_LABELS and not (k in COMMAND_FLAGS and v is False)}, sort_keys=True)""",
+     "return json.dumps({field: clean[field]}, sort_keys=True)"),
     # --- credential protection and safe event persistence
     ("H09a", "hub", "scrub(note)[:NOTE_LIMIT]", "note[:NOTE_LIMIT]"),
     ("H09b", "hub", 'f"start failed ({type(e).__name__})"', 'f"start failed ({e})"'),
@@ -64,8 +69,7 @@ CASES = [
     ("H06a", "hub", "if not launch.halted:  # else a stop", "if False:  # else a stop"),
     ("H06b", "hub", "if launch.halted or self.launches.get(agent_id) is not launch:", "if False:"),
     ("H07a", "hub", "launch.ending = None  # the handle is kept", "self.launches.pop(launch.agent_id, None)  # the handle is kept"),
-    ("H07b", "hub", 'running = sorted(a["name"] for a in map(self.agent, self.launches) if a["provider"] == provider)',
-     "running = []"),
+    ("H07b", "hub", "running = self._unconfirmed(provider)", "running = []"),
     ("H08a", "hub", "self.tokens.pop(launch.token_hash, None)", "pass"),
     ("H08b", "hub", "if self.adapters.get(launch.agent_id) is launch.adapter:", "if False:"),
     ("M01a", "hub", 'exits = [self._end(launch, "stopped", "hub shutting down") for launch in list(self.launches.values())]',
@@ -87,8 +91,99 @@ CASES = [
     ("L01", "hub", 'if sender_id is not None and self.agent(sender_id)["room_id"] != room_id:', "if False:"),
     ("L02", "hub", "if size(PEER_REASONING_CHARS) <= PEER_REASONING_CHARS:", "if True:"),
     ("L03", "hub", "if type(auto_turn_budget) is not int or not 1 <= auto_turn_budget <= MAX_BUDGET:", "if False:"),
+    # ===== second remediation (M1_REMEDIATION_2.md) =====
+    # --- transaction integrity: grant after commit, revoke before write
+    ("R01a", "hub", """            yield
+            self.db.execute("COMMIT")
+        except BaseException:
+            try:
+                if self.db.in_transaction:  # SQLite has already rolled back after some errors
+                    self.db.execute("ROLLBACK")
+            finally:
+                if self.db.in_transaction:
+                    self._quarantine()
+            raise""", """            yield
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        self.db.execute("COMMIT")"""),
+    ("R01b", "hub", "                if self.db.in_transaction:\n                    self._quarantine()",
+     "                if False:\n                    self._quarantine()"),
+    ("R01c", "hub", "with self._tx():  # an attached agent and its first token", "if True:  # an attached agent and its first token"),
+    ("R01d", "hub", "with self._tx():  # the event and what it changes", "if True:  # the event and what it changes"),
+    ("R01e", "hub", "with self._tx():  # the credit and the turn it pays for", "if True:  # the credit and the turn it pays for"),
+    ("R01f", "hub", "with self._tx():  # what is handed over", "if True:  # what is handed over"),
+    ("R17a", "hub", "if not self._record(rid, allowed, reason, by) and allowed:",
+     "if self._record(rid, allowed, reason, by) and False:"),
+    ("R17b", "hub", "if cursor.rowcount != rows:", "if False:"),
+    ("R02a", "hub", 'log.error("storage: could not record %s (%s)", what, type(e).__name__)',
+     'log.error("storage: could not record %s (%s)", what, type(e).__name__); raise'),
+    ("R02b", "hub", "            self._settle_unrecorded()\n            a = self.agent(agent_id)", "            a = self.agent(agent_id)"),
+    ("R02c", "hub", 'self._end(current, "stopped", f"storage failure ({type(e).__name__})")', "pass"),
+    ("R02d", "hub", "if allowed and launch.halted:", "if False:"),
+    ("R14a", "hub", """        try:  # one cleanup scope from registration on: whatever fails in it ends the launch through _end()
+            self._set_state(agent_id, "starting", exit_confirmed=0)  # the account is reserved before a process exists
+""", """        self._set_state(agent_id, "starting", exit_confirmed=0)
+        try:
+"""),
+    ("R14b", "hub", "if asyncio.current_task().cancelling():  # our caller was cancelled and the adapter swallowed it",
+     "if False:  # our caller was cancelled and the adapter swallowed it"),
+    # --- lifecycle ownership and the durable reservation
+    ("R03a", "hub", "if self.launches:  # a stop failed", "if False:  # a stop failed"),
+    ("R03b", "hub", '"WHERE p.provider=? AND NOT a.exit_confirmed ORDER BY a.name"',
+     """"WHERE p.provider=? AND a.state IN ('starting','idle','running','stopping') ORDER BY a.name\""""),
+    ("R03c", "hub", 'unconfirmed = agent_id in self.launches or not a["exit_confirmed"]', "unconfirmed = agent_id in self.launches"),
+    ("R03d", "hub", 'self._set_state(agent_id, "starting", exit_confirmed=0)', 'self._set_state(agent_id, "starting")'),
+    ("R03e", "hub", "if not isinstance(e, (Exception, asyncio.CancelledError)) or asyncio.current_task().cancelling():",
+     "if not isinstance(e, Exception):"),
+    ("R03f", "hub", 'for path, flags in ((home, os.O_RDONLY), (home / "hub.lock", os.O_RDWR)):',
+     'for path, flags in ((home / "hub.lock", os.O_RDWR),):'),
+    ("R03g", "hub", "await asyncio.wait(owned, timeout=STOP_TIMEOUT)", "await asyncio.gather(*owned, return_exceptions=True)"),
+    ("R16a", "hub", "owned = [t for t in (launch.starter, launch.delivery) if t]", "owned = [t for t in (launch.starter,) if t]"),
+    ("R16b", "hub", "del self._delivering[launch]  # at once", "pass  # at once"),
+    ("R16c", "hub", 'launch.accepted.update(r["id"] for r in rows)', "pass"),
+    ("M01c", "server", "        async def deny():  # again and again: a request that was in flight may only now begin to wait\n            while True:",
+     "        async def deny():  # again and again: a request that was in flight may only now begin to wait\n            for _ in range(1):"),
+    # --- one policy, one classification, one identity
+    ("R08a", "hub", "if k not in COMMAND_LABELS and not (k in COMMAND_FLAGS and v is False)}, sort_keys=True)",
+     "if k not in COMMAND_LABELS and v is not False and v is not None}, sort_keys=True)"),
+    ("R08b", "hub", """return json.dumps({k: v for k, v in clean.items()
+                           if k not in COMMAND_LABELS and not (k in COMMAND_FLAGS and v is False)}, sort_keys=True)""",
+     """extras = {k: v for k, v in clean.items() if k != field and k not in COMMAND_LABELS and v is not False and v is not None}
+        return json.dumps({field: clean[field], **extras}, sort_keys=True) if extras else clean[field]"""),
+    ("R09", "hub", 'if tool.startswith("mcp__") and not MCP_TOOL.fullmatch(tool):', "if False:"),
+    ("R10a", "hub", "isinstance(k, str) and k.strip() and type(v)", "isinstance(k, str) and type(v)"),
+    ("R10b", "hub", "and (type(v) is not str or v.strip()) for k, v", 'and v != "" for k, v'),
+    ("R13a", "hub", "if sender_id is not None:  # an agent's message is a room tool call",
+     "if False:  # an agent's message is a room tool call"),
+    ("R13b", "hub", "if ruled and ruled[0] is True:", "if True:"),
+    ("R13c", "hub", 'a = self._permit(self.agent(agent_id), "read_messages", {"include_reasoning": include_reasoning})',
+     "a = self.agent(agent_id)"),
+    ("R13d", "hub", "tool_input = {k: v for k, v in tool_input.items() if v is not None and v is not False}", "pass"),
+    ("R13e", "server", 'auth = sent[0].decode("latin-1") if len(sent) == 1 else ""', 'auth = sent[-1].decode("latin-1") if sent else ""'),
+    ("H02f", "hub", '_SLASHES = re.compile(r"/(?:\\.?/)+")', '_SLASHES = re.compile(r"(?!)")'),
+    # --- the storage boundary
+    ("R04a", "sanitize", "if _counter(k)}", "if isinstance(k, str)}"),
+    ("R04b", "hub", "(state, _reason(reason), exit_confirmed, agent_id)", "(state, reason, exit_confirmed, agent_id)"),
+    ("R04c", "hub", "        reason = _reason(reason)\n        fut = self.pending.pop(rid, None)", "        fut = self.pending.pop(rid, None)"),
+    ("R04d", "hub", "return isinstance(text, str) and scrub(text) == text", "return isinstance(text, str)"),
+    ("R05a", "sanitize", "elif label in _ENVELOPES:", "else:"),
+    ("R05b", "sanitize", "in _RAW_REASONING_UPDATES:\n        return\n", "in _RAW_REASONING_UPDATES and False:\n        return\n"),
+    ("R05c", "sanitize", "if not isinstance(o, dict) or depth >= MAX_DEPTH:", "if not isinstance(o, dict):"),
+    ("R05d", "sanitize", "except (_RawReasoning, RecursionError):", "except _RawReasoning:"),
+    ("R06", "sanitize", "if isinstance(counts, dict):", "if True:"),
+    ("R11", "hub", "return os.path.abspath(os.path.join(home, os.path.expanduser(path)))", "return path"),
+    ("R12", "hub", 'if self._db is None:\n            raise HubError("the hub is closed")',
+     'if False:\n            raise HubError("the hub is closed")'),
+    ("R15", "hub", '"scrub": (1, lambda text: text if text is None else scrub(str(text)))', '"scrub": (1, lambda text: text)'),
+    # --- one account for the budget
+    ("R07a", "hub", '"UPDATE rooms SET auto_turns_left=MIN(auto_turns_left+1, auto_turn_budget), paused=0 "',
+     '"UPDATE rooms SET auto_turns_left=MIN(auto_turns_left+1, auto_turn_budget) "'),
+    ("R07b", "hub", "for agent_id in sorted(self._held.pop(room_id, ())):", "for agent_id in ():"),
+    ("R07c", "hub", "for agent_id in sorted(self._held.pop(room_id, ())):", "for agent_id in self._members(room_id):"),
 ]
-SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.remediation_m1"}
+SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.remediation_m1",
+          "reverification": "tests.reverification_m1", "remediation2": "tests.remediation2_m1"}
 
 
 def run_suite(label, suite):
@@ -136,13 +231,13 @@ if __name__ == "__main__":
         sys.exit(0)
     labels = sys.argv[1:] or [case[0] for case in CASES]
     survived = broken = 0
-    for label in labels:
-        where, seen = run_case(label)
-        noticed = any(not outcome.startswith(("0/", "ERROR")) for outcome in seen.values())
-        failed_to_run = any(outcome.startswith("ERROR") for outcome in seen.values())
-        survived += not noticed and not failed_to_run
-        broken += failed_to_run
-        verdict = "ERROR" if failed_to_run else "detected" if noticed else "SURVIVED"
-        print(f"{label:5} {where:15} {verdict:9} " + "  ".join(f"{s} {o}" for s, o in seen.items()), flush=True)
+    with ThreadPoolExecutor(int(os.environ.get("MUTATION_JOBS", "1"))) as pool:
+        for label, (where, seen) in zip(labels, pool.map(run_case, labels)):
+            noticed = any(not outcome.startswith(("0/", "ERROR")) for outcome in seen.values())
+            failed_to_run = any(outcome.startswith("ERROR") for outcome in seen.values())
+            survived += not noticed and not failed_to_run
+            broken += failed_to_run
+            verdict = "ERROR" if failed_to_run else "detected" if noticed else "SURVIVED"
+            print(f"{label:5} {where:15} {verdict:9} " + "  ".join(f"{s} {o}" for s, o in seen.items()), flush=True)
     print(f"{len(labels)} cases: {len(labels) - survived - broken} detected, {survived} survived, {broken} could not run")
     sys.exit(1 if survived or broken else 0)

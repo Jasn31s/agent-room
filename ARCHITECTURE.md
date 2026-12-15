@@ -1,8 +1,10 @@
 # Agent Room V1 — Architecture
 
 Status: 2026-12-15. M1 is implemented. It failed an independent audit ([AUDIT_M1.md](AUDIT_M1.md)),
-has been corrected ([M1_REMEDIATION.md](M1_REMEDIATION.md)) and now awaits independent
-re-verification: it is not accepted yet. M2–M5 are design only. Nothing here has been run against
+was corrected ([M1_REMEDIATION.md](M1_REMEDIATION.md)), failed re-verification
+([M1_REVERIFICATION.md](M1_REVERIFICATION.md)) and has been corrected again
+([M1_REMEDIATION_2.md](M1_REMEDIATION_2.md)). It awaits independent re-verification and is not
+accepted yet. M2–M5 are design only. Nothing here has been run against
 a logged-in CLI or a model. [Appendix A](#appendix-a--what-was-verified-and-how) sorts every vendor
 claim into three groups: checked against the real binary in the cloud, read in vendor docs
 only, or still to be confirmed on the Mac once Remote Control is connected.
@@ -142,10 +144,17 @@ What the hub relies on, and every adapter must honour:
 - **`send`** returning means the CLI accepted the turn. Raising means it definitely did not: the
   hub keeps the messages queued and returns the turn credit (§4). An adapter that cannot tell
   which happened must end the launch (emit `exit`) rather than guess.
-- **`stop`** returns only when the process is gone. If it raises, the hub keeps the launch, its
-  handle and its account reservation, and the stop can be retried (§6).
+- **`stop`** returns only when the process is gone. If it does anything else (raises, is
+  cancelled, does not return before a shutdown gives up), the hub keeps the launch, its handle
+  and its account reservation, and the stop can be retried (§6). It must be safe to call more
+  than once, and on an adapter whose `start` never ran or did not finish.
 - **`emit`** arrives already bound to the launch. Events from a launch that has been stopped,
   refused or replaced are ignored, so a process that outlives its stop cannot affect the next one.
+  It never raises a storage failure into the adapter: the hub ends a launch it cannot keep a
+  record of.
+- The hub does not depend on an adapter honouring these rules. A `start` or `send` that ignores
+  its cancellation is waited for only briefly before `stop` is called, and a start that swallowed
+  its caller's cancellation never goes live.
 
 Normalized events: `session` (provider session id), `state` (`idle` / `running`), `text`,
 `reasoning` (text the adapter states is a provider summary), `usage`, `violation` (§9), `exit`,
@@ -360,9 +369,10 @@ Each agent has an inbox (its `queued` deliveries). Sending and delivering are se
 - **Sending** stores the message, one delivery per recipient and, for a human message, the
   budget reset, in one transaction, then returns the message id. A recipient named twice counts
   once. A sender must be a member of the room it posts in.
-- **Delivering** is done by one task per recipient, which owns the acknowledgement. The sender
-  yields to that task once and never waits for it, so a recipient that is slow to acknowledge,
-  or that fails, cannot hold a sender up.
+- **Delivering** is done by one task per recipient launch, which owns the acknowledgement. The
+  sender yields to that task once and never waits for it, so a recipient that is slow to
+  acknowledge, or that fails, cannot hold a sender up. The task belongs to the launch, not to the
+  agent: ending the launch ends it, and the agent's next launch starts its own.
 
 The delivery task applies one rule:
 
@@ -375,7 +385,9 @@ The delivery task applies one rule:
 If the CLI does not accept a delivery, the messages stay queued, the agent goes back to idle and
 the turn credit is returned, unless a human reset the budget in the meantime. They are offered
 again at the next opportunity: a new message, the next idle, or a resume. A turn sent to a launch
-that is being stopped is not counted as delivered; the next start receives it.
+that is being stopped is not counted as delivered; the next start receives it. One rule covers
+every case: a credit is spent only by a turn that is recorded as delivered. The credit, the
+`running` state and, for a pull, the hand-over itself are one transaction.
 
 An agent can also pull early with `read_messages`, which marks those deliveries delivered.
 Attached sessions (§3.4) are never pushed to; they only pull.
@@ -411,6 +423,11 @@ pulled with `read_messages`: one policy for both. With no credit left the room p
 messages stay queued, pulls do not return them, and the UI asks the human to continue. Messages
 from the human are never held. A human message, or an explicit resume, resets the budget and
 wakes every idle inbox in the room, not only the one addressed. This is the only cost control in V1.
+
+A paused room has no credit left; the database enforces that too. So a credit that comes back
+ends the pause, and the inboxes the pause had turned away are offered it once, oldest agent
+first. A recipient that keeps refusing its turn is not retried in a loop: it is offered its
+messages again at the next message, the next idle or a resume.
 
 ## 5. Shared reasoning
 
@@ -469,11 +486,16 @@ the provider's lock. Enforced in the hub, not by convention:
   the agent's life; there is no call that changes it.
 - **Checked again at every start.** If the lock has moved since the agent was created, the
   agent refuses to start. The human creates a new agent on the new profile.
-- **Changing the lock** is a human action, refused while any launch of that provider exists. A
-  launch reserves its account from the moment it starts until its adapter confirms the process
-  has exited. A stop that is slow keeps the reservation; a stop that fails stays visible as
-  `stopping`, keeps its handle and can be retried, and the agent cannot be started again until
-  it succeeds. So two accounts of one provider never run at the same time.
+- **Changing the lock** is a human action, refused while any agent of that provider has not been
+  confirmed stopped. A launch reserves its account from before its process exists until its
+  adapter confirms the process has exited. A stop that is slow keeps the reservation; a stop that
+  fails stays visible as `stopping`, keeps its handle and can be retried, and the agent cannot be
+  started again until it succeeds. So two accounts of one provider never run at the same time.
+- **The reservation is stored** (`agents.exit_confirmed`), so it outlives the hub. A hub that is
+  closing does not finish, and keeps its home, while a stop is unconfirmed (§7). If the process
+  ends anyway, or crashes with agents running, the next hub finds those agents unconfirmed: it
+  will neither start them nor change their provider's lock until the human states that the
+  process is gone (`confirm_stopped`). The hub cannot check that; it is recorded as the human's word.
 - **No rotation, no fallback.** Nothing in the hub moves an agent to another profile: not on a
   rate limit, not on a login error, not on a crash. A rate-limited agent waits and the UI says so.
 - Attached sessions (§3.4) are bound the same way. The hub cannot check which account Codex
@@ -534,6 +556,7 @@ agents(id, room_id, profile_id, name, kind,      -- spawned | attached
        worktree_path, branch, provider_session_id,
        state,           -- stopped | starting | idle | running | stopping | refused | attached
        state_reason,    -- an error type or a hub-written reason, never an exception's text
+       exit_confirmed,  -- 0 from a launch's start until its exit is confirmed: the account reservation (§6)
        created_at,  UNIQUE(room_id, name))
 messages(id, room_id, sender_agent_id,           -- NULL = human or hub
          sender_kind,                            -- human | agent | hub
@@ -551,6 +574,21 @@ test_runs(id, room_id, requested_by_agent_id, commit_sha, command,
 events(id, agent_id, type, payload_json, created_at)   -- sanitized adapter events
 ```
 
+**Two rules order every change that touches both memory and the database.**
+
+- *Grant after commit.* Whatever extends authority (an allow, a remembered rule, a verified
+  launch, a message handed over, a credit spent, a lock change) takes effect only once the
+  transaction that records it has committed, and only if the write changed exactly the row it
+  meant to. A write that silently changed nothing is a failed write.
+- *Revoke before write.* Whatever removes authority (a fence, a deny, an expiry, a shutdown)
+  happens in memory first and cannot be stopped by a failed write. Recording it is best effort and
+  is completed when storage works again: a stop is retried, a deny that could not be recorded is
+  recorded at the next request, and a restart settles the rest.
+
+A transaction includes its commit: if anything in it fails, nothing of it stays visible. If even
+the rollback fails, the connection may show what was never stored, so the hub refuses all work
+and shuts down; closing the connection discards the transaction.
+
 **Nothing unsafe is stored.** Two mechanisms, with opposite defaults.
 
 *Provider events are stored through an allowlist.* Their shape is not under the hub's control, so
@@ -562,14 +600,21 @@ only known fields of known event types are kept and everything else is discarded
 | `state` | `idle` or `running` |
 | `text`, `reasoning` | the text, redacted by shape and capped in length |
 | `violation`, `exit` | a short detail, redacted by shape |
-| `usage` | numeric values only |
-| `raw` (an unclassified provider event) | explicit reasoning summaries and numeric usage, nothing else |
+| `usage` | numeric values under known counter names |
+| `raw` (an unclassified provider event) | explicit reasoning summaries and usage, from recognized places only |
 | any other type | nothing |
 
 Thought text is stored only where an adapter states it is a summary: a `reasoning` event, or the
 `summary` of a Codex reasoning item. A `thinking` block, a thinking delta, an encrypted or signed
 reasoning field and Antigravity's thought chunks are never stored. Accepting a new field needs a
 fixture test first.
+
+An unclassified event is searched only where a provider is known to nest what matters (`event`,
+`payload`, `params`, `message`, `item`), a few levels deep. Nothing else in it is read, so a
+summary-shaped object inside a raw, secret or private branch is never picked up, and an event
+that is raw reasoning is not searched at all. A usage label is text the provider chose, so it is
+kept only if it is built from a fixed vocabulary of counter words (`input_tokens`,
+`cacheReadInputTokens`, …): a label cannot carry a credential, whatever its shape.
 
 *Data the human must be able to read is redacted, not discarded:* message bodies, permission
 requests (input and subject), human notes on decisions, rule text, failure reasons, and whatever
@@ -587,26 +632,46 @@ is returned to an agent as an error. The redaction works:
   a value no longer says exactly what was sent. The broker relies on this (§9).
 
 Failure reasons name an error type, never an exception's message, and log lines are redacted the
-same way. `shortcut: the shape list is a known-pattern list; an unknown secret format in free
+same way. Redaction happens where a column is written, not where a caller remembers to: an
+agent's state reason and a request's reason are scrubbed by the one function that stores each,
+whoever supplied the text. Text the hub stores as written (a name, a profile or project path, a
+tool name) is refused if it reads like a credential. `shortcut: the shape list is a known-pattern list; an unknown secret format in free
 text is not caught. Upgrade by adding patterns found in live fixtures.`
 
 Migration 002 applies all of this to a database written before it: it deletes stored events,
 failure reasons and human notes, revokes attach tokens issued in the old unrecognizable format,
 and removes remembered allows whose subject had been redacted.
 
+Migration 003 brings every row an earlier version stored to the rules above, using the hub's own
+functions, and retires what cannot be made exact. It scrubs every column that was written from
+text a caller or a provider supplied and deletes stored events again. It rewrites remembered
+rules in the one form requests are now compared in (§9): an allow whose stored subject could be
+read two ways is deleted, a deny is kept in both readings, and a rule that can no longer name an
+action is removed. It makes profile directories absolute; a profile whose directory was
+relative, or had to be altered, stops being the authorized account until the human locks it
+again. And it marks agents that an earlier hub left active as not confirmed stopped (§6). A
+migration is one transaction: one that fails changes nothing and releases the home.
+
 **Restart behaviour (V1).** On startup the hub marks every `pending` permission request
 `expired` (the CLI call that was waiting on it is gone, so the safe answer is "not approved") and
 marks every spawned agent `stopped`. It relaunches nothing: automatic crash recovery is a V2
-feature. Queued deliveries stay queued. When the human starts an agent again, the adapter
+feature. An agent whose exit the last hub did not confirm stays reserved until the human confirms
+it (§6); an agent that was stopped normally starts as before. Queued deliveries stay queued. When the human starts an agent again, the adapter
 resumes its provider session (`claude --resume`, `thread/resume`, `session/load`) and the queue
 is delivered. Provider transcripts stay where the vendors put them, inside each profile
 directory.
 
 **Shutdown.** A hub that is closing first stops accepting work, then answers every waiting
 approval with a deny, fences and stops every launch, waits for its own background tasks, and
-only then closes the database. Concurrent `close()` calls are one close. If the MCP server is
-stopped first, it denies the waiting approvals before it waits for its connections, so a blocked
-approval cannot hold it open.
+only then closes the database. Concurrent `close()` calls are one close. If a stop fails or does
+not return in time, `close()` raises and the hub stays as it is, closing and still holding its
+home, so that the stop can be retried by closing again; nothing is released on a guess. A closed
+hub refuses every operation with its own error. If the MCP server is stopped first, it denies
+the waiting approvals before it waits for its connections, and keeps denying while it waits, so
+neither a blocked approval nor a request that was still in flight can hold it open.
+
+The home's lock is taken on the directory itself as well as on `hub.lock`, so deleting the lock
+file under a running hub does not admit a second one.
 
 ## 8. MCP integration
 
@@ -626,14 +691,17 @@ never written to disk and never appears on a command line:
 
 The first two rows were run against the real binaries in the cloud (Appendix A): each connected
 to a server built on the MCP Python SDK and was identified by its token. Requests without a
-known token get `401`; the gate endpoint accepts the tokens of spawned Claude agents only.
+known token get `401`; the gate endpoint accepts the tokens of spawned Claude agents only. A
+request must carry exactly one `Authorization` header, so the connection check and the tool call
+cannot each read a different one.
 
 **Connecting is not permission to act.** A CLI opens its MCP connection while it is still
 starting, so a launch's token admits the connection and tool discovery at once. Running a tool
 is authorized separately, at every call: the launch must have passed verification (§9), must not
 have been stopped or refused since, and its account must still be the locked one. An attached
-session's token must be current and unrevoked. An agent is told why a call was refused in the
-hub's own words; an unexpected failure is reported to it only as `internal error`.
+session's token must be current and unrevoked. The call itself is then judged by the broker's
+policy (§9), whoever makes it. An agent is told why a call was refused in the hub's own words; an
+unexpected failure is reported to it only as `internal error`.
 
 **Tools.** Four, all returning immediately:
 
@@ -724,8 +792,8 @@ The rule is the same for all of them:
   to the room. The reason names the expected fields that differ, never what the CLI sent.
   Nothing is retried with a weaker setting.
 - The expectation itself must be checkable: a flat set with at least one real setting plus the
-  CLI version. An adapter that expects nothing is refused, so an empty expectation can never
-  "match" an empty report.
+  CLI version, in which no version, field name or text setting is blank. An adapter that expects
+  nothing is refused, so an empty expectation can never "match" an empty report.
 - Until the check passes, the launch can connect to the MCP endpoints but cannot run a tool,
   receive a delivery, request a permission or affect the room (§8).
 - An adapter that sees a tool run which should have reached the broker and did not (for example
@@ -738,30 +806,38 @@ The rule is the same for all of them:
 - Attached sessions cannot be verified at all, so they get messaging only (§3.4).
 
 **One owner per launch.** Each start is a launch that owns its adapter from before the first
-await until the adapter confirms the process has exited. A stop, a refusal, a violation, an exit
-event, a cancelled start and a shutdown all take the same two steps: fence the launch at once,
-then confirm its exit. A fenced launch can never register, receive a turn or overwrite a later
-one, however late its startup completes.
+await until the adapter confirms the process has exited, and with it everything that runs on its
+behalf: the task that starts it, the task that delivers to it and the approvals it waits for. A
+stop, a refusal, a violation, an exit event, a cancelled start, a failed start and a shutdown
+all take the same two steps: fence the launch at once, then confirm its exit. Fencing is done in
+memory and cannot fail (§7). A start is one cleanup scope: whatever fails between registering
+the launch and recording it as verified ends it the same way. A fenced launch can never
+register, receive a turn or overwrite a later one, however late its startup completes.
 
 **Rules.**
 
 - Fail closed. A request the broker cannot classify, a broker error, a decision that cannot be
   stored, a cancelled request, an agent without a verified launch and a hub shutdown all resolve
-  to deny, and none of them leaves a request marked pending. There is no timeout that turns
+  to deny, and none of them leaves a request marked pending. An allow, by a rule or by the human,
+  is answered only if its record changed exactly that request's row. An allow that was decided
+  but not yet handed over when its launch was fenced is not handed over. There is no timeout that turns
   into an allow; a request waits for the human as long as the hub runs.
 - **Only classified actions are considered.** The broker knows a small set of action types and
   the field that identifies each:
 
   | Type | Tools | Subject |
   |---|---|---|
-  | `command` | Claude `Bash`, Codex `commandExecution` | the command line, plus any field that changes what it may do |
+  | `command` | Claude `Bash`, Codex `commandExecution` | always the JSON of the command line and every other field, except the known labels and defaults below |
   | `file_change` | Claude `Edit`, `Write`, `NotebookEdit`; Codex `fileChange` | the file path |
   | `file_read` | Claude `Read`, `Glob`, `Grep` | the file path, or the whole input |
   | `network` | Claude `WebFetch`, `WebSearch` | the URL or the query |
   | `mcp_tool` | any `mcp__server__tool` | the whole input |
 
-  A tool that is not listed, a name that is not an identifier, or a request without its
-  identifying field is denied at once and is never shown to the human as if it were valid.
+  A tool that is not listed, a name that is not an identifier, an MCP name that does not give
+  both a server and a tool (`mcp__<server>__<tool>`), or a request without its identifying field
+  is denied at once and is never shown to the human as if it were valid. One function classifies
+  a call and gives it its subject, on every route by which a call is judged: a permission
+  request, a rule the human writes, and a room tool call itself.
   Adding a tool to the table needs a test. Provider requests outside it (Codex asking for a
   wider permission profile, network policy changes) are denied by the adapter.
 - **Order:** hard denies, then remembered denies, then built-in allows, then remembered allows,
@@ -772,14 +848,26 @@ one, however late its startup completes.
   time is left to the provider's sandbox. Because the comparison is on text, the hub's home and
   every profile directory are stored as absolute paths. Room messages are not exempt: a message that names
   such a path is refused, and the agent can rephrase.
+- **The room's own tools are judged where they act.** A call to `send_message`, `read_messages`
+  or `share_reasoning` passes through the same policy function as a permission request for it,
+  with the same subject, before it does anything: the hard denies and every remembered deny
+  bind the call itself, for spawned agents and attached sessions alike. So asking whether a room
+  call may run, and making it, cannot give different answers. A refused call is recorded as a
+  denied request. This check never waits for the human, so no room tool blocks.
 - "Allow and remember" creates a rule that matches the **exact** subject only, scoped to an
   agent, a room, or globally.
   `shortcut: exact match only; upgrade to provider-native pattern grants (Claude updatedPermissions, Codex execpolicy amendments) if prompts become the bottleneck.`
   Prefix or glob matching on shell commands is unsafe without a real shell parser
   (`npm test; rm -rf ~` starts with `npm test`).
-- **A remembered allow needs an exact identity.** A command's identity is everything except its
-  description and timeout, so a rule for `npm test` does not cover `npm test` with the sandbox
-  disabled or with extra network hosts. And once redaction has changed a request's subject, the
+- **A remembered allow needs an exact identity, in one form.** A command's identity is every
+  field of the request except its description and timeout, and except the two flags whose value
+  `false` is the documented default (`run_in_background`, `dangerouslyDisableSandbox`). Nothing
+  else is normalized: a field the hub does not know is part of the identity whatever its value.
+  The identity is always stored as JSON, for a command without options too, so a command line
+  that happens to spell the JSON of another command is a different subject. A rule for `npm test`
+  therefore does not cover `npm test` with the sandbox disabled or with extra network hosts. A
+  rule the human writes names its action the way a request does (the command line, path, URL or
+  query, or the tool's whole input) and is stored in the same form. And once redaction has changed a request's subject, the
   subject no longer identifies one action: such a request can be allowed once, but it is never
   remembered as an allow, by a decision or by a manually added rule, and no stored allow applies
   to it. A deny may be remembered; it then covers everything that redacts to the same text,
@@ -848,15 +936,17 @@ hub-run result.
 Fake CLIs are selected through the profile's `binary_path`, the same field production uses, so
 tiers 1 and 2 exercise production code only.
 
-**What runs today.** Three suites and two mutation runners, none needing a vendor CLI or a credential:
+**What runs today.** Five suites and two mutation runners, none needing a vendor CLI or a credential:
 
 | Command (after `uv run --locked python -m`) | What it is |
 |---|---|
 | `unittest discover -s tests -t .` | the baseline: tiers 0 and 2 |
 | `unittest tests.audit_m1` | the independent audit's 42 invariants, kept exactly as written |
 | `unittest tests.remediation_m1` | regressions for the corrections the audit suite does not reach |
+| `unittest tests.reverification_m1` | the re-verification's 23 checks, kept exactly as written |
+| `unittest tests.remediation2_m1` | regressions for the second remediation: the rest of each class of defect |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |
-| `tests.remediation_mutations` | one mutation per correction, against all three suites |
+| `tests.remediation_mutations` | one mutation per correction, against all five suites |
 
 Crash recovery is tested with a real process that dies without cleanup and a fresh server on the
 recovered hub, because one process cannot own a home twice.

@@ -260,18 +260,24 @@ def _private_home(home: Path):
         os.chmod(home / name, 0o600)
 
 
-def _own(home: Path) -> int:
-    """Take the home's exclusive lock, held until close() or process death.
+def _own(home: Path) -> list[int]:
+    """Take the home's exclusive locks, held until close() or process death.
 
-    A second hub would treat the first as crashed and reset its live state (§7).
+    A second hub would treat the first as crashed and reset its live state (§7). Two locks: the
+    directory itself, because a lock file can be deleted and made again under a running hub, and
+    hub.lock, because that is the lock an earlier version of the hub holds.
     """
-    fd = os.open(home / "hub.lock", os.O_RDWR)
+    held = []
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for path, flags in ((home, os.O_RDONLY), (home / "hub.lock", os.O_RDWR)):
+            held.append(os.open(path, flags))
+            fd = held[-1]
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        os.close(fd)
+        for fd in held:
+            os.close(fd)
         raise HubError(f"another Agent Room hub already owns {home}") from None
-    return fd
+    return held
 
 
 def _upgrade_functions(home: Path):
@@ -327,7 +333,7 @@ class Hub:
         """`adapter_factory(hub, agent_row)` returns the adapter for a spawned agent."""
         self.home = Path(os.path.abspath(os.path.expanduser(home)))  # absolute: it is matched as text (§9)
         _private_home(self.home)
-        self._lock_fd = _own(self.home)
+        self._locks = _own(self.home)
         self.adapter_factory = adapter_factory
         self.base_url = ""            # set by the server once it listens
         self.closing = False
@@ -355,7 +361,8 @@ class Hub:
         except BaseException:
             if self._db is not None:
                 self._db.close()
-            os.close(self._lock_fd)
+            for fd in self._locks:
+                os.close(fd)
             raise
 
     @property
@@ -621,6 +628,8 @@ class Hub:
                 mode=a["permission_mode"], resume_id=a["provider_session_id"], token=token, base_url=self.base_url,
                 emit=partial(self.emit, agent_id, launch=launch)))
             reported = await launch.starter
+            if asyncio.current_task().cancelling():  # our caller was cancelled and the adapter swallowed it
+                raise asyncio.CancelledError
             problem = _config_problem(launch.adapter.expected_config(a["permission_mode"]), reported)
             if launch.halted or self.launches.get(agent_id) is not launch:
                 raise halted
@@ -687,7 +696,8 @@ class Hub:
         owned = [t for t in (launch.starter, launch.delivery) if t]  # a start that failed early has no starter
         for task in owned:
             task.cancel()
-        await asyncio.gather(*owned, return_exceptions=True)
+        if owned:  # bounded: an adapter that ignores the cancellation is stopped all the same
+            await asyncio.wait(owned, timeout=STOP_TIMEOUT)
         try:
             await launch.adapter.stop()
             self._set_state(launch.agent_id, launch.final, launch.reason, exit_confirmed=1)
@@ -718,7 +728,7 @@ class Hub:
         An event is acted on only for the agent's current, unfenced launch, so a launch that outlives
         its stop cannot touch the next one. Only the allowlisted part of an event is stored (§7).
         A violation or an exit fences the launch before anything is stored. A storage failure is
-        logged here and never raised into the adapter.
+        never raised into the adapter: the hub ends a launch it cannot keep a record of.
         """
         current = self.launches.get(agent_id)
         if self.closing or current is None or current.halted or launch not in (None, current):
@@ -750,6 +760,7 @@ class Hub:
                                          json.dumps({"summary": clean["text"]}))
         except sqlite3.Error as e:
             log.error("storage: could not record a %s event of agent %s (%s)", kind, agent_id, type(e).__name__)
+            self._end(current, "stopped", f"storage failure ({type(e).__name__})")
             return
         if kind == "state" and clean["state"] == "idle":
             await self._kick(agent_id)
@@ -1081,6 +1092,8 @@ class Hub:
             launch.requests.add(rid)
             allowed, reason = await fut
             if allowed and launch.halted:  # fenced after the human decided and before the answer was handed over
+                self._best_effort(f"request {rid}", self.db.execute, "UPDATE permission_requests SET status='expired', "
+                                  "reason='allowed by the human, but the agent ended before it was told' WHERE id=?", (rid,))
                 return False, f"agent {launch.final}"
             return allowed, reason
         except Exception as e:
@@ -1204,4 +1217,5 @@ class Hub:
                            "and the hub stays open. Close it again to retry.")
         db, self._db = self._db, None
         db.close()
-        os.close(self._lock_fd)
+        for fd in self._locks:
+            os.close(fd)

@@ -4,9 +4,12 @@ Local multi-provider coding agent collaboration hub with native CLI adapters, MC
 - Design: [ARCHITECTURE.md](ARCHITECTURE.md)
 - Independent audit of milestone M1: [AUDIT_M1.md](AUDIT_M1.md)
 - What was corrected and how it was checked: [M1_REMEDIATION.md](M1_REMEDIATION.md)
+- Independent re-verification of that correction: [M1_REVERIFICATION.md](M1_REVERIFICATION.md)
+- The second correction: [M1_REMEDIATION_2.md](M1_REMEDIATION_2.md)
 
-**Status.** Milestone M1 (hub core, MCP endpoints, fake agents) is implemented and corrected after the
-audit. It is not accepted until the auditor re-verifies it. There are no real CLI adapters and no UI yet.
+**Status.** Milestone M1 (hub core, MCP endpoints, fake agents) is implemented and has been corrected
+twice, after the audit and after its re-verification. It is not accepted until the auditor re-verifies
+it. There are no real CLI adapters and no UI yet.
 
 ## Tests
 
@@ -25,6 +28,14 @@ uv run --locked python -m unittest -v tests.remediation_m1
 ```
 
 ```bash
+uv run --locked python -m unittest -v tests.reverification_m1
+```
+
+```bash
+uv run --locked python -m unittest -v tests.remediation2_m1
+```
+
+```bash
 uv run --locked python -m tests.audit_mutations
 ```
 
@@ -32,7 +43,7 @@ uv run --locked python -m tests.audit_mutations
 uv run --locked python -m tests.remediation_mutations
 ```
 
-The first is the baseline suite. The second is the independent audit's suite, kept exactly as it was
-written. The third covers the corrections the audit suite does not reach. The last two change one
-line of the source in memory at a time and report which suite notices; the final one takes several
-minutes.
+The first is the baseline suite. The second is the independent audit's suite and the fourth the
+re-verification's 23 checks, both kept exactly as they were written. The third and fifth cover what
+the two corrections changed beyond those. The last two commands change one fragment of the source in
+memory at a time and report which suite notices; the final one takes about three quarters of an hour.
