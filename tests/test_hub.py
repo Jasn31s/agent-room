@@ -61,9 +61,10 @@ class Sanitizer(TestCase):
         self.assertIsNotNone(sanitize({"method": "item/reasoning/summaryTextDelta", "params": {"delta": "ok"}}))
         raw = {"type": "raw", "unknown": "FREE-TEXT", "delta": {"type": "thinking_delta", "thinking": "THOUGHT"},
                "item": {"type": "reasoning", "summary": ["kept summary", f"with {HUB_TOKEN}"], "content": ["RAW-COT"]},
-               "usage": {"input_tokens": 7, "note": "NOT-A-NUMBER", "flag": True, "nested": {"output_tokens": 2}}}
+               "usage": {"input_tokens": 7, "note": "NOT-A-NUMBER", "flag": True, "cache_creation": {"output_tokens": 2},
+                         "label_of_my_own": 3, HUB_TOKEN: 4}}  # a label is kept only if it is a known counter name
         self.assertEqual(persistable(raw), {"type": "raw", "summaries": ["kept summary", f"with {REDACTED}"],
-                                            "usage": {"input_tokens": 7, "nested": {"output_tokens": 2}}})
+                                            "usage": {"input_tokens": 7, "cache_creation": {"output_tokens": 2}}})
         self.assertIsNone(persistable({"type": "raw", "unknown": "FREE-TEXT"}))
         self.assertIsNone(persistable({"type": "tool", "name": "Bash", "input": {"command": "x"}}))  # not classified
         self.assertIsNone(persistable({"type": "state", "state": "refused"}))

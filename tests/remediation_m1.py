@@ -413,9 +413,9 @@ class Storage(IsolatedAsyncioTestCase):
         hub = Hub(home, FakeAdapter)
         self.addAsyncCleanup(hub.close)
         q = lambda sql: [tuple(r) for r in hub.db.execute(sql)]
-        self.assertEqual(q("PRAGMA user_version"), [(2,)])
-        self.assertEqual(q("SELECT subject, decision FROM permission_rules ORDER BY id"),
-                         [("ls", "allow"), ("curl [REDACTED]", "deny")])  # the ambiguous allow is gone
+        self.assertEqual(q("PRAGMA user_version"), [(len(list(MIGRATIONS.glob("*.sql"))),)])
+        self.assertEqual(q("SELECT subject, decision FROM permission_rules ORDER BY id"),  # the ambiguous allow is gone
+                         [('{"command": "ls"}', "allow"), ('{"command": "curl [REDACTED]"}', "deny")])
         self.assertEqual(q("SELECT state, attach_token_hash FROM agents WHERE name='desk'"), [("stopped", None)])
         self.assertEqual(q("SELECT auto_turn_budget, auto_turns_left FROM rooms"), [(10, 10)])
         self.assertNotIn("LEAKED-", "\n".join(hub.db.iterdump()))

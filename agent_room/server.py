@@ -101,7 +101,9 @@ class BearerAuth:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
-            auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
+            # Exactly one Authorization header: with two, this check and the tool call could each read another.
+            sent = [value for name, value in scope["headers"] if name == b"authorization"]
+            auth = sent[0].decode("latin-1") if len(sent) == 1 else ""
             agent = self.hub.agent_for_token(auth[7:].strip()) if auth.startswith("Bearer ") else None
             allowed = agent is not None and (
                 not scope["path"].startswith("/mcp/gate")

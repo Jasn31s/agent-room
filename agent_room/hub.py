@@ -1,4 +1,14 @@
-"""The hub: store, account locks, launches, router and permission broker (ARCHITECTURE §4-§9)."""
+"""The hub: store, account locks, launches, router and permission broker (ARCHITECTURE §4-§9).
+
+Two rules order every change that touches both memory and SQLite (§7):
+
+- Grant after commit. What extends authority (an allow, a remembered rule, a verified launch, a
+  message handed over, a credit spent) takes effect only once the transaction that records it has
+  committed and has changed exactly the row it meant to.
+- Revoke before write. What removes authority (a fence, a deny, an expiry, a shutdown) happens in
+  memory first and cannot be stopped by a failed write. Recording it is best effort; the next start
+  settles what could not be recorded.
+"""
 import asyncio
 import fcntl
 import hashlib
@@ -24,7 +34,10 @@ ACTIVE = ("starting", "idle", "running", "stopping")
 SCOPES = ("global", "room", "agent")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}")
+# mcp__<server>__<tool>: a server name has no double underscore, and both parts must be there.
+MCP_TOOL = re.compile(r"mcp__[A-Za-z0-9][A-Za-z0-9.:-]*(?:_[A-Za-z0-9.:-]+)*__[A-Za-z0-9][A-Za-z0-9_.:-]*")
 ROOM_TOOLS = ("send_message", "read_messages", "share_reasoning")
+ROOM = frozenset(f"mcp__room__{t}" for t in ROOM_TOOLS)
 DB_NAME = "agent-room.db"
 MAX_TEXT = 20_000
 MAX_BUDGET = 1000
@@ -53,7 +66,11 @@ ACTIONS = {
     "commandExecution": ("command", "command"),        # Codex
     "fileChange": ("file_change", "path"),
 }
-COMMAND_LABELS = ("description", "timeout")  # Bash fields that describe or bound a command without changing it
+# The only command fields whose meaning is known well enough to leave out of a command's identity:
+# labels that describe or bound it, and flags whose value False is the documented default.
+COMMAND_LABELS = ("description", "timeout")
+COMMAND_FLAGS = ("run_in_background", "dangerouslyDisableSandbox")
+_SLASHES = re.compile(r"/(?:\.?/)+")  # `//` and `/./` spell the same path as `/`
 
 
 class HubError(Exception):
@@ -66,8 +83,10 @@ class HubError(Exception):
 class Launch:
     """One start of one spawned agent.
 
-    It owns the adapter from before the first await until the adapter confirms it has stopped.
-    While a launch exists, its provider account stays reserved (§6, §9).
+    It owns the adapter from before the first await until the adapter confirms it has stopped, and
+    with it everything done on the launch's behalf: the task that starts it, the one task that
+    delivers to it and the approvals it is waiting for. Fencing ends all three. While a launch
+    exists, its provider account stays reserved (§6, §9).
     """
 
     def __init__(self, agent_id, adapter, token):
@@ -75,7 +94,8 @@ class Launch:
         self.verified = False   # the CLI reported exactly the expected permission settings
         self.halted = False     # fenced: no token, no deliveries, no approvals, its events are ignored
         self.final = self.reason = None  # the state to record once exit is confirmed
-        self.starter = None     # task running adapter.start()
+        self.starter = None     # task running adapter.start(); None if the start never got that far
+        self.delivery = None    # its one delivery task, while there is something to deliver
         self.ending = None      # task confirming exit; None again after a failed stop so it can be retried
         self.requests = set()   # ids of its pending permission requests
 
@@ -93,6 +113,16 @@ def _norm(text: str) -> str:
     return unicodedata.normalize("NFC", text).casefold()
 
 
+def _reason(text):
+    """Why something happened, as it may be stored or shown: scrubbed and bounded, whoever supplied it (§7)."""
+    return None if text is None else scrub(str(text))[:NOTE_LIMIT]
+
+
+def _plain(text) -> bool:
+    """Text the hub stores as written (a name, a path) must not look like a credential (§7)."""
+    return isinstance(text, str) and scrub(text) == text
+
+
 def _strings(o):
     if isinstance(o, dict):
         for k, v in o.items():
@@ -107,21 +137,65 @@ def _strings(o):
 
 def _action(tool):
     """(type, subject field) for a tool name, or None when it cannot be classified (§9)."""
-    if not isinstance(tool, str) or not TOOL_NAME.fullmatch(tool):
+    if not isinstance(tool, str) or not TOOL_NAME.fullmatch(tool) or not _plain(tool):
         return None
+    if tool.startswith("mcp__") and not MCP_TOOL.fullmatch(tool):
+        return None  # an incomplete MCP name: it says neither which server nor which tool
     return ("mcp_tool", None) if tool.startswith("mcp__") else ACTIONS.get(tool)
 
 
 def _subject(action, field, clean):
-    """The text a remembered rule must equal: what identifies the action, after redaction (§9)."""
+    """The text a remembered rule must equal: what identifies the action, after redaction (§9).
+
+    One form per action type, so two different requests never read the same. A command is always
+    the JSON of everything that can change what it does; a path, URL or query is that text; any
+    other tool is the JSON of its whole input.
+    """
     if field is None:
         return json.dumps(clean, sort_keys=True)
     if action == "command":  # a sandbox override or extra network hosts make it a different action
-        extras = {k: v for k, v in clean.items()
-                  if k != field and k not in COMMAND_LABELS and v is not False and v is not None}
-        if extras:
-            return json.dumps({field: clean[field], **extras}, sort_keys=True)
+        return json.dumps({k: v for k, v in clean.items()
+                           if k not in COMMAND_LABELS and not (k in COMMAND_FLAGS and v is False)}, sort_keys=True)
     return clean[field]
+
+
+def _identify(tool, tool_input):
+    """Classify one tool call: (action type, subject, sanitized input, problem).
+
+    The single place where a call gets its type and its identity, whatever route it is judged on:
+    a permission request, a rule the human writes, or a room tool call itself (§9).
+    """
+    kind = _action(tool)
+    if tool in ROOM and isinstance(tool_input, dict):  # our own tools: an option left at its default is not sent
+        tool_input = {k: v for k, v in tool_input.items() if v is not None and v is not False}
+    clean = sanitize(tool_input) if isinstance(tool_input, dict) else None
+    if kind is None or not isinstance(clean, dict):
+        problem = "the request could not be classified"
+    elif kind[1] and not (isinstance(tool_input.get(kind[1]), str) and tool_input[kind[1]].strip()):
+        problem = f"`{kind[1]}` is missing or is not text"
+    else:
+        problem = None
+    return kind and kind[0], "" if problem else _subject(*kind, clean), clean, problem
+
+
+def _rule_subject(tool, subject):
+    """A rule's subject in the form requests are compared in, so a rule and a request cannot differ in spelling.
+
+    `subject` names the action the way a request does: the command line, path, URL or query as
+    text, or the tool's whole input as a mapping (for a tool without such a field, also as JSON).
+    """
+    kind = _action(tool)
+    if kind is None:
+        raise HubError("a rule must name a tool the broker can classify")
+    if isinstance(subject, str):
+        try:
+            subject = {kind[1]: subject} if kind[1] else json.loads(subject)
+        except ValueError:
+            raise HubError("a rule for this tool must give the tool's input as JSON") from None
+    _, canonical, _, problem = _identify(tool, subject)
+    if problem:
+        raise HubError(f"bad rule: {problem}")
+    return canonical
 
 
 def _typed(config):
@@ -134,8 +208,9 @@ def _config_problem(expected, reported):
     The details name expected fields only, so nothing a CLI reports is echoed unexamined.
     """
     checkable = (isinstance(expected, dict) and len(expected) > 1
-                 and isinstance(expected.get("version"), str) and expected["version"]
-                 and all(isinstance(k, str) and type(v) in (str, bool, int) and v != "" for k, v in expected.items()))
+                 and isinstance(expected.get("version"), str)
+                 and all(isinstance(k, str) and k.strip() and type(v) in (str, bool, int)
+                         and (type(v) is not str or v.strip()) for k, v in expected.items()))
     if not checkable:  # an adapter that declares nothing to check must not verify anything
         return "the adapter declared no checkable settings"
     if not isinstance(reported, dict):
@@ -198,16 +273,43 @@ def _own(home: Path) -> int:
     return fd
 
 
+def _upgrade_functions(home: Path):
+    """What a migration may call: today's write boundary, for rows an earlier version stored (§7)."""
+    def clean_json(text):
+        try:
+            return json.dumps(sanitize(json.loads(text)))
+        except (TypeError, ValueError):
+            return "null"
+
+    def rule_subject(tool, subject):
+        try:
+            return _rule_subject(tool, subject)
+        except (HubError, TypeError, ValueError, RecursionError):
+            return None  # it can no longer name one action, so the migration removes the rule
+
+    def absolute(path):
+        return os.path.abspath(os.path.join(home, os.path.expanduser(path)))
+
+    return {"scrub": (1, lambda text: text if text is None else scrub(str(text))), "clean_json": (1, clean_json),
+            "rule_subject": (2, rule_subject), "absolute": (1, absolute)}
+
+
 def connect(path: Path) -> sqlite3.Connection:
     db = sqlite3.connect(path, isolation_level=None)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA journal_mode=WAL")
-    db.execute("PRAGMA foreign_keys=ON")
-    db.execute("PRAGMA synchronous=NORMAL")
-    files = sorted((Path(__file__).parent / "migrations").glob("*.sql"))
-    version = db.execute("PRAGMA user_version").fetchone()[0]
-    for n, f in enumerate(files[version:], version + 1):
-        db.executescript(f"BEGIN;\n{f.read_text()}\nPRAGMA user_version={n};\nCOMMIT;")
+    try:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA synchronous=NORMAL")
+        for name, (arity, function) in _upgrade_functions(path.parent).items():
+            db.create_function(name, arity, function, deterministic=True)
+        files = sorted((Path(__file__).parent / "migrations").glob("*.sql"))
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        for n, f in enumerate(files[version:], version + 1):
+            db.executescript(f"BEGIN;\n{f.read_text()}\nPRAGMA user_version={n};\nCOMMIT;")
+    except BaseException:
+        db.close()  # a migration that failed half way is rolled back with its connection
+        raise
     return db
 
 
@@ -225,40 +327,84 @@ class Hub:
         self.home = Path(os.path.abspath(os.path.expanduser(home)))  # absolute: it is matched as text (§9)
         _private_home(self.home)
         self._lock_fd = _own(self.home)
-        try:
-            self.db = connect(self.home / DB_NAME)
-            # V1 restart (§7): nothing is relaunched; an interrupted approval is not an approval.
-            with self._tx():
-                self.db.execute(
-                    "UPDATE permission_requests SET status='expired', decided_by='builtin', reason='hub restarted', "
-                    "decided_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status='pending'")
-                self.db.execute("UPDATE agents SET state='stopped', state_reason='hub restarted' "
-                                f"WHERE kind='spawned' AND state IN {ACTIVE}")
-        except BaseException:
-            os.close(self._lock_fd)
-            raise
         self.adapter_factory = adapter_factory
         self.base_url = ""            # set by the server once it listens
         self.closing = False
-        self._closed = None           # the one task that performs close()
+        self._closed = None           # the task of the latest close(); a close that could not finish may be retried
         self.launches = {}            # agent_id -> Launch, from before its first await until exit is confirmed
         self.adapters = {}            # agent_id -> adapter, for verified launches that may receive turns
         self.tokens = {}              # sha256(launch token) -> agent_id, for launches that are not fenced
         self.pending = {}             # permission request id -> Future[(allowed, reason)]
         self._bg = set()              # tasks the hub owns: deliveries and exit confirmations
-        self._delivering = {}         # agent_id -> "look again" flag of its one delivery task
+        self._delivering = {}         # Launch -> "look again" flag of its one delivery task
         self._resets = defaultdict(int)  # room_id -> number of human budget resets, to void stale refunds
+        self._held = defaultdict(set)    # room_id -> inboxes the pause turned away, offered a returned credit once
+        self._db = None
+        try:
+            self._db = connect(self.home / DB_NAME)
+            # V1 restart (§7): nothing is relaunched; an interrupted approval is not an approval. An agent the
+            # last hub did not confirm stopped keeps its account reserved (exit_confirmed stays 0, §6).
+            with self._tx():
+                self.db.execute(
+                    "UPDATE permission_requests SET status='expired', decided_by='builtin', reason='hub restarted', "
+                    "decided_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE status='pending'")
+                self.db.execute("UPDATE agents SET state='stopped', state_reason='hub restarted before this agent "
+                                f"was confirmed stopped' WHERE kind='spawned' AND state IN {ACTIVE}")
+        except BaseException:
+            if self._db is not None:
+                self._db.close()
+            os.close(self._lock_fd)
+            raise
+
+    @property
+    def db(self) -> sqlite3.Connection:
+        """The one connection. Once the hub is closed there is none, and whatever needs it is refused."""
+        if self._db is None:
+            raise HubError("the hub is closed")
+        return self._db
 
     @contextmanager
     def _tx(self):
-        """One short transaction. Never held across an await."""
+        """One short transaction, never held across an await.
+
+        Its commit is part of it: if anything fails, the commit included, nothing of it stays
+        visible. A connection that cannot be rolled back is not trusted again (see _quarantine).
+        """
         self.db.execute("BEGIN IMMEDIATE")
         try:
             yield
+            self.db.execute("COMMIT")
         except BaseException:
-            self.db.execute("ROLLBACK")
+            try:
+                if self.db.in_transaction:  # SQLite has already rolled back after some errors
+                    self.db.execute("ROLLBACK")
+            finally:
+                if self.db.in_transaction:
+                    self._quarantine()
             raise
-        self.db.execute("COMMIT")
+
+    def _quarantine(self):
+        """A transaction could not be rolled back, so this connection may show what was never stored.
+
+        Nothing more is granted through it: the hub refuses all work and shuts down. Closing the
+        connection discards the transaction, and the next start recovers from what was committed.
+        """
+        log.critical("storage failure: a transaction could not be rolled back; the hub is shutting down")
+        self.closing = True
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return  # no loop is running: whoever owns the hub closes it
+        if self._closed is None or self._closed.done():
+            self._closed = asyncio.ensure_future(self._close())
+            self._closed.add_done_callback(lambda task: task.cancelled() or task.exception())  # reported by close()
+
+    def _best_effort(self, what, write, *args):
+        """A write that follows a revocation already made in memory. Its failure is reported, never raised."""
+        try:
+            return write(*args)
+        except (sqlite3.Error, HubError) as e:
+            log.error("storage: could not record %s (%s)", what, type(e).__name__)
 
     def _open(self):
         if self.closing:
@@ -320,8 +466,12 @@ class Hub:
     # ---- profiles and the provider-level account lock (§6) -------------------------------
 
     def add_profile(self, provider, name, config_dir="", binary_path=""):
-        if provider not in PROVIDERS or not isinstance(name, str) or not NAME.fullmatch(name):
+        self._open()
+        if (provider not in PROVIDERS or not isinstance(name, str) or not NAME.fullmatch(name)
+                or not (_plain(name) and _plain(config_dir) and _plain(binary_path))):
             raise HubError(f"bad profile {provider}/{name}")
+        if self.db.execute("SELECT 1 FROM profiles WHERE provider=? AND name=?", (provider, name)).fetchone():
+            raise HubError(f"profile {provider}/{name} already exists")
         if provider == "antigravity" and self.db.execute(
                 "SELECT 1 FROM profiles WHERE provider='antigravity'").fetchone():
             raise HubError("Antigravity supports one account per Mac; a second profile is refused")
@@ -336,28 +486,47 @@ class Hub:
         prof = self.db.execute("SELECT id FROM profiles WHERE provider=? AND name=?", (provider, profile_name)).fetchone()
         if not prof:
             raise HubError(f"no profile {provider}/{profile_name}")
-        # A launch reserves its account until the adapter confirms it has stopped, so two accounts of
-        # one provider never run at once, even while a stop is slow or has failed.
-        running = sorted(a["name"] for a in map(self.agent, self.launches) if a["provider"] == provider)
+        # A launch reserves its account from before its process exists until its exit is confirmed, in the
+        # database, so the reservation outlives a slow stop, a failed stop and the hub itself (§6).
+        running = [r[0] for r in self.db.execute(
+            "SELECT a.name FROM agents a JOIN profiles p ON p.id=a.profile_id "
+            "WHERE p.provider=? AND NOT a.exit_confirmed ORDER BY a.name", (provider,))]
         if running:
             raise HubError(f"{provider} agent(s) {', '.join(running)} have not been confirmed stopped; "
                            "the account lock cannot change until they are")
         self.db.execute("INSERT OR REPLACE INTO provider_locks(provider, profile_id) VALUES (?,?)", (provider, prof[0]))
 
+    def confirm_stopped(self, agent_id):
+        """Human action: state that an agent's process is gone when the hub could not confirm it itself.
+
+        That is the case after the hub crashed, or exited while the agent's stop had failed. The
+        hub cannot check, so this is the human's word; it releases the agent's account (§6).
+        """
+        self._open()
+        a = self.agent(agent_id)
+        if agent_id in self.launches:
+            raise HubError(f"agent {a['name']} still has a launch in this hub; stop it instead")
+        self.db.execute("UPDATE agents SET exit_confirmed=1, state_reason='confirmed stopped by the human' "
+                        "WHERE id=? AND NOT exit_confirmed", (agent_id,))
+
     # ---- rooms and agents ----------------------------------------------------------------
 
     def create_room(self, name, project_path, auto_turn_budget=10):
-        if not isinstance(name, str) or not NAME.fullmatch(name):
-            raise HubError(f"bad room name {name!r}")
+        self._open()
+        if not isinstance(name, str) or not NAME.fullmatch(name) or not (_plain(name) and _plain(project_path)):
+            raise HubError(f"bad room name {name!r} or project path")
         if type(auto_turn_budget) is not int or not 1 <= auto_turn_budget <= MAX_BUDGET:
             raise HubError(f"auto_turn_budget must be a whole number from 1 to {MAX_BUDGET}")
+        if self.db.execute("SELECT 1 FROM rooms WHERE name=?", (name,)).fetchone():
+            raise HubError(f"room {name} already exists")
         return self.db.execute("INSERT INTO rooms(name, project_path, auto_turn_budget, auto_turns_left) VALUES (?,?,?,?)",
                                (name, project_path, auto_turn_budget, auto_turn_budget)).lastrowid
 
     def create_agent(self, room_id, name, provider, profile_name, mode="strict", kind="spawned"):
         """Bind an agent to the provider's locked profile, named explicitly. Returns (id, attach token or None)."""
+        self._open()
         if (not isinstance(name, str) or not NAME.fullmatch(name) or name in ("all", "human", "hub")
-                or mode not in MODES or kind not in ("spawned", "attached")):
+                or not _plain(name) or mode not in MODES or kind not in ("spawned", "attached")):
             raise HubError(f"bad agent {name!r} / mode {mode!r} / kind {kind!r}")
         prof = self.db.execute(
             "SELECT p.id FROM profiles p JOIN provider_locks l ON l.profile_id=p.id WHERE p.provider=? AND p.name=?",
@@ -366,13 +535,20 @@ class Hub:
             raise HubError(f"profile {provider}/{profile_name} is not the authorized account for {provider}")
         if kind == "attached" and provider != "codex":
             raise HubError("only Codex Desktop sessions can attach in V1")
-        agent_id = self.db.execute(
-            "INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state) VALUES (?,?,?,?,?,'stopped')",
-            (room_id, prof[0], name, kind, mode)).lastrowid
-        return agent_id, (self.issue_attach_token(agent_id) if kind == "attached" else None)
+        if not self.db.execute("SELECT 1 FROM rooms WHERE id=?", (room_id,)).fetchone():
+            raise HubError(f"no room {room_id}")
+        if self.db.execute("SELECT 1 FROM agents WHERE room_id=? AND name=?", (room_id, name)).fetchone():
+            raise HubError(f"agent {name} already exists in that room")
+        with self._tx():  # an attached agent and its first token exist together or not at all
+            agent_id = self.db.execute(
+                "INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state) VALUES (?,?,?,?,?,'stopped')",
+                (room_id, prof[0], name, kind, mode)).lastrowid
+            token = self.issue_attach_token(agent_id) if kind == "attached" else None
+        return agent_id, token
 
     def issue_attach_token(self, agent_id):
         """Human action: give an attached agent a new token. Any earlier one stops working. Shown once."""
+        self._open()
         if self.agent(agent_id)["kind"] != "attached":
             raise HubError("only attached agents have attach tokens")
         token = _new_token()
@@ -382,6 +558,7 @@ class Hub:
 
     def revoke_attach_token(self, agent_id):
         """Human action: cut an attached session off."""
+        self._open()
         if self.agent(agent_id)["kind"] != "attached":
             raise HubError("only attached agents have attach tokens")
         self.db.execute("UPDATE agents SET attach_token_hash=NULL, state='stopped', "
@@ -393,9 +570,10 @@ class Hub:
         """Human action. Runs the agent only if its CLI reports the expected permission settings."""
         self._open()
         a = self.agent(agent_id)
-        if a["kind"] != "spawned" or a["state"] in ACTIVE or agent_id in self.launches:
+        unconfirmed = agent_id in self.launches or not a["exit_confirmed"]
+        if a["kind"] != "spawned" or a["state"] in ACTIVE or unconfirmed:
             raise HubError(f"agent {a['name']} cannot be started from state {a['state']}"
-                           + (" (its last stop is unconfirmed)" if agent_id in self.launches else ""))
+                           + (" (its last stop is unconfirmed)" if unconfirmed else ""))
         if a["profile_id"] != self._locked_profile_id(a["provider"]):
             raise HubError(f"agent {a['name']} is bound to {a['provider']}/{a['profile_name']}, "
                            "which is no longer the authorized account; create a new agent")
@@ -403,14 +581,22 @@ class Hub:
         launch = Launch(agent_id, self.adapter_factory(self, a), token)
         self.launches[agent_id] = launch            # owned before the first await
         self.tokens[launch.token_hash] = agent_id   # CLIs connect to MCP while starting; tools need caller()
-        self._set_state(agent_id, "starting")
-        launch.starter = asyncio.create_task(launch.adapter.start(
-            mode=a["permission_mode"], resume_id=a["provider_session_id"], token=token, base_url=self.base_url,
-            emit=partial(self.emit, agent_id, launch=launch)))
         halted = HubError(f"agent {a['name']} was halted while starting")
-        try:
+        try:  # one cleanup scope from registration on: whatever fails in it ends the launch through _end()
+            self._set_state(agent_id, "starting", exit_confirmed=0)  # the account is reserved before a process exists
+            launch.starter = asyncio.create_task(launch.adapter.start(
+                mode=a["permission_mode"], resume_id=a["provider_session_id"], token=token, base_url=self.base_url,
+                emit=partial(self.emit, agent_id, launch=launch)))
             reported = await launch.starter
-            expected = launch.adapter.expected_config(a["permission_mode"])
+            problem = _config_problem(launch.adapter.expected_config(a["permission_mode"]), reported)
+            if launch.halted or self.launches.get(agent_id) is not launch:
+                raise halted
+            if not problem and a["profile_id"] != self._locked_profile_id(a["provider"]):
+                problem = "the account lock changed during startup"
+            if not problem:
+                self._set_state(agent_id, "idle")  # recorded first: a launch is verified only once that is stored
+                launch.verified = True
+                self.adapters[agent_id] = launch.adapter
         except asyncio.CancelledError:
             if not launch.halted:  # else a stop, refusal or shutdown cancelled the start and confirms the exit
                 await asyncio.shield(self._end(launch, "stopped", "start cancelled"))
@@ -423,18 +609,10 @@ class Hub:
             log.error("agent %s failed to start: %s", a["name"], scrub(repr(e)))
             await asyncio.shield(self._end(launch, "stopped", f"start failed ({type(e).__name__})"))
             raise HubError(f"agent {a['name']} failed to start ({type(e).__name__})") from None
-        if launch.halted or self.launches.get(agent_id) is not launch:
-            raise halted
-        problem = _config_problem(expected, reported)
-        if not problem and a["profile_id"] != self._locked_profile_id(a["provider"]):
-            problem = "the account lock changed during startup"
         if problem:
             reason = "native permission enforcement not verified: " + problem
             await asyncio.shield(self._end(launch, "refused", reason))
             raise HubError(reason)
-        launch.verified = True
-        self.adapters[agent_id] = launch.adapter
-        self._set_state(agent_id, "idle")
         await self._kick(agent_id)
 
     async def stop_agent(self, agent_id, reason="stopped by the human"):
@@ -447,44 +625,57 @@ class Hub:
     def _end(self, launch, final, reason):
         """Fence a launch at once and return the one task that confirms its exit.
 
-        Fencing is synchronous: when this returns the launch has no token, receives no deliveries,
-        has no pending approvals and its events are ignored. Only the process cleanup is deferred.
+        Fencing happens in memory and cannot fail: when this returns the launch has no token, no
+        delivery task and no pending approvals, and its events are ignored. Recording that comes
+        after and is best effort. Only the process cleanup is deferred.
         """
-        if not launch.halted:
+        fenced_here = not launch.halted
+        if fenced_here:
             launch.halted, launch.final, launch.reason = True, final, reason
             self.tokens.pop(launch.token_hash, None)
             if self.adapters.get(launch.agent_id) is launch.adapter:
                 del self.adapters[launch.agent_id]
-            for rid in list(launch.requests):
-                self._settle(rid, False, f"agent {final}", "builtin")
-            self._set_state(launch.agent_id, "refused" if final == "refused" else "stopping", reason)
-            if final == "refused":
-                a = self.agent(launch.agent_id)
-                self._system(a["room_id"], f"{a['name']} refused: {reason}")
-        if launch.ending is None:
+            if launch.delivery:
+                launch.delivery.cancel()
+        if launch.ending is None or launch.ending.cancelled():
             launch.ending = self._background(self._confirm_exit(launch))
+        if fenced_here:
+            for rid in list(launch.requests):
+                self._deny(rid, f"agent {final}")
+            self._best_effort("that a launch ended", self._record_end, launch)
         return launch.ending
 
+    def _record_end(self, launch):
+        self._set_state(launch.agent_id, "refused" if launch.final == "refused" else "stopping", launch.reason)
+        if launch.final == "refused":
+            a = self.agent(launch.agent_id)
+            self._system(a["room_id"], f"{a['name']} refused: {launch.reason}")
+
     async def _confirm_exit(self, launch):
-        """Stop a fenced launch's adapter. Only a confirmed stop releases the launch and its account."""
-        if launch.starter and not launch.starter.done():
-            launch.starter.cancel()
-        await asyncio.gather(launch.starter, return_exceptions=True)
+        """Stop a fenced launch's adapter. Only a stop that is confirmed and recorded releases its account."""
+        owned = [t for t in (launch.starter, launch.delivery) if t and t is not asyncio.current_task()]
+        for task in owned:
+            task.cancel()
+        await asyncio.gather(*owned, return_exceptions=True)
         try:
             await launch.adapter.stop()
+            self._set_state(launch.agent_id, launch.final, launch.reason, exit_confirmed=1)
         except Exception as e:
-            log.error("agent %s did not stop (%s); its account stays reserved", launch.agent_id, scrub(repr(e)))
+            log.error("agent %s was not confirmed stopped (%s); its account stays reserved",
+                      launch.agent_id, scrub(repr(e)))
             launch.ending = None  # the handle is kept so the stop can be retried
-            self._set_state(launch.agent_id, "refused" if launch.final == "refused" else "stopping",
-                            f"{launch.reason}; stop failed ({type(e).__name__}), the process may still be running")
+            self._best_effort("a failed stop", self._set_state, launch.agent_id,
+                              "refused" if launch.final == "refused" else "stopping",
+                              f"{launch.reason}; stop failed ({type(e).__name__}), the process may still be running")
             return False
         if self.launches.get(launch.agent_id) is launch:
             del self.launches[launch.agent_id]
-        self._set_state(launch.agent_id, launch.final, launch.reason)
         return True
 
-    def _set_state(self, agent_id, state, reason=None):
-        self.db.execute("UPDATE agents SET state=?, state_reason=? WHERE id=?", (state, reason, agent_id))
+    def _set_state(self, agent_id, state, reason=None, exit_confirmed=None):
+        """The one place an agent's state is written. The reason is scrubbed here, whoever supplied it."""
+        self.db.execute("UPDATE agents SET state=?, state_reason=?, exit_confirmed=COALESCE(?, exit_confirmed) "
+                        "WHERE id=?", (state, _reason(reason), exit_confirmed, agent_id))
 
     # ---- adapter events --------------------------------------------------------------------
 
@@ -493,6 +684,8 @@ class Hub:
 
         An event is acted on only for the agent's current, unfenced launch, so a launch that outlives
         its stop cannot touch the next one. Only the allowlisted part of an event is stored (§7).
+        A violation or an exit fences the launch before anything is stored. A storage failure is
+        logged here and never raised into the adapter.
         """
         current = self.launches.get(agent_id)
         if self.closing or current is None or current.halted or launch not in (None, current):
@@ -500,26 +693,33 @@ class Hub:
         clean = persistable(event)
         if clean is None:
             return
-        self.db.execute("INSERT INTO events(agent_id, type, payload_json) VALUES (?,?,?)",
-                        (agent_id, clean["type"], json.dumps(clean)))
         kind = clean["type"]
-        if kind == "session":
-            self.db.execute("UPDATE agents SET provider_session_id=? WHERE id=?", (clean["session_id"], agent_id))
-        elif kind == "violation":
+        if kind == "violation":
             self._end(current, "refused", ("unsupervised action: " + clean["detail"]).rstrip(": "))
         elif kind == "exit":
             self._end(current, "stopped", ("CLI exited: " + clean["detail"]).rstrip(": "))
-        elif not current.verified:
-            return  # an unverified launch has no effect on the room
-        elif kind == "state":
-            self._set_state(agent_id, clean["state"])
-            if clean["state"] == "idle":
-                await self._kick(agent_id)
-        elif kind == "text":
-            self._insert_message(self.agent(agent_id)["room_id"], agent_id, "agent", "chat", None, clean["text"])
-        elif kind == "reasoning":
-            self._insert_message(self.agent(agent_id)["room_id"], agent_id, "agent", "reasoning", "provider",
-                                 json.dumps({"summary": clean["text"]}))
+        try:
+            with self._tx():  # the event and what it changes in the room are stored together
+                self.db.execute("INSERT INTO events(agent_id, type, payload_json) VALUES (?,?,?)",
+                                (agent_id, kind, json.dumps(clean)))
+                if kind == "session":
+                    self.db.execute("UPDATE agents SET provider_session_id=? WHERE id=?", (clean["session_id"], agent_id))
+                elif kind in ("violation", "exit"):
+                    pass  # acted on above
+                elif not current.verified:
+                    return  # an unverified launch has no effect on the room
+                elif kind == "state":
+                    self._set_state(agent_id, clean["state"])
+                elif kind == "text":
+                    self._insert_message(self.agent(agent_id)["room_id"], agent_id, "agent", "chat", None, clean["text"])
+                elif kind == "reasoning":
+                    self._insert_message(self.agent(agent_id)["room_id"], agent_id, "agent", "reasoning", "provider",
+                                         json.dumps({"summary": clean["text"]}))
+        except sqlite3.Error as e:
+            log.error("storage: could not record a %s event of agent %s (%s)", kind, agent_id, type(e).__name__)
+            return
+        if kind == "state" and clean["state"] == "idle":
+            await self._kick(agent_id)
 
     # ---- messages and routing (§4) -----------------------------------------------------------
 
@@ -550,6 +750,8 @@ class Hub:
             raise HubError(f"no room {room_id}")
         if sender_id is not None and self.agent(sender_id)["room_id"] != room_id:
             raise HubError("the sender is not a member of that room")
+        if sender_id is not None:  # an agent's message is a room tool call, and is judged as one
+            self._permit(self.agent(sender_id), "send_message", {"to": list(to), "text": text})
         peers = {r["name"]: r["id"] for r in self.db.execute(
             "SELECT id, name FROM agents WHERE room_id=? AND id IS NOT ?", (room_id, sender_id))}
         unknown = set(to) - set(peers) - {"all", "human"}
@@ -562,7 +764,7 @@ class Hub:
             if sender_id is None:  # a human message resets the loop guard
                 self.db.execute("UPDATE rooms SET auto_turns_left=auto_turn_budget, paused=0 WHERE id=?", (room_id,))
         if sender_id is None:
-            self._resets[room_id] += 1
+            self._reset(room_id)
             targets = self._members(room_id)  # the reset also releases what the pause was holding
         await self._kick(*targets)
         return mid
@@ -582,14 +784,20 @@ class Hub:
         """Human action: continue a room the loop guard paused."""
         self._open()
         self.db.execute("UPDATE rooms SET auto_turns_left=auto_turn_budget, paused=0 WHERE id=?", (room_id,))
-        self._resets[room_id] += 1
+        self._reset(room_id)
         await self._kick(*self._members(room_id))
+
+    def _reset(self, room_id):
+        """A human reset the budget (already stored): credits reserved before it are not returned into it."""
+        self._resets[room_id] += 1
+        self._held.pop(room_id, None)
 
     def _release(self, room_id, rows):
         """The one pause policy, for push and pull alike (§4): which queued rows may be handed over now.
 
         Handing an agent messages written by other agents costs one turn credit. Without a credit
         the room pauses and those messages stay queued. Returns (rows, reservation to refund).
+        Callers run it in the transaction that records the hand-over.
         """
         if not any(r["sender_kind"] == "agent" for r in rows):
             return rows, None
@@ -600,6 +808,22 @@ class Hub:
             self._system(room_id, "Paused: agents used the turn budget without a human message. "
                                   "Send a message or resume the room to continue.")
         return [r for r in rows if r["sender_kind"] != "agent"], None
+
+    def _refund(self, room_id):
+        """Return a credit that was reserved for a turn nobody received.
+
+        A room that paused for want of that credit continues, and the inboxes the pause turned away
+        are offered it once. A recipient that keeps failing is therefore not retried in a loop: it
+        is offered its messages again at the next message, the next idle or a resume (§4).
+        """
+        with self._tx():
+            paused = self.db.execute("SELECT paused FROM rooms WHERE id=?", (room_id,)).fetchone()
+            self.db.execute("UPDATE rooms SET auto_turns_left=MIN(auto_turns_left+1, auto_turn_budget), paused=0 "
+                            "WHERE id=?", (room_id,))
+            if paused and paused[0]:
+                self._system(room_id, "Continuing: a turn that was not delivered returned its credit.")
+        for agent_id in self._held.pop(room_id, ()):
+            self._deliver_soon(agent_id)
 
     async def _kick(self, *agent_ids):
         """Start each inbox's delivery task, then yield once.
@@ -612,84 +836,126 @@ class Hub:
     def _deliver_soon(self, agent_id):
         if agent_id not in self.adapters:
             return False  # attached, stopped, starting and fenced agents are never pushed to
-        if agent_id in self._delivering:
-            self._delivering[agent_id] = True  # its one delivery task will look again
+        launch = self.launches[agent_id]
+        if launch in self._delivering:
+            self._delivering[launch] = True  # its one delivery task will look again
         else:
-            self._delivering[agent_id] = False
-            self._background(self._deliver(agent_id))
+            self._delivering[launch] = False
+            launch.delivery = self._background(self._deliver(launch))
+            # A task cancelled before it ever ran reaches no `finally`: its slot is freed here instead.
+            launch.delivery.add_done_callback(
+                lambda task: launch.delivery is task and self._delivering.pop(launch, None))
         return True
 
-    async def _deliver(self, agent_id):
-        """The one delivery task of a recipient. It owns acknowledgement, failure and cancellation."""
+    async def _deliver(self, launch):
+        """The one delivery task of a launch. It owns acknowledgement, failure and cancellation.
+
+        It belongs to the launch, not to the agent: fencing cancels it, and the next launch of the
+        same agent starts its own, whatever the old one is still waiting for.
+        """
         try:
             again = True
             while again:
-                self._delivering[agent_id] = False
-                await self._pump(agent_id)
-                again = self._delivering[agent_id]
+                self._delivering[launch] = False
+                await self._pump(launch)
+                again = self._delivering[launch]
         except Exception as e:
-            log.error("delivery to agent %s failed: %s", agent_id, scrub(repr(e)))
+            log.error("delivery to agent %s failed: %s", launch.agent_id, scrub(repr(e)))
         finally:
-            del self._delivering[agent_id]
+            del self._delivering[launch]  # at once, so the next message starts a new task instead of flagging this one
 
-    async def _pump(self, agent_id):
-        """Hand an agent its inbox: a new turn when idle; only human messages join a running turn."""
-        launch = self.launches.get(agent_id)
-        if not launch or not launch.verified or launch.halted:
+    async def _pump(self, launch):
+        """Hand an agent its inbox: a new turn when idle; only human messages join a running turn.
+
+        A credit is spent only by a turn that is recorded as delivered: a send that fails, or that
+        is cut short because the launch was fenced, returns it.
+        """
+        if not launch.verified or launch.halted:
             return
+        agent_id = launch.agent_id
         a = self.agent(agent_id)
         if a["state"] not in ("idle", "running"):
             return
         steer = a["state"] == "running"
         rows, reservation = self._queued(agent_id), None
-        if steer:
-            rows = [r for r in rows if r["sender_kind"] == "human"]
-        else:
-            rows, reservation = self._release(a["room_id"], rows)
+        with self._tx():  # the credit and the turn it pays for are recorded together
+            if steer:
+                rows = [r for r in rows if r["sender_kind"] == "human"]
+            else:
+                offered = len(rows)
+                rows, reservation = self._release(a["room_id"], rows)
+                if len(rows) < offered:
+                    self._held[a["room_id"]].add(agent_id)  # turned away by the pause: first in line for a refund
+            if rows and not steer:
+                self._set_state(agent_id, "running")
         if not rows:
             return
-        if not steer:
-            self._set_state(agent_id, "running")
+        accepted = False
         try:
             await launch.adapter.send("\n\n".join(envelope(r) for r in rows), steer=steer)
+            if not launch.halted:  # a launch fenced mid-send may never run the turn: redeliver on the next start
+                accepted = True
         except Exception as e:  # by contract send() raises only when the CLI did not accept the turn
             log.error("agent %s did not accept a delivery (%s); its messages stay queued", a["name"], scrub(repr(e)))
-            if reservation == self._resets[a["room_id"]]:  # unless a human reset the budget meanwhile
-                self.db.execute("UPDATE rooms SET auto_turns_left=MIN(auto_turns_left+1, auto_turn_budget) "
-                                "WHERE id=?", (a["room_id"],))
-            if not steer and not launch.halted:
-                self._set_state(agent_id, "idle")
-            return
-        if not launch.halted:  # a launch fenced mid-send may never run the turn: redeliver on the next start
-            self._mark_delivered(agent_id, rows)
+        finally:  # also when fencing cancelled this task in the middle of the send
+            if accepted:
+                self._mark_delivered(agent_id, rows)
+            else:
+                if reservation == self._resets[a["room_id"]]:  # unless a human reset the budget meanwhile
+                    self._refund(a["room_id"])
+                if not steer and not launch.halted:
+                    self._set_state(agent_id, "idle")
 
     # ---- room tools (called by the MCP server for an authorized caller) -----------------------
 
+    def _permit(self, a, name, args):
+        """Judge a room tool call itself by the broker's policy, so the two cannot disagree (§9).
+
+        A room tool is allowed by default, but the hard denies and every remembered deny bind the
+        call exactly as they bind a permission request for it. A refusal is recorded like any other
+        denied request. This never waits for the human: no room tool blocks.
+        """
+        tool = "mcp__room__" + name
+        action, subject, clean, problem = _identify(tool, args)
+        ruled = (False, problem, "builtin") if problem else self._decide_by_rule(a, action, tool, subject, args)
+        if ruled and ruled[0] is True:
+            return a
+        _, reason, by = ruled or (False, "not a room tool", "builtin")
+        self.db.execute(
+            "INSERT INTO permission_requests(agent_id, tool, subject, input_json, status, decided_by, reason, "
+            "decided_at) VALUES (?,?,?,?,'denied',?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            (a["id"], scrub(tool)[:128], subject, json.dumps(clean), by, _reason(reason)))
+        raise HubError(f"denied: {reason}")
+
     def read_messages(self, agent_id, include_reasoning=False):
-        a = self.agent(agent_id)
-        rows, _ = self._release(a["room_id"], self._queued(agent_id))
-        self._mark_delivered(agent_id, rows)
-        out = {
-            "members": [dict(r) for r in self.db.execute(
-                "SELECT a.name, p.provider, a.kind, a.state FROM agents a JOIN profiles p ON p.id=a.profile_id "
-                "WHERE a.room_id=? ORDER BY a.id", (a["room_id"],))],
-            "messages": [{"id": r["id"], "from": r["sender_name"] or r["sender_kind"], "role": r["sender_kind"],
-                          "text": r["body"], "at": r["created_at"]} for r in rows],
-        }
-        if include_reasoning:
-            out["reasoning"] = {}
-            for peer in self.db.execute("SELECT id, name FROM agents WHERE room_id=? AND id!=?", (a["room_id"], agent_id)):
-                recent = self.db.execute(
-                    "SELECT source, body, created_at FROM messages WHERE sender_agent_id=? AND kind='reasoning' "
-                    "ORDER BY id DESC LIMIT ?", (peer["id"], PEER_REASONING)).fetchall()
-                out["reasoning"][peer["name"]] = [
-                    {"source": r["source"], "at": r["created_at"],
-                     **(_bounded(json.loads(r["body"])) if r["source"] == "self" else json.loads(r["body"]))}
-                    for r in reversed(recent)]
+        self._open()
+        a = self._permit(self.agent(agent_id), "read_messages", {"include_reasoning": include_reasoning})
+        with self._tx():  # what is handed over, what it costs and that it was handed over: together or not at all
+            rows, _ = self._release(a["room_id"], self._queued(agent_id))
+            self._mark_delivered(agent_id, rows)
+            out = {
+                "members": [dict(r) for r in self.db.execute(
+                    "SELECT a.name, p.provider, a.kind, a.state FROM agents a JOIN profiles p ON p.id=a.profile_id "
+                    "WHERE a.room_id=? ORDER BY a.id", (a["room_id"],))],
+                "messages": [{"id": r["id"], "from": r["sender_name"] or r["sender_kind"], "role": r["sender_kind"],
+                              "text": r["body"], "at": r["created_at"]} for r in rows],
+            }
+            if include_reasoning:
+                out["reasoning"] = {}
+                for peer in self.db.execute("SELECT id, name FROM agents WHERE room_id=? AND id!=?",
+                                            (a["room_id"], agent_id)).fetchall():
+                    recent = self.db.execute(
+                        "SELECT source, body, created_at FROM messages WHERE sender_agent_id=? AND kind='reasoning' "
+                        "ORDER BY id DESC LIMIT ?", (peer["id"], PEER_REASONING)).fetchall()
+                    out["reasoning"][peer["name"]] = [
+                        {"source": r["source"], "at": r["created_at"],
+                         **(_bounded(json.loads(r["body"])) if r["source"] == "self" else json.loads(r["body"]))}
+                        for r in reversed(recent)]
         return out
 
     def share_reasoning(self, agent_id, claim, why, evidence=None, assumptions=None, ask=None):
         """Store one structured reasoning record (§5)."""
+        self._open()
         record = {"claim": claim, "why": why, "evidence": evidence or [], "assumptions": assumptions or []}
         if ask:
             record["ask"] = ask
@@ -704,16 +970,17 @@ class Hub:
             if not isinstance(items, list) or len(items) > LIST_LIMIT or not all(
                     isinstance(i, str) and 0 < len(i) <= ITEM_LIMIT for i in items):
                 raise HubError(f"`{field}` must be at most {LIST_LIMIT} items of 1..{ITEM_LIMIT} characters")
-        return self._insert_message(self.agent(agent_id)["room_id"], agent_id, "agent", "reasoning", "self",
-                                    json.dumps(sanitize(record)))
+        a = self._permit(self.agent(agent_id), "share_reasoning", record)
+        return self._insert_message(a["room_id"], agent_id, "agent", "reasoning", "self", json.dumps(sanitize(record)))
 
     # ---- permission broker (§9) -----------------------------------------------------------
 
     def _touches_protected(self, tool_input):
         """True if any string in a request names Agent Room's or a provider's credential storage.
 
-        shortcut: literal text only, compared case- and composition-insensitively; a path assembled
-        at run time is the provider sandbox's job.
+        shortcut: literal text only, compared without regard to case, Unicode composition, repeated
+        slashes or how the home directory is written; a path assembled at run time (`..`, a
+        variable, quoting) is the provider sandbox's job.
         """
         dirs = [str(self.home), "~/.agent-room", *[d for ds in DEFAULT_DIRS.values() for d in ds],
                 *[r[0] for r in self.db.execute("SELECT config_dir FROM profiles WHERE config_dir != ''")]]
@@ -724,13 +991,14 @@ class Hub:
                 forms.add(full)
                 if full.startswith(home + os.sep):
                     forms.update(prefix + full[len(home):] for prefix in ("~", "$HOME", "${HOME}"))
-        needles = {_norm(f) for f in forms}
-        return any(needle in _norm(text) for text in _strings(tool_input) for needle in needles)
+        needles = {_SLASHES.sub("/", _norm(f)) for f in forms}
+        return any(needle in _SLASHES.sub("/", _norm(text)) for text in _strings(tool_input) for needle in needles)
 
     def _decide_by_rule(self, a, action, tool, subject, tool_input):
         """(allowed, reason, decided_by) without the human, or None when only the human can decide.
 
-        Order: hard denies, remembered denies, built-in allows, remembered allows.
+        Order: hard denies, remembered denies, built-in allows, remembered allows. This is the one
+        policy: permission requests and room tool calls are both judged here.
         """
         if action == "file_change" and a["permission_mode"] == "read-only":
             return False, "read-only agents cannot change files", "builtin"
@@ -743,7 +1011,7 @@ class Hub:
         allowed = bool(rule) and rule["decision"] == "allow"
         if rule and not allowed:
             return False, "remembered rule", f"rule:{rule['id']}"
-        if tool in {f"mcp__room__{t}" for t in ROOM_TOOLS}:
+        if tool in ROOM:
             return True, "room tool", "builtin"
         if allowed and REDACTED not in subject:  # a redacted subject no longer identifies one action
             return True, "remembered rule", f"rule:{rule['id']}"
@@ -757,24 +1025,17 @@ class Hub:
             self._open()
             a = self.agent(agent_id)
             launch = self.launches.get(agent_id)
-            kind = _action(tool)
-            clean = sanitize(tool_input) if isinstance(tool_input, dict) else None
+            action, subject, clean, problem = _identify(tool, tool_input)
             if not (launch and launch.verified and not launch.halted):
                 problem = "the agent has no verified launch"
-            elif kind is None or not isinstance(clean, dict):
-                problem = "the request could not be classified"
-            elif kind[1] and not (isinstance(tool_input.get(kind[1]), str) and tool_input[kind[1]].strip()):
-                problem = f"`{kind[1]}` is missing or is not text"
-            else:
-                problem = None
-            subject = "" if problem else _subject(*kind, clean)
             rid = self.db.execute(
                 "INSERT INTO permission_requests(agent_id, tool, subject, input_json) VALUES (?,?,?,?)",
-                (agent_id, scrub(str(tool))[:128], subject, json.dumps(clean))).lastrowid
-            ruled = (False, problem, "builtin") if problem else self._decide_by_rule(a, kind[0], tool, subject, tool_input)
+                (agent_id, scrub(str(tool))[:128], "" if problem else subject, json.dumps(clean))).lastrowid
+            ruled = (False, problem, "builtin") if problem else self._decide_by_rule(a, action, tool, subject, tool_input)
             if ruled:
                 allowed, reason, by = ruled
-                self._record(rid, allowed, reason, by)
+                if not self._record(rid, allowed, reason, by) and allowed:
+                    return False, "denied: " + unfinished  # no grant without its record
                 return allowed, reason
             fut = asyncio.get_running_loop().create_future()
             self.pending[rid] = fut
@@ -788,34 +1049,29 @@ class Hub:
             if rid is not None:
                 launch and launch.requests.discard(rid)
                 if self.pending.pop(rid, None) is not None:  # cancelled while waiting: nobody got an answer
-                    self._record_quietly(rid, False, "request abandoned", "builtin", "expired")
+                    self._best_effort(f"request {rid}", self._record, rid, False, "request abandoned", "builtin", "expired")
                 elif not self.closing:  # no row may stay pending; a no-op when it was decided and stored
-                    self._record_quietly(rid, False, unfinished, "builtin")
+                    self._best_effort(f"request {rid}", self._record, rid, False, unfinished, "builtin")
 
     def _record(self, rid, allowed, reason, by, status=None):
-        """Move a request out of `pending`; True if this call did it."""
+        """Move a request out of `pending`. True only if this call changed exactly that row."""
         return self.db.execute(
             "UPDATE permission_requests SET status=?, decided_by=?, reason=?, "
             "decided_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status='pending'",
-            (status or ("allowed" if allowed else "denied"), by, reason, rid)).rowcount == 1
+            (status or ("allowed" if allowed else "denied"), by, _reason(reason), rid)).rowcount == 1
 
-    def _record_quietly(self, rid, allowed, reason, by, status=None):
-        try:
-            self._record(rid, allowed, reason, by, status)
-        except sqlite3.Error as e:  # a restart expires whatever could not be recorded
-            log.error("could not record the outcome of request %s (%s)", rid, type(e).__name__)
-
-    def _settle(self, rid, allowed, reason, by, status=None):
-        """Finish a request without the human: record it if storage permits, then release its waiter."""
+    def _deny(self, rid, reason, status=None):
+        """Finish a request without the human: its waiter is answered first, the record comes second."""
+        reason = _reason(reason)
         fut = self.pending.pop(rid, None)
-        self._record_quietly(rid, allowed, reason, by, status)
         if fut and not fut.done():
-            fut.set_result((allowed, reason))
+            fut.set_result((False, reason))
+        self._best_effort(f"request {rid}", self._record, rid, False, reason, "builtin", status)
 
     def deny_pending(self, reason):
         """Answer every waiting request with a deny, so nothing blocks on a human who is not coming."""
         for rid in list(self.pending):
-            self._settle(rid, False, reason, "builtin")
+            self._deny(rid, reason)
 
     def decide(self, rid, allow, remember=None, note=""):
         """Human action. `allow` must be True or False. `remember`: None, "agent", "room" or "global".
@@ -830,7 +1086,7 @@ class Hub:
         if fut is None:
             raise HubError(f"no pending request {rid}")
         if fut.done():  # its waiter was cancelled and has not cleaned up yet: nobody would receive the answer
-            self._settle(rid, False, "request abandoned", "builtin", "expired")
+            self._deny(rid, "request abandoned", "expired")
             raise HubError(f"request {rid} was abandoned before it was decided")
         reason = scrub(note)[:NOTE_LIMIT] or ("allowed by the human" if allow else "denied by the human")
         req = self.db.execute("SELECT r.*, a.room_id FROM permission_requests r JOIN agents a ON a.id=r.agent_id "
@@ -846,28 +1102,43 @@ class Hub:
                         "INSERT INTO permission_rules(scope, scope_id, tool, subject, decision) VALUES (?,?,?,?,?)",
                         (remember, scope_id, req["tool"], req["subject"], "allow" if allow else "deny")).lastrowid
         except Exception:
-            self._settle(rid, False, "denied: the decision could not be stored", "builtin")
+            self._deny(rid, "denied: the decision could not be stored")
             raise
         del self.pending[rid]
         fut.set_result((allow, reason))  # only after the commit
         return rule_id
 
     def add_rule(self, scope, scope_id, tool, subject, decision):
-        """Human action: an exact-match rule (§9). Stored redacted; an allow must survive redaction unchanged."""
+        """Human action: an exact-match rule (§9), stored in the form requests are compared in.
+
+        `subject` names the action as a request does: the command line, path, URL or query as text,
+        or the tool's whole input as a mapping. An allow must name one action exactly, so it is
+        refused if redaction would change it. A deny for a tool the broker cannot classify is kept,
+        scrubbed, though it can match nothing.
+        """
+        self._open()
         if (scope not in SCOPES or decision not in ("allow", "deny") or (scope == "global") != (scope_id is None)
-                or not (isinstance(tool, str) and isinstance(subject, str))):
+                or not isinstance(tool, str) or not isinstance(subject, (str, dict))):
             raise HubError("bad rule")
-        safe_tool, safe_subject = scrub(tool)[:128], scrub(subject)
-        if decision == "allow" and ((safe_tool, safe_subject) != (tool, subject) or REDACTED in subject):
-            raise HubError("an allow rule must name one exact action; this one contains a credential or a redaction")
+        if _action(tool) is None and decision == "deny" and isinstance(subject, str):
+            safe_tool, safe_subject = scrub(tool)[:128], scrub(subject)
+        else:
+            safe_tool, safe_subject = tool, _rule_subject(tool, subject)
+            if decision == "allow" and REDACTED in safe_subject:
+                raise HubError("an allow rule must name one exact action; this one contains a credential or a redaction")
         return self.db.execute("INSERT INTO permission_rules(scope, scope_id, tool, subject, decision) VALUES (?,?,?,?,?)",
                                (scope, scope_id, safe_tool, safe_subject, decision)).lastrowid
 
     # ---- shutdown (§7) -----------------------------------------------------------------------
 
     async def close(self):
-        """Stop accepting work, deny what is waiting, stop every agent, then close the database."""
-        if self._closed is None:
+        """Stop accepting work, deny what is waiting, stop every agent, then close the database.
+
+        Concurrent calls are one close. It raises, and the hub stays as it is for another close(),
+        while any agent has not confirmed that it stopped: its account stays reserved, by the home
+        lock as long as this process lives and in the database after that (§6).
+        """
+        if self._closed is None or (self._closed.done() and self._db is not None):
             self._closed = asyncio.ensure_future(self._close())
         await asyncio.shield(self._closed)
 
@@ -876,15 +1147,18 @@ class Hub:
         self.deny_pending("hub shutting down")
         await asyncio.sleep(0)  # let the released waiters finish while the database is still open
         exits = [self._end(launch, "stopped", "hub shutting down") for launch in list(self.launches.values())]
-        for task in self._bg - set(exits):  # deliveries to launches that are now fenced
+        for task in self._bg - set(exits):  # deliveries: fencing has cancelled them already
             task.cancel()
         if exits:
-            _, late = await asyncio.wait(exits, timeout=STOP_TIMEOUT)
-            for task in late:
-                log.error("an agent did not confirm it stopped within %ss", STOP_TIMEOUT)
-                task.cancel()
-        for result in await asyncio.gather(*self._bg, return_exceptions=True):
+            await asyncio.wait(exits, timeout=STOP_TIMEOUT)
+        for result in await asyncio.gather(*(self._bg - set(exits)), return_exceptions=True):
             if isinstance(result, Exception):
                 log.error("background task failed during shutdown: %s", scrub(repr(result)))
-        self.db.close()
+        if self.launches:  # a stop failed or is still running: nothing is released, and close() can be called again
+            names = ", ".join(sorted(self.agent(agent_id)["name"] for agent_id in self.launches))
+            log.error("agent(s) %s did not confirm they stopped within %ss", names, STOP_TIMEOUT)
+            raise HubError(f"agent(s) {names} did not confirm they stopped; their accounts stay reserved "
+                           "and the hub stays open. Close it again to retry.")
+        db, self._db = self._db, None
+        db.close()
         os.close(self._lock_fd)

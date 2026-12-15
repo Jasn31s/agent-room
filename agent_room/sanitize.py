@@ -42,7 +42,16 @@ _RAW_REASONING_METHODS = ("item/reasoning/textDelta",)
 _RAW_REASONING_UPDATES = ("agent_thought_chunk",)  # unverified as summaries until live tests (§3.3)
 _THOUGHT_BLOCKS = ("thinking", "thinking_delta", "signature_delta")
 _USAGE_KEYS = ("usage", "token_usage")
-_PLAIN_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+# A usage label is text the provider chose, so it is not judged by secret shapes: it is kept only if it is
+# built from these words, in snake_case or camelCase. Adding a word needs a fixture test (§7).
+_COUNTER_WORDS = frozenset(
+    "input output total tokens token count counts usage cache cached creation read write reasoning thoughts "
+    "prompt completion candidates last model context window max requests web search fetch server tool use "
+    "ephemeral 5m 1h duration ms api cost usd num turns".split())
+# Where an unclassified provider event nests the part that matters. Nothing else in it is searched,
+# so a branch that is raw, secret or private is never read for a summary or a count.
+_ENVELOPES = ("event", "payload", "params", "message", "item")
+MAX_DEPTH = 8  # how far such nesting is followed; a real event is two or three levels deep
 SUMMARY_LIMIT, DETAIL_LIMIT, SESSION_ID_LIMIT = 2000, 500, 200
 
 
@@ -63,7 +72,7 @@ def sanitize(obj):
     """
     try:
         return _clean(obj, False)
-    except _RawReasoning:
+    except (_RawReasoning, RecursionError):  # nested too deeply to judge: not kept either
         return None
 
 
@@ -101,32 +110,49 @@ def _text(value, limit):
     return scrub(value)[:limit] if isinstance(value, str) and value else None
 
 
-def _numbers(o):
-    """Numeric leaves under plain keys: all that is kept of a usage report."""
+def _counter(key) -> bool:
+    return isinstance(key, str) and len(key) <= 64 and all(w in _COUNTER_WORDS for w in _snake(key).split("_"))
+
+
+def _numbers(o, depth=0):
+    """Numeric leaves under known counter names: all that is kept of a usage report."""
     if isinstance(o, dict):
-        kept = {k: _numbers(v) for k, v in o.items() if isinstance(k, str) and _PLAIN_KEY.fullmatch(k)}
+        if depth >= MAX_DEPTH:
+            return None
+        kept = {k: _numbers(v, depth + 1) for k, v in o.items() if _counter(k)}
         return {k: v for k, v in kept.items() if v not in (None, {})}
     if type(o) is int or (type(o) is float and math.isfinite(o)):
         return o
     return None
 
 
-def _harvest(o, summaries, usage):
-    """Collect what an unclassified provider payload may leave behind: explicit summaries and usage."""
-    if isinstance(o, dict):
-        if o.get("type") == "reasoning":
-            summary = (sanitize(o) or {}).get("summary")
-            for part in summary if isinstance(summary, list) else [summary]:
-                if isinstance(part, str) and part and part != REDACTED:
-                    summaries.append(part[:SUMMARY_LIMIT])
-        for k, v in o.items():
-            if isinstance(k, str) and _snake(k) in _USAGE_KEYS:
-                usage.update(_numbers(v) or {})
-            else:
-                _harvest(v, summaries, usage)
-    elif isinstance(o, list):
-        for v in o:
-            _harvest(v, summaries, usage)
+def _harvest(o, summaries, usage, depth=0):
+    """Collect what an unclassified provider payload may leave behind: explicit summaries and usage.
+
+    Only from recognized places: a reasoning item's own `summary`, a usage mapping, and whatever a
+    known envelope key holds. An event that is raw reasoning is not searched at all.
+    """
+    if isinstance(o, list):
+        for part in o:
+            _harvest(part, summaries, usage, depth)
+        return
+    if not isinstance(o, dict) or depth >= MAX_DEPTH:
+        return
+    if o.get("method") in _RAW_REASONING_METHODS or o.get("sessionUpdate") in _RAW_REASONING_UPDATES:
+        return
+    if o.get("type") == "reasoning":  # Codex: `summary` is the provider's summary, `content` the raw text
+        summary = o.get("summary")
+        for part in summary if isinstance(summary, list) else [summary]:
+            if isinstance(part, str) and part:
+                summaries.append(scrub(part)[:SUMMARY_LIMIT])
+    for k, v in o.items():
+        label = _snake(k) if isinstance(k, str) else None
+        if label in _USAGE_KEYS:
+            counts = _numbers(v)
+            if isinstance(counts, dict):  # a scalar or a list where the mapping belongs is ignored
+                usage.update(counts)
+        elif label in _ENVELOPES:
+            _harvest(v, summaries, usage, depth + 1)
 
 
 def persistable(event):

@@ -81,10 +81,12 @@ class HubCase(IsolatedAsyncioTestCase):
         for fake in self.fakes.values():  # nothing may stay held open past the test
             for event in getattr(fake, "release", {}).values():
                 event.set()
-        await self.hub.close()  # first: it denies blocked approvals, which lets the server exit
-        if self.http:
-            self.server.should_exit = True
-            await asyncio.wait_for(self.server_task, 10)
+        try:
+            await self.hub.close()  # first: it denies blocked approvals, which lets the server exit
+        finally:
+            if self.http:
+                self.server.should_exit = True
+                await asyncio.wait_for(self.server_task, 10)
 
     def q(self, sql, *args):
         return self.hub.db.execute(sql, args).fetchall()
