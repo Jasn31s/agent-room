@@ -1,14 +1,19 @@
 """The hub's MCP endpoints over Streamable HTTP (ARCHITECTURE §8). 127.0.0.1 only."""
 import asyncio
 import json
+import logging
 import socket
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 
 import uvicorn
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from starlette.applications import Starlette
 
 from .hub import Hub, HubError
+from .sanitize import scrub
+
+log = logging.getLogger("agent_room")
 
 ROOM_INSTRUCTIONS = (
     "Agent Room connects you with other coding agents and one human. Messages from the room arrive "
@@ -20,11 +25,21 @@ ROOM_INSTRUCTIONS = (
 
 
 def _caller(hub: Hub, ctx: Context):
+    """The agent behind this tool call. Checked again at every call: launches end and locks move."""
     auth = ctx.headers.get("authorization") or ""
-    agent = hub.agent_for_token(auth.removeprefix("Bearer ").strip())
-    if agent is None:  # the middleware already checked; the lock may have moved since
-        raise HubError("not authorized")
-    return agent
+    return hub.caller(auth[7:].strip() if auth.startswith("Bearer ") else None)
+
+
+@contextmanager
+def _answering(tool):
+    """Tell the agent why the hub refused, in hub-written words. Anything unexpected stays on the server."""
+    try:
+        yield
+    except HubError as e:  # already scrubbed
+        raise ToolError(str(e)) from None
+    except Exception as e:
+        log.error("room tool %s failed: %s", tool, scrub(repr(e)))
+        raise ToolError("internal error") from None
 
 
 def build_app(hub: Hub):
@@ -33,20 +48,23 @@ def build_app(hub: Hub):
     @room.tool()
     async def send_message(to: list[str], text: str, ctx: Context) -> dict:
         """Send a message to room members: agent names, "all", or "human"."""
-        a = _caller(hub, ctx)
-        return {"id": await hub.post(a["room_id"], a["id"], to, text)}
+        with _answering("send_message"):
+            a = _caller(hub, ctx)
+            return {"id": await hub.post(a["room_id"], a["id"], to, text)}
 
     @room.tool()
     async def read_messages(ctx: Context, include_reasoning: bool = False) -> dict:
         """Room members and their state, your queued messages, and optionally peers' recent reasoning."""
-        return hub.read_messages(_caller(hub, ctx)["id"], include_reasoning)
+        with _answering("read_messages"):
+            return hub.read_messages(_caller(hub, ctx)["id"], include_reasoning)
 
     @room.tool()
     async def share_reasoning(claim: str, why: str, ctx: Context, evidence: list[str] | None = None,
                               assumptions: list[str] | None = None, ask: str | None = None) -> dict:
         """Record your reasoning: claim (one sentence), why, evidence you checked, assumptions you did not check,
         and what you need from others (ask)."""
-        return {"id": hub.share_reasoning(_caller(hub, ctx)["id"], claim, why, evidence, assumptions, ask)}
+        with _answering("share_reasoning"):
+            return {"id": hub.share_reasoning(_caller(hub, ctx)["id"], claim, why, evidence, assumptions, ask)}
 
     gate = MCPServer("gate")
 
@@ -54,10 +72,11 @@ def build_app(hub: Hub):
     @gate.tool(structured_output=False)
     async def permission_prompt(tool_name: str, input: dict, ctx: Context, tool_use_id: str | None = None) -> str:
         """Ask Agent Room whether a tool call may run."""
-        allowed, reason = await hub.request_permission(_caller(hub, ctx)["id"], tool_name, input)
-        if allowed:
+        with _answering("permission_prompt"):
+            allowed, reason = await hub.request_permission(_caller(hub, ctx)["id"], tool_name, input)
+        if allowed is True:  # nothing but an explicit True is an allow
             return json.dumps({"behavior": "allow", "updatedInput": input})
-        return json.dumps({"behavior": "deny", "message": reason})
+        return json.dumps({"behavior": "deny", "message": str(reason)})
 
     room_app = room.streamable_http_app(streamable_http_path="/mcp/room")
     gate_app = gate.streamable_http_app(streamable_http_path="/mcp/gate")
@@ -71,7 +90,11 @@ def build_app(hub: Hub):
 
 
 class BearerAuth:
-    """Reject any request without a known agent token. The gate accepts spawned Claude agents only."""
+    """Reject any connection without a known agent token. The gate accepts spawned Claude agents only.
+
+    This admits a launch that is still starting, so its CLI can connect and list tools; running a
+    tool is authorized separately, per call, by Hub.caller().
+    """
 
     def __init__(self, app, hub: Hub):
         self.app, self.hub = app, hub
@@ -91,13 +114,25 @@ class BearerAuth:
         await self.app(scope, receive, send)
 
 
+class _Server(uvicorn.Server):
+    """uvicorn waits for open requests before it exits, and a blocked approval is an open request."""
+
+    hub: Hub
+
+    async def shutdown(self, sockets=None):
+        if not self.hub.closing:
+            self.hub.deny_pending("server shutting down")
+        await super().shutdown(sockets=sockets)
+
+
 async def serve(hub: Hub, port: int = 0):
     """Start the endpoints on 127.0.0.1 and set hub.base_url. Returns (server, task)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("127.0.0.1", port))
     hub.base_url = f"http://127.0.0.1:{sock.getsockname()[1]}"
-    server = uvicorn.Server(uvicorn.Config(build_app(hub), log_level="warning", lifespan="on"))
+    server = _Server(uvicorn.Config(build_app(hub), log_level="warning", lifespan="on"))
+    server.hub = hub
     task = asyncio.create_task(server.serve(sockets=[sock]))
     while not server.started:
         if task.done():

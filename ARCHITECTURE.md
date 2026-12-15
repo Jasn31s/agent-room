@@ -1,7 +1,9 @@
 # Agent Room V1 — Architecture
 
-Status: 2026-12-15. M1 is implemented and passes its acceptance tests (§12); M2–M5 are design
-only. Nothing here has been run against a logged-in CLI or a model. [Appendix A](#appendix-a--what-was-verified-and-how) sorts every vendor
+Status: 2026-12-15. M1 is implemented. It failed an independent audit ([AUDIT_M1.md](AUDIT_M1.md)),
+has been corrected ([M1_REMEDIATION.md](M1_REMEDIATION.md)) and now awaits independent
+re-verification: it is not accepted yet. M2–M5 are design only. Nothing here has been run against
+a logged-in CLI or a model. [Appendix A](#appendix-a--what-was-verified-and-how) sorts every vendor
 claim into three groups: checked against the real binary in the cloud, read in vendor docs
 only, or still to be confirmed on the Mac once Remote Control is connected.
 
@@ -121,18 +123,35 @@ An adapter turns one vendor CLI into the same small interface:
 ```python
 class Adapter(Protocol):
     def expected_config(self, mode: str) -> dict            # what the CLI must report for this mode
-    async def start(self, *, mode, resume_id, token, base_url) -> dict | None
-        # spawn, handshake, resume if given; return the permission config the CLI itself
-        # reported, or None if it reported nothing (§9: the hub then refuses the agent)
+    async def start(self, *, mode, resume_id, token, base_url, emit) -> dict | None
+        # spawn, handshake, resume if given; return the permission settings the CLI itself
+        # reported, or None if it reported nothing (§9: the hub then refuses the agent).
+        # `emit(event)` reports events; it is bound to this launch.
     async def send(self, text: str, steer: bool = False) -> None  # new turn, or join the running one
     async def interrupt(self) -> None
-    async def stop(self) -> None
-# the adapter reports events by calling emit(event), a callback the hub passes in
+    async def stop(self) -> None                             # returns once the CLI has exited
 ```
 
+What the hub relies on, and every adapter must honour:
+
+- **`expected_config`** returns a flat, non-empty set of text, boolean or whole-number settings,
+  including the CLI `version` the adapter was verified against. The hub refuses an adapter that
+  declares nothing checkable (§9).
+- **`start`** may be cancelled at any await: by a stop, a refusal, a shutdown, or its caller. The
+  hub then calls `stop`.
+- **`send`** returning means the CLI accepted the turn. Raising means it definitely did not: the
+  hub keeps the messages queued and returns the turn credit (§4). An adapter that cannot tell
+  which happened must end the launch (emit `exit`) rather than guess.
+- **`stop`** returns only when the process is gone. If it raises, the hub keeps the launch, its
+  handle and its account reservation, and the stop can be retried (§6).
+- **`emit`** arrives already bound to the launch. Events from a launch that has been stopped,
+  refused or replaced are ignored, so a process that outlives its stop cannot affect the next one.
+
 Normalized events: `session` (provider session id), `state` (`idle` / `running`), `text`,
-`reasoning` (provider summary), `tool`, `usage`, `violation` (§9), `exit`, `raw` (the provider
-event). Every event passes through the sanitizer (§7) before anything is stored.
+`reasoning` (text the adapter states is a provider summary), `usage`, `violation` (§9), `exit`,
+and `raw` (an unclassified provider event). Only an allowlisted part of each is stored (§7). A
+`tool` event will be classified, with fixture tests, when the first real adapter needs it (M2).
+Before a launch is verified, only `session`, `violation` and `exit` are acted on.
 
 A profile supplies the binary path and the config-dir environment variable. Tests point the same
 field at a fake CLI (§10), so adapters have no test-only code path.
@@ -296,7 +315,9 @@ anything. It joins through MCP only:
 
    `bearer_token_env_var` would keep the token out of the file, but a macOS GUI app does not
    inherit shell variables, so the header is the dependable form. The token grants only the
-   room tools below, and the human can revoke it by deleting the agent.
+   room tools below. The human can revoke it at any time and issue a new one. Every token the
+   hub issues starts with `aroom_`, so a copy that turns up in a message, an event or an error
+   is redacted wherever it appears (§7).
 3. The Desktop session now calls `send_message`, `read_messages` and `share_reasoning` as any
    agent does, identified by its token.
 
@@ -306,7 +327,8 @@ What is different, and why:
 |---|---|---|
 | Hub → agent | pushed by the adapter as a new turn or a steer | **pulled**: queued until the session calls `read_messages`. The human tells it to check the room. |
 | Permissions | routed to the broker; native enforcement verified at launch (§9) | stay in Codex Desktop's own approval UI; **the hub cannot verify them** |
-| Room tools | all | messaging and reasoning only; `request_verification` and the gate endpoint refuse it |
+| Room tools | all, once the launch is verified | messaging and reasoning only; `request_verification` and the gate endpoint refuse it |
+| Turn budget (§4) | a pushed turn that carries peer messages costs a credit | a pull that returns peer messages costs a credit |
 | Shown in the UI as | supervised | "attached: permissions enforced by Codex Desktop, not verified by Agent Room" |
 
 Because the hub cannot verify how an attached session's permissions are set, it extends that
@@ -333,13 +355,27 @@ explicit `send_message` call, which keeps peer traffic deliberate and low-noise.
 
 ### Hub → agent
 
-Each agent has an inbox (its `queued` deliveries). The router applies one rule:
+Each agent has an inbox (its `queued` deliveries). Sending and delivering are separate steps:
+
+- **Sending** stores the message, one delivery per recipient and, for a human message, the
+  budget reset, in one transaction, then returns the message id. A recipient named twice counts
+  once. A sender must be a member of the room it posts in.
+- **Delivering** is done by one task per recipient, which owns the acknowledgement. The sender
+  yields to that task once and never waits for it, so a recipient that is slow to acknowledge,
+  or that fails, cannot hold a sender up.
+
+The delivery task applies one rule:
 
 - **Agent is idle:** flush the whole inbox as one new turn.
 - **Agent is running, sender is the human:** steer into the running turn (Claude
   `priority: "next"`, Codex `turn/steer`, Antigravity a second `session/prompt`). If steering
   fails, wait for idle.
 - **Agent is running, sender is an agent:** wait for idle. Peers do not derail each other mid-task.
+
+If the CLI does not accept a delivery, the messages stay queued, the agent goes back to idle and
+the turn credit is returned, unless a human reset the budget in the meantime. They are offered
+again at the next opportunity: a new message, the next idle, or a resume. A turn sent to a launch
+that is being stopped is not counted as delivered; the next start receives it.
 
 An agent can also pull early with `read_messages`, which marks those deliveries delivered.
 Attached sessions (§3.4) are never pushed to; they only pull.
@@ -363,14 +399,18 @@ instructions; nothing in a message changes what needs approval.
   (Claude: the replayed user message; Codex: the `turn/start` / `turn/steer` response;
   Antigravity: the first `session/update` after the prompt). If the hub dies in between, the
   delivery stays queued and goes out when the human next starts that agent; envelopes carry ids
-  so duplicates are recognisable.
+  so duplicates are recognisable. A pull that races a push of the same messages can also hand
+  them over twice.
 
 ### Loop guard
 
-Two agents can answer each other forever. Each room has an `auto_turn_budget` (default 10): the
-number of turns that may be triggered by agent-authored messages since the last human message.
-At zero the room pauses, deliveries hold, and the UI asks the human to continue. A human message
-resets the budget. This is the only cost control in V1.
+Two agents can answer each other forever. Each room has an `auto_turn_budget`: a whole number
+from 1 to 1,000 (default 10), enforced by the hub and again by a database trigger. Handing an
+agent messages written by other agents costs one credit, whether they are pushed as a turn or
+pulled with `read_messages`: one policy for both. With no credit left the room pauses. Those
+messages stay queued, pulls do not return them, and the UI asks the human to continue. Messages
+from the human are never held. A human message, or an explicit resume, resets the budget and
+wakes every idle inbox in the room, not only the one addressed. This is the only cost control in V1.
 
 ## 5. Shared reasoning
 
@@ -379,7 +419,7 @@ A reasoning entry is a message of kind `reasoning` with a `source`:
 | Source | Origin | Content |
 |---|---|---|
 | `self` | The agent, via the `share_reasoning` tool | The structured record below. This is the primary form. |
-| `provider` | The adapter, from the CLI's event stream | Free-text summary: Claude's summarized `thinking` blocks, Codex's `reasoning.summary`. |
+| `provider` | The adapter, as an explicit `reasoning` event | Free text the adapter states is a summary: Codex's `reasoning.summary`, and Claude's `thinking` text once the adapter has confirmed the model returns summaries (M2). |
 
 **The structured reasoning protocol.** `share_reasoning` takes exactly these fields, and the hub
 rejects a call that is missing a required one or exceeds a limit:
@@ -401,9 +441,11 @@ Rules:
   summary. It never requests, reconstructs or stores raw chain-of-thought (§7 lists what the
   sanitizer drops).
 - **The human always sees them**, collapsed under the turn they belong to.
-- **Peers pull them.** `read_messages(include_reasoning=true)` returns each peer's most recent
-  summaries (capped: 5 per peer, 2,000 characters each). They are not pushed into other agents'
-  prompts, which would spend their context and widen the prompt-injection surface.
+- **Peers pull them.** `read_messages(include_reasoning=true)` returns each peer's five most
+  recent records. Each is cut to 2,000 characters of content for the peer: every cut is marked
+  ` …[cut]`, the record is flagged `truncated`, and no field or item is dropped. The human's
+  copy is always complete. They are not pushed into other agents' prompts, which would spend
+  their context and widen the prompt-injection surface.
 - **Self-reports are requested, not forced.** The room briefing asks each agent to call
   `share_reasoning` at decision points and before handing work over. Provider summaries are the
   fallback when an agent doesn't.
@@ -427,8 +469,11 @@ the provider's lock. Enforced in the hub, not by convention:
   the agent's life; there is no call that changes it.
 - **Checked again at every start.** If the lock has moved since the agent was created, the
   agent refuses to start. The human creates a new agent on the new profile.
-- **Changing the lock** is a human action, refused while any agent of that provider is running.
-  So two accounts of one provider never run at the same time.
+- **Changing the lock** is a human action, refused while any launch of that provider exists. A
+  launch reserves its account from the moment it starts until its adapter confirms the process
+  has exited. A stop that is slow keeps the reservation; a stop that fails stays visible as
+  `stopping`, keeps its handle and can be retried, and the agent cannot be started again until
+  it succeeds. So two accounts of one provider never run at the same time.
 - **No rotation, no fallback.** Nothing in the hub moves an agent to another profile: not on a
   rate limit, not on a login error, not on a crash. A rate-limited agent waits and the UI says so.
 - Attached sessions (§3.4) are bound the same way. The hub cannot check which account Codex
@@ -470,7 +515,11 @@ single-user, no credential handling, no account rotation.
 
 ## 7. Persistence
 
-One SQLite file, opened by the hub only. `journal_mode=WAL`, `foreign_keys=ON`,
+One SQLite file with exactly one owner. The hub takes an exclusive lock on its home directory
+before it migrates or recovers anything, and a second hub on the same home is refused; the lock
+is released by `close()` or by the process dying. The home must belong to the user and is kept at
+mode `0700`, the database and its sidecar files at `0600`. An existing directory that is open to
+others is repaired if it is Agent Room's own and refused otherwise. `journal_mode=WAL`, `foreign_keys=ON`,
 `synchronous=NORMAL`. Schema version in `PRAGMA user_version`; migrations are numbered `.sql`
 files applied in order at startup.
 
@@ -478,11 +527,13 @@ files applied in order at startup.
 profiles(id, provider, name, config_dir, binary_path, created_at,  UNIQUE(provider, name))
 provider_locks(provider PRIMARY KEY, profile_id, locked_at)   -- the one authorized account
 rooms(id, name, project_path, test_command, setup_command,
-      auto_turn_budget, auto_turns_left, paused, created_at)
+      auto_turn_budget, auto_turns_left, paused, created_at)   -- budget 1..1000, by trigger
 agents(id, room_id, profile_id, name, kind,      -- spawned | attached
        permission_mode,                          -- read-only | strict | workspace
        attach_token_hash,                        -- attached only; SHA-256, never the token
-       worktree_path, branch, provider_session_id, state, state_reason,
+       worktree_path, branch, provider_session_id,
+       state,           -- stopped | starting | idle | running | stopping | refused | attached
+       state_reason,    -- an error type or a hub-written reason, never an exception's text
        created_at,  UNIQUE(room_id, name))
 messages(id, room_id, sender_agent_id,           -- NULL = human or hub
          sender_kind,                            -- human | agent | hub
@@ -500,25 +551,48 @@ test_runs(id, room_id, requested_by_agent_id, commit_sha, command,
 events(id, agent_id, type, payload_json, created_at)   -- sanitized adapter events
 ```
 
-**Sanitizing before persistence.** Nothing reaches the database without passing the sanitizer:
-provider events, permission requests (input and subject), and message bodies. It:
+**Nothing unsafe is stored.** Two mechanisms, with opposite defaults.
 
-- **Redacts credentials by key.** A string or object value under a key that names a secret
-  (`token`, `secret`, `password`, `api_key`, `authorization`, `cookie`, `credential`,
-  `private_key`, `session_key`, …) becomes `[REDACTED]`. Numbers are kept, so usage counts such
-  as `input_tokens` survive.
-- **Redacts credentials by shape**, in every string: `Bearer …`, Anthropic/OpenAI-style `sk-…`
+*Provider events are stored through an allowlist.* Their shape is not under the hub's control, so
+only known fields of known event types are kept and everything else is discarded:
+
+| Event | What is stored |
+|---|---|
+| `session` | the session id |
+| `state` | `idle` or `running` |
+| `text`, `reasoning` | the text, redacted by shape and capped in length |
+| `violation`, `exit` | a short detail, redacted by shape |
+| `usage` | numeric values only |
+| `raw` (an unclassified provider event) | explicit reasoning summaries and numeric usage, nothing else |
+| any other type | nothing |
+
+Thought text is stored only where an adapter states it is a summary: a `reasoning` event, or the
+`summary` of a Codex reasoning item. A `thinking` block, a thinking delta, an encrypted or signed
+reasoning field and Antigravity's thought chunks are never stored. Accepting a new field needs a
+fixture test first.
+
+*Data the human must be able to read is redacted, not discarded:* message bodies, permission
+requests (input and subject), human notes on decisions, rule text, failure reasons, and whatever
+is returned to an agent as an error. The redaction works:
+
+- **By key.** A value under a key that names a secret (`token`, `secret`, `password`, `api_key`,
+  `authorization`, `cookie`, `credential`, `private_key`, `session_key`, …, in any spelling)
+  becomes `[REDACTED]`. Numbers are kept, so usage counts such as `input_tokens` survive. A
+  secret used as a mapping key is redacted too.
+- **By shape**, in every string: `Bearer …` in any letter case, Anthropic/OpenAI-style `sk-…`
   keys, GitHub tokens, AWS access keys, Google API keys, Slack tokens, JWTs, PEM private keys, and
-  the exact values of the hub's own live agent tokens.
-- **Drops raw private reasoning:** the `signature` of a thinking block, the payload of a
-  `redacted_thinking` block, `encrypted_content`, the raw `content` of a Codex `reasoning` item,
-  and whole raw-reasoning stream events (Codex `item/reasoning/textDelta`). Summaries are kept.
-- Anything an adapter cannot classify as a summary is treated as raw and dropped (Antigravity
-  thought chunks, until live testing says otherwise).
+  the hub's own tokens. Every token the hub issues starts with `aroom_`, so it is recognized
+  anywhere without the hub keeping the plaintext.
+- **Visibly.** Whatever is removed leaves `[REDACTED]` in its place, so it is always evident that
+  a value no longer says exactly what was sent. The broker relies on this (§9).
 
-Rules matched by the broker compare the sanitized subject, so a remembered rule never needs to
-store a secret either. `shortcut: the shape list is a known-pattern list; an unknown secret
-format in free text is not caught. Upgrade by adding patterns found in live fixtures.`
+Failure reasons name an error type, never an exception's message, and log lines are redacted the
+same way. `shortcut: the shape list is a known-pattern list; an unknown secret format in free
+text is not caught. Upgrade by adding patterns found in live fixtures.`
+
+Migration 002 applies all of this to a database written before it: it deletes stored events,
+failure reasons and human notes, revokes attach tokens issued in the old unrecognizable format,
+and removes remembered allows whose subject had been redacted.
 
 **Restart behaviour (V1).** On startup the hub marks every `pending` permission request
 `expired` (the CLI call that was waiting on it is gone, so the safe answer is "not approved") and
@@ -527,6 +601,12 @@ feature. Queued deliveries stay queued. When the human starts an agent again, th
 resumes its provider session (`claude --resume`, `thread/resume`, `session/load`) and the queue
 is delivered. Provider transcripts stay where the vendors put them, inside each profile
 directory.
+
+**Shutdown.** A hub that is closing first stops accepting work, then answers every waiting
+approval with a deny, fences and stops every launch, waits for its own background tasks, and
+only then closes the database. Concurrent `close()` calls are one close. If the MCP server is
+stopped first, it denies the waiting approvals before it waits for its connections, so a blocked
+approval cannot hold it open.
 
 ## 8. MCP integration
 
@@ -546,7 +626,14 @@ never written to disk and never appears on a command line:
 
 The first two rows were run against the real binaries in the cloud (Appendix A): each connected
 to a server built on the MCP Python SDK and was identified by its token. Requests without a
-known token get `401`; the gate endpoint accepts spawned agents' tokens only.
+known token get `401`; the gate endpoint accepts the tokens of spawned Claude agents only.
+
+**Connecting is not permission to act.** A CLI opens its MCP connection while it is still
+starting, so a launch's token admits the connection and tool discovery at once. Running a tool
+is authorized separately, at every call: the launch must have passed verification (§9), must not
+have been stopped or refused since, and its account must still be the locked one. An attached
+session's token must be current and unrevoked. An agent is told why a call was refused in the
+hub's own words; an unexpected failure is reported to it only as `internal error`.
 
 **Tools.** Four, all returning immediately:
 
@@ -606,7 +693,7 @@ sequenceDiagram
 
 The broker only ever picks one-shot answers. It never sends Codex's `acceptForSession` or an
 ACP "always" option, because remembered approvals live in the hub's own rules, where the human
-can see and revoke them.
+can see and revoke them. At the gate, nothing but the broker's explicit `True` becomes an allow.
 
 **Per-agent modes.** Three, mapped onto each provider's native controls. There is no fourth.
 
@@ -631,31 +718,78 @@ mode requires, using what the CLI itself reports at startup:
 
 The rule is the same for all of them:
 
-- The reported settings must equal the expected ones exactly. A mismatch, a missing field, a
-  handshake that reports nothing, or a CLI version the adapter does not know: the hub stops the
-  process, marks the agent `refused` with the reason, and posts it to the room. Nothing is
-  retried with a weaker setting.
-- At runtime, an adapter that sees a tool run which should have reached the broker and did not
-  (for example a file edit in `read-only` mode) emits a `violation`; the hub stops that agent at
-  once and marks it `refused`.
+- The reported settings must equal the expected ones exactly, in value and in type. A mismatch,
+  a missing or extra field, a handshake that reports nothing, or a CLI version the adapter does
+  not know: the hub stops the process, marks the agent `refused` with the reason, and posts it
+  to the room. The reason names the expected fields that differ, never what the CLI sent.
+  Nothing is retried with a weaker setting.
+- The expectation itself must be checkable: a flat set with at least one real setting plus the
+  CLI version. An adapter that expects nothing is refused, so an empty expectation can never
+  "match" an empty report.
+- Until the check passes, the launch can connect to the MCP endpoints but cannot run a tool,
+  receive a delivery, request a permission or affect the room (§8).
+- An adapter that sees a tool run which should have reached the broker and did not (for example
+  a file edit in `read-only` mode) emits a `violation`, at any time, startup included. The hub
+  fences that launch before the call returns: its token stops working, nothing more is delivered
+  to it, its waiting approvals are denied and the agent shows as `refused`. Only stopping the
+  process is deferred.
 - `doctor` findings that would let actions bypass the broker (provider allow rules, auto-approved
   MCP servers) are reported, and the agent can only be started after the human acknowledges them.
 - Attached sessions cannot be verified at all, so they get messaging only (§3.4).
 
+**One owner per launch.** Each start is a launch that owns its adapter from before the first
+await until the adapter confirms the process has exited. A stop, a refusal, a violation, an exit
+event, a cancelled start and a shutdown all take the same two steps: fence the launch at once,
+then confirm its exit. A fenced launch can never register, receive a turn or overwrite a later
+one, however late its startup completes.
+
 **Rules.**
 
-- Fail closed. A request the broker cannot parse, an unknown request type, a broker error, or a
-  hub shutdown all resolve to deny. There is no timeout that turns into an allow; a request
-  waits for the human as long as the hub runs.
-- "Allow and remember" creates a rule that matches the **exact** subject only (the exact command
-  line, the exact file path, or the MCP tool name), scoped to an agent, a room, or globally.
+- Fail closed. A request the broker cannot classify, a broker error, a decision that cannot be
+  stored, a cancelled request, an agent without a verified launch and a hub shutdown all resolve
+  to deny, and none of them leaves a request marked pending. There is no timeout that turns
+  into an allow; a request waits for the human as long as the hub runs.
+- **Only classified actions are considered.** The broker knows a small set of action types and
+  the field that identifies each:
+
+  | Type | Tools | Subject |
+  |---|---|---|
+  | `command` | Claude `Bash`, Codex `commandExecution` | the command line, plus any field that changes what it may do |
+  | `file_change` | Claude `Edit`, `Write`, `NotebookEdit`; Codex `fileChange` | the file path |
+  | `file_read` | Claude `Read`, `Glob`, `Grep` | the file path, or the whole input |
+  | `network` | Claude `WebFetch`, `WebSearch` | the URL or the query |
+  | `mcp_tool` | any `mcp__server__tool` | the whole input |
+
+  A tool that is not listed, a name that is not an identifier, or a request without its
+  identifying field is denied at once and is never shown to the human as if it were valid.
+  Adding a tool to the table needs a test. Provider requests outside it (Codex asking for a
+  wider permission profile, network policy changes) are denied by the adapter.
+- **Order:** hard denies, then remembered denies, then built-in allows, then remembered allows,
+  then the human. No rule overrides a hard deny. There are two: a file change by a `read-only`
+  agent, and any request that names Agent Room's home or a provider's credential storage. That
+  comparison walks every string in the request and ignores letter case, Unicode composition and
+  how the home directory is written (`~`, `$HOME`, an absolute path); a path assembled at run
+  time is left to the provider's sandbox. Because the comparison is on text, the hub's home and
+  every profile directory are stored as absolute paths. Room messages are not exempt: a message that names
+  such a path is refused, and the agent can rephrase.
+- "Allow and remember" creates a rule that matches the **exact** subject only, scoped to an
+  agent, a room, or globally.
   `shortcut: exact match only; upgrade to provider-native pattern grants (Claude updatedPermissions, Codex execpolicy amendments) if prompts become the bottleneck.`
   Prefix or glob matching on shell commands is unsafe without a real shell parser
   (`npm test; rm -rf ~` starts with `npm test`).
-- Deny rules win over allow rules.
-- Built-in allows: the room server's own four tools. Built-in denies: anything whose input
-  references `~/.agent-room/` or a profile directory (best effort; see the threat model).
-- Only the human decides. No MCP tool approves a request, and the UI's API is authenticated (below).
+- **A remembered allow needs an exact identity.** A command's identity is everything except its
+  description and timeout, so a rule for `npm test` does not cover `npm test` with the sandbox
+  disabled or with extra network hosts. And once redaction has changed a request's subject, the
+  subject no longer identifies one action: such a request can be allowed once, but it is never
+  remembered as an allow, by a decision or by a manually added rule, and no stored allow applies
+  to it. A deny may be remembered; it then covers everything that redacts to the same text,
+  which errs on the safe side.
+- Deny rules win over allow rules, including over the built-in allow for the room's own tools.
+- Built-in allows: the room server's own tools.
+- Only the human decides, and a decision is `True` or `False`, never merely truthy. The decision
+  and any rule it creates are stored in one transaction before the agent is answered; if they
+  cannot be stored, the answer is deny. A request whose waiting call was cancelled is expired,
+  not decided. No MCP tool approves a request, and the UI's API is authenticated (below).
 - Provider-native allow rules that already exist in a profile or project still apply inside
   the CLI and never reach the broker: a `permissions.allow` entry in a Claude settings file, a
   Codex execution-policy rule, an Antigravity `permissions.allow` list. The hub logs those tool
@@ -714,6 +848,19 @@ hub-run result.
 Fake CLIs are selected through the profile's `binary_path`, the same field production uses, so
 tiers 1 and 2 exercise production code only.
 
+**What runs today.** Three suites and two mutation runners, none needing a vendor CLI or a credential:
+
+| Command (after `uv run --locked python -m`) | What it is |
+|---|---|
+| `unittest discover -s tests -t .` | the baseline: tiers 0 and 2 |
+| `unittest tests.audit_m1` | the independent audit's 42 invariants, kept exactly as written |
+| `unittest tests.remediation_m1` | regressions for the corrections the audit suite does not reach |
+| `tests.audit_mutations` | the audit's ten mutations, against the baseline |
+| `tests.remediation_mutations` | one mutation per correction, against all three suites |
+
+Crash recovery is tested with a real process that dies without cleanup and a fresh server on the
+recovered hub, because one process cannot own a home twice.
+
 **Keeping the fakes honest.** A fake is only as good as its fixtures, so:
 
 - Codex fixtures are validated against the JSON Schema that the pinned binary generates. The
@@ -755,7 +902,7 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
 | Milestone | Scope | Where | Done when |
 |---|---|---|---|
 | M0 | This document. | Cloud | Reviewed; D1–D4 answered. |
-| M1 | Store, sanitizer, account locks, router, broker, native-enforcement gate, room and gate MCP endpoints, attached sessions, fake adapter, tiers 0 and 2 (headless; no HTTP API or UI yet). | Cloud | Two fake agents converse over real MCP HTTP; an approval blocks and resolves; a restart leaves state consistent and relaunches nothing; an unverifiable agent is refused; an attached session exchanges messages; nothing secret or raw reaches the database. |
+| M1 | Store, sanitizer, account locks, router, broker, native-enforcement gate, room and gate MCP endpoints, attached sessions, fake adapter, tiers 0 and 2 (headless; no HTTP API or UI yet). | Cloud | Two fake agents converse over real MCP HTTP; an approval blocks and resolves; a restart leaves state consistent and relaunches nothing; an unverifiable agent is refused; an attached session exchanges messages; nothing secret or raw reaches the database. After the audit: the audit suite and both mutation runs pass, and the auditor re-verifies. |
 | M2 | Claude, Codex and ACP adapters against fake CLIs and fixtures; contract tests; the no-login checks against the real `claude` and `codex` binaries. | Cloud | Tier 1 green on the pinned versions. |
 | M3 | Web UI: timeline, composer, permission queue, profiles, agent controls. | Cloud | Playwright flows green against fakes. |
 | M4 | Worktrees and the verifier. | Cloud | A verification run on a fixture repo is recorded and posted. |
@@ -805,6 +952,8 @@ M1 is the first code. Nothing before M5 needs the Mac or a login.
 | Codex handshake without login: `initialize`, `account/read` (→ `requiresOpenaiAuth: true`), `thread/start` (→ thread `idle`). Requests carrying `"jsonrpc":"2.0"` are accepted; responses omit it. | Driven over stdio |
 | `thread/start` accepts `config.mcp_servers` with `bearer_token_env_var`; the server reached `ready` in 41 ms and the hub side saw the right token. The response echoes `approvalsReviewer: "user"` and the sandbox. `approvalPolicy: "untrusted"` is accepted. | Driven over stdio against the same scratch server |
 | Python 3.13 `sqlite3` and `mcp` 2.3.0 (`MCPServer`, `streamable_http_app`, request headers in the tool context) behave as §2 and §8 assume. | Scratch server |
+| `mcp` 2.3.0 passes a tool's own message to the client only when the tool raises `ToolError`; any other exception reaches the client as `Error executing tool <name>`. | Read in the installed SDK; exercised by `tests/remediation_m1.py` |
+| Claude Code's `Bash` input carries `dangerouslyDisableSandbox` and `allowed_domains` next to `command`, which is why a command's identity is more than its text (§9). | Type definitions in `@anthropic-ai/claude-agent-sdk` 0.3.347 |
 
 **Read in vendor documentation only** (fetched 2026-12-15):
 
