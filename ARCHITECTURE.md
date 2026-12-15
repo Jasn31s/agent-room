@@ -18,12 +18,16 @@ permission is approved by the human in one place.
 **V1 goals**
 
 - Drive the native, unmodified vendor CLIs installed on the Mac: Claude Code, Codex, Antigravity.
+- Let an already-open Codex Desktop session join a room through MCP (§3.4).
 - Bidirectional messaging: agent → agent, agent → human, human → agent, pushed in both directions.
-- Shared reasoning summaries, from the provider stream and from the agents themselves.
-- Account profiles: several logins per provider, chosen per agent.
-- One SQLite file holds all state; the hub can restart and resume.
+- Shared reasoning in a fixed structure (claim, why, evidence, assumptions, ask), plus provider summaries.
+- Account profiles with a provider-level account lock: one human-authorized account per provider,
+  bound explicitly to each agent (§6).
+- One SQLite file holds all state. Only sanitized data is stored: no credentials, no raw
+  private reasoning (§7).
 - One MCP server, hosted by the hub, is how every agent talks to the room.
-- Supervised permissions: nothing runs unapproved; no bypass mode exists.
+- Supervised permissions: nothing runs unapproved; no bypass mode exists. If the hub cannot
+  verify that a provider's own permission enforcement is in place, the agent does not run (§9).
 - Independent testing: test results come from the hub, never from the agent that wrote the code.
   The hub's own test suite runs with no vendor CLI and no credentials.
 
@@ -32,7 +36,14 @@ permission is approved by the human in one place.
 - No cloud component, no remote access, no multi-user. Binds to `127.0.0.1` only.
 - No native app shell (Electron/Tauri). The UI is a web page served by the hub.
 - No handling of credentials. The hub never reads, stores, copies or proxies a token.
-- No rotating between accounts to get around rate limits.
+- No account rotation of any kind. A rate-limited agent waits; it is never moved to another account.
+
+**Deferred to V2**
+
+- Automatic crash recovery. In V1 a hub restart or an agent crash leaves the agent stopped; the
+  human starts it again (§7).
+- Kimi integration.
+- Pushing messages into an attached Codex Desktop session (V1 attached sessions pull, §3.4).
 - No shared MCP-server registry. Each CLI keeps loading the MCP servers its own config already has.
 - No automatic merging of agents' branches. The human merges.
 - No local models. The 48 GB is headroom for concurrent CLI processes and test runs, not inference.
@@ -109,18 +120,19 @@ An adapter turns one vendor CLI into the same small interface:
 
 ```python
 class Adapter(Protocol):
-    async def start(self, resume_id: str | None) -> None   # spawn, handshake, resume if given
+    def expected_config(self, mode: str) -> dict            # what the CLI must report for this mode
+    async def start(self, *, mode, resume_id, token, base_url) -> dict | None
+        # spawn, handshake, resume if given; return the permission config the CLI itself
+        # reported, or None if it reported nothing (§9: the hub then refuses the agent)
     async def send(self, text: str, steer: bool = False) -> None  # new turn, or join the running one
     async def interrupt(self) -> None
     async def stop(self) -> None
-    def events(self) -> AsyncIterator[Event]               # normalized, below
+# the adapter reports events by calling emit(event), a callback the hub passes in
 ```
 
-Normalized events: `session` (provider session id, model), `state` (`idle` / `running` /
-`blocked`), `text`, `reasoning`, `tool` (name, input, status), `permission` (Codex and
-Antigravity; Claude's arrive over MCP), `usage` (tokens, rate-limit status), `error`, `exit`. Raw provider events are
-also appended to the `events` table unmodified, for audit and for turning live sessions into
-test fixtures.
+Normalized events: `session` (provider session id), `state` (`idle` / `running`), `text`,
+`reasoning` (provider summary), `tool`, `usage`, `violation` (§9), `exit`, `raw` (the provider
+event). Every event passes through the sanitizer (§7) before anything is stored.
 
 A profile supplies the binary path and the config-dir environment variable. Tests point the same
 field at a fake CLI (§10), so adapters have no test-only code path.
@@ -164,7 +176,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | Join a running turn | Same line with `"priority":"next"`; `"later"` waits for the turn to end; `"now"` interrupts. |
 | Delivery ack | `--replay-user-messages` echoes each stdin message on stdout; the hub marks the delivery then. |
 | Turn finished | The `result` message; `system`/`session_state_changed` with `state:"idle"` where emitted. |
-| Interrupt | `SIGINT`, then relaunch with `--resume`. Same path as crash recovery, so one mechanism. |
+| Interrupt | `SIGINT`, then relaunch with `--resume`, as one explicit human action. |
 | Reasoning | `thinking` blocks arrive empty by default; `showThinkingSummaries` requests summaries. |
 | Rate limits | `rate_limit_event` messages (`status`, `resetsAt`, `utilization`). |
 
@@ -260,9 +272,47 @@ tools under its own sandbox. Never used: mode `auto`, `--dangerously-skip-permis
 supervision either: user hooks time out after 30 seconds and fail open.
 
 ACP is an open protocol, so this adapter is not Antigravity-specific. Driving other ACP agents
-is out of scope for V1 but costs nothing extra later.
+(Kimi included) is deferred to V2.
+
+Antigravity's thought chunks are not persisted until live testing shows they are summaries
+rather than raw reasoning (§7). Until then they are shown live and dropped.
 
 Nothing in this section has been run. It is from the Antigravity docs and the ACP specification.
+
+### 3.4 Attached sessions: an existing Codex Desktop session
+
+A Codex Desktop session that is already open can join a room without Agent Room spawning
+anything. It joins through MCP only:
+
+1. The human creates an **attached** agent in the room, bound to the locked Codex profile (§6).
+   The hub returns an attach token once and stores only its SHA-256 hash.
+2. The human adds the room server to Codex's own configuration, the same file Codex Desktop reads:
+
+   ```toml
+   [mcp_servers.agent-room]
+   url = "http://127.0.0.1:<port>/mcp/room"
+   http_headers = { Authorization = "Bearer <attach token>" }
+   ```
+
+   `bearer_token_env_var` would keep the token out of the file, but a macOS GUI app does not
+   inherit shell variables, so the header is the dependable form. The token grants only the
+   room tools below, and the human can revoke it by deleting the agent.
+3. The Desktop session now calls `send_message`, `read_messages` and `share_reasoning` as any
+   agent does, identified by its token.
+
+What is different, and why:
+
+| | Spawned agent | Attached session |
+|---|---|---|
+| Hub → agent | pushed by the adapter as a new turn or a steer | **pulled**: queued until the session calls `read_messages`. The human tells it to check the room. |
+| Permissions | routed to the broker; native enforcement verified at launch (§9) | stay in Codex Desktop's own approval UI; **the hub cannot verify them** |
+| Room tools | all | messaging and reasoning only; `request_verification` and the gate endpoint refuse it |
+| Shown in the UI as | supervised | "attached: permissions enforced by Codex Desktop, not verified by Agent Room" |
+
+Because the hub cannot verify how an attached session's permissions are set, it extends that
+session nothing beyond messaging (the fail-closed rule of §9). Pushing turns into a Desktop
+session, for example through Codex's own `codex queue --thread` or the local app-server daemon,
+is deferred to V2; neither has been tested.
 
 ## 4. Bidirectional communication
 
@@ -292,6 +342,7 @@ Each agent has an inbox (its `queued` deliveries). The router applies one rule:
 - **Agent is running, sender is an agent:** wait for idle. Peers do not derail each other mid-task.
 
 An agent can also pull early with `read_messages`, which marks those deliveries delivered.
+Attached sessions (§3.4) are never pushed to; they only pull.
 
 Messages are injected as text in an envelope the hub writes, so a sender cannot forge identity:
 
@@ -310,8 +361,9 @@ instructions; nothing in a message changes what needs approval.
 - Order within a room is the message id (SQLite rowid).
 - Delivery is at-least-once. A delivery is marked `delivered` when the CLI acknowledges it
   (Claude: the replayed user message; Codex: the `turn/start` / `turn/steer` response;
-  Antigravity: the first `session/update` after the prompt). If the
-  hub dies in between, it redelivers on restart; envelopes carry ids so duplicates are recognisable.
+  Antigravity: the first `session/update` after the prompt). If the hub dies in between, the
+  delivery stays queued and goes out when the human next starts that agent; envelopes carry ids
+  so duplicates are recognisable.
 
 ### Loop guard
 
@@ -320,20 +372,34 @@ number of turns that may be triggered by agent-authored messages since the last 
 At zero the room pauses, deliveries hold, and the UI asks the human to continue. A human message
 resets the budget. This is the only cost control in V1.
 
-## 5. Shared reasoning summaries
+## 5. Shared reasoning
 
-A reasoning summary is a message of kind `reasoning` with a `source`:
+A reasoning entry is a message of kind `reasoning` with a `source`:
 
 | Source | Origin | Content |
 |---|---|---|
-| `provider` | The adapter, from the CLI's event stream | Claude: summarized `thinking` blocks. Codex: `reasoning.summary`. Antigravity: `agent_thought_chunk`. |
-| `self` | The agent, via the `share_reasoning` tool | What it decided, why, what it ruled out, what is unverified. |
+| `self` | The agent, via the `share_reasoning` tool | The structured record below. This is the primary form. |
+| `provider` | The adapter, from the CLI's event stream | Free-text summary: Claude's summarized `thinking` blocks, Codex's `reasoning.summary`. |
+
+**The structured reasoning protocol.** `share_reasoning` takes exactly these fields, and the hub
+rejects a call that is missing a required one or exceeds a limit:
+
+| Field | Required | Meaning | Limit |
+|---|---|---|---|
+| `claim` | yes | What the agent concluded or decided, in one sentence. | 500 characters |
+| `why` | yes | The reasoning that leads to the claim. | 2,000 |
+| `evidence` | no | What it checked: files, commands and their output, test runs, docs. | 10 items × 1,000 |
+| `assumptions` | no | What it took as true without checking. | 10 items × 1,000 |
+| `ask` | no | What it needs from the human or a peer, or what would change its mind. | 1,000 |
+
+The record is stored as JSON, so the UI can show "assumptions" and "asks" across agents side by
+side, and a peer can see at a glance which parts of a claim were checked.
 
 Rules:
 
-- **Summaries only.** The hub stores what the vendor exposes as a summary. It never requests,
-  reconstructs or stores raw chain-of-thought (Claude's API does not return it; Codex's raw
-  `content` field is dropped at the adapter).
+- **Summaries only.** The hub stores what the agent states and what the vendor exposes as a
+  summary. It never requests, reconstructs or stores raw chain-of-thought (§7 lists what the
+  sanitizer drops).
 - **The human always sees them**, collapsed under the turn they belong to.
 - **Peers pull them.** `read_messages(include_reasoning=true)` returns each peer's most recent
   summaries (capped: 5 per peer, 2,000 characters each). They are not pushed into other agents'
@@ -341,14 +407,32 @@ Rules:
 - **Self-reports are requested, not forced.** The room briefing asks each agent to call
   `share_reasoning` at decision points and before handing work over. Provider summaries are the
   fallback when an agent doesn't.
+- **An `ask` is not delivered.** To get an answer from a peer, an agent sends a message. The
+  human sees every `ask` in the UI.
 
 Provider summaries vary in quality and may be absent (a model that doesn't think on a turn emits
-none). The `self` source is the one that behaves the same across all three providers.
+none). The structured `self` record is the one that behaves the same across all providers,
+attached sessions included.
 
 ## 6. Account profiles
 
-A profile is a named login for one provider: `(provider, name, config_dir, binary_path)`. Each
-agent references one. Two agents on the same provider can use different accounts at once.
+A profile is a named login for one provider: `(provider, name, config_dir, binary_path)`. Several
+profiles per provider may be stored, but only one is usable at a time.
+
+**Provider-level account lock.** For each provider, the human authorizes exactly one profile:
+the provider's lock. Enforced in the hub, not by convention:
+
+- **Explicit binding.** Creating an agent requires naming a profile; there is no default. The
+  hub refuses any profile that is not the locked one for its provider. The binding is fixed for
+  the agent's life; there is no call that changes it.
+- **Checked again at every start.** If the lock has moved since the agent was created, the
+  agent refuses to start. The human creates a new agent on the new profile.
+- **Changing the lock** is a human action, refused while any agent of that provider is running.
+  So two accounts of one provider never run at the same time.
+- **No rotation, no fallback.** Nothing in the hub moves an agent to another profile: not on a
+  rate limit, not on a login error, not on a crash. A rate-limited agent waits and the UI says so.
+- Attached sessions (§3.4) are bound the same way. The hub cannot check which account Codex
+  Desktop is signed into, so for them the binding is the human's declaration, recorded as such.
 
 | Provider | Isolation mechanism | Login (run by the user, in their own terminal) | Status check |
 |---|---|---|---|
@@ -358,8 +442,8 @@ agent references one. Two agents on the same provider can use different accounts
 
 **Antigravity is limited to one account in V1.** Its docs say concurrent accounts are not
 supported and document no way to relocate credentials; an open issue reports that even separate
-data directories share the single Keychain entry. Agent Room exposes one fixed Antigravity
-profile and does not try to work around this.
+data directories share the single Keychain entry. The lock already allows only one account per
+provider; for Antigravity the hub also refuses a second stored profile.
 
 - `config_dir` may be empty, meaning "the provider's default location". That is the zero-setup
   profile: it uses the login the user already has.
@@ -368,8 +452,7 @@ profile and does not try to work around this.
   embed an OAuth page, or read a token file or Keychain item.
 - API-key use needs no hub support: log the profile in with the vendor's own API-key flow
   (`codex login --with-api-key`; an `apiKeyHelper` in that profile's Claude settings).
-- The UI shows each profile's rate-limit state from the provider's own events. It does not
-  switch an agent to another account when one is limited.
+- The UI shows each profile's rate-limit state from the provider's own events.
 - Known caveat from the Claude Code docs: two *Console* sign-ins without an API key are not kept apart by
   `CLAUDE_CONFIG_DIR`. Subscription logins and API keys are.
 
@@ -393,10 +476,14 @@ files applied in order at startup.
 
 ```sql
 profiles(id, provider, name, config_dir, binary_path, created_at,  UNIQUE(provider, name))
+provider_locks(provider PRIMARY KEY, profile_id, locked_at)   -- the one authorized account
 rooms(id, name, project_path, test_command, setup_command,
       auto_turn_budget, auto_turns_left, paused, created_at)
-agents(id, room_id, profile_id, name, role, permission_mode,   -- read-only | strict | workspace
-       worktree_path, branch, provider_session_id, state, created_at,  UNIQUE(room_id, name))
+agents(id, room_id, profile_id, name, kind,      -- spawned | attached
+       permission_mode,                          -- read-only | strict | workspace
+       attach_token_hash,                        -- attached only; SHA-256, never the token
+       worktree_path, branch, provider_session_id, state, state_reason,
+       created_at,  UNIQUE(room_id, name))
 messages(id, room_id, sender_agent_id,           -- NULL = human or hub
          sender_kind,                            -- human | agent | hub
          kind,                                   -- chat | reasoning | test | system
@@ -410,14 +497,36 @@ permission_rules(id, scope, scope_id,            -- global | room | agent
                  tool, subject, decision, created_at)
 test_runs(id, room_id, requested_by_agent_id, commit_sha, command,
           exit_code, duration_ms, output_tail, started_at)
-events(id, agent_id, type, payload_json, created_at)   -- raw adapter events; pruned by age
+events(id, agent_id, type, payload_json, created_at)   -- sanitized adapter events
 ```
 
-**Restart behaviour.** On startup the hub: marks every `pending` permission request `expired`
-(the CLI call that was waiting on it is gone, so the safe answer is "not approved"); relaunches
-agents that were running, using `provider_session_id` to resume (`claude --resume`,
-`thread/resume`, `session/load`); and redelivers `queued` deliveries. Provider transcripts stay where the
-vendors put them, inside each profile directory. The hub's copy is the `events` table.
+**Sanitizing before persistence.** Nothing reaches the database without passing the sanitizer:
+provider events, permission requests (input and subject), and message bodies. It:
+
+- **Redacts credentials by key.** A string or object value under a key that names a secret
+  (`token`, `secret`, `password`, `api_key`, `authorization`, `cookie`, `credential`,
+  `private_key`, `session_key`, …) becomes `[REDACTED]`. Numbers are kept, so usage counts such
+  as `input_tokens` survive.
+- **Redacts credentials by shape**, in every string: `Bearer …`, Anthropic/OpenAI-style `sk-…`
+  keys, GitHub tokens, AWS access keys, Google API keys, Slack tokens, JWTs, PEM private keys, and
+  the exact values of the hub's own live agent tokens.
+- **Drops raw private reasoning:** the `signature` of a thinking block, the payload of a
+  `redacted_thinking` block, `encrypted_content`, the raw `content` of a Codex `reasoning` item,
+  and whole raw-reasoning stream events (Codex `item/reasoning/textDelta`). Summaries are kept.
+- Anything an adapter cannot classify as a summary is treated as raw and dropped (Antigravity
+  thought chunks, until live testing says otherwise).
+
+Rules matched by the broker compare the sanitized subject, so a remembered rule never needs to
+store a secret either. `shortcut: the shape list is a known-pattern list; an unknown secret
+format in free text is not caught. Upgrade by adding patterns found in live fixtures.`
+
+**Restart behaviour (V1).** On startup the hub marks every `pending` permission request
+`expired` (the CLI call that was waiting on it is gone, so the safe answer is "not approved") and
+marks every spawned agent `stopped`. It relaunches nothing: automatic crash recovery is a V2
+feature. Queued deliveries stay queued. When the human starts an agent again, the adapter
+resumes its provider session (`claude --resume`, `thread/resume`, `session/load`) and the queue
+is delivered. Provider transcripts stay where the vendors put them, inside each profile
+directory.
 
 ## 8. MCP integration
 
@@ -433,18 +542,20 @@ never written to disk and never appears on a command line:
 | Claude Code | `--mcp-config <file>` with `"headers": {"Authorization": "Bearer ${AGENT_ROOM_TOKEN}"}` | Process environment; the file keeps the `${…}` placeholder. |
 | Codex | `thread/start` → `config.mcp_servers.room = {url, bearer_token_env_var}` | Process environment. |
 | Antigravity | `session/new` → `mcpServers: [{type: "http", url, headers}]` | Inside the JSON-RPC message on the stdio pipe. |
+| Attached Codex Desktop | the human's own Codex config (§3.4) | A long-lived attach token the human pasted; the hub keeps only its hash. |
 
 The first two rows were run against the real binaries in the cloud (Appendix A): each connected
-to a server built on the MCP Python SDK and was identified by its token.
+to a server built on the MCP Python SDK and was identified by its token. Requests without a
+known token get `401`; the gate endpoint accepts spawned agents' tokens only.
 
 **Tools.** Four, all returning immediately:
 
 | Tool | Arguments | Effect |
 |---|---|---|
 | `send_message` | `to` (agent names, `"all"` or `"human"`), `text` | Stores a `chat` message and queues deliveries. |
-| `read_messages` | `include_reasoning?` | Returns room members with their state, the caller's queued messages (marking them delivered), and optionally peers' recent reasoning summaries. |
-| `share_reasoning` | `summary` | Stores a `reasoning` message, source `self`. |
-| `request_verification` | `ref?` | Asks the hub to test a commit (§10.1). Returns a run id; the result arrives as a `test` message. |
+| `read_messages` | `include_reasoning?` | Returns room members with their state, the caller's queued messages (marking them delivered), and optionally peers' recent reasoning. |
+| `share_reasoning` | `claim`, `why`, `evidence?`, `assumptions?`, `ask?` | Stores a structured `reasoning` record, source `self` (§5). |
+| `request_verification` | `ref?` | Asks the hub to test a commit (§10.1). Returns a run id; the result arrives as a `test` message. Spawned agents only. Added in M4. |
 
 No room tool blocks. Tool-call time limits differ widely (Codex 60 seconds by default,
 Antigravity 180, Claude Code about 28 hours), and Claude Code can move a slow MCP call to the
@@ -507,6 +618,29 @@ can see and revoke them.
 
 `workspace` rests on each vendor's OS sandbox (Seatbelt on macOS for all three) rather than on a
 prompt per command. It is safe to offer only because each agent has its own worktree (§11).
+
+**Verifying native enforcement, failing closed.** The broker only sees what a CLI chooses to ask.
+So before an agent is allowed to take a turn, the hub checks that the CLI is enforcing what the
+mode requires, using what the CLI itself reports at startup:
+
+| Provider | What is compared with the mode's expected settings |
+|---|---|
+| Claude Code | the `system`/`init` message: `permissionMode`, and the `gate` MCP server listed as connected |
+| Codex | the `thread/start` or `thread/resume` response: `approvalPolicy`, `approvalsReviewer`, `sandbox` |
+| Antigravity | the `session/new` or `session/load` response: the current mode |
+
+The rule is the same for all of them:
+
+- The reported settings must equal the expected ones exactly. A mismatch, a missing field, a
+  handshake that reports nothing, or a CLI version the adapter does not know: the hub stops the
+  process, marks the agent `refused` with the reason, and posts it to the room. Nothing is
+  retried with a weaker setting.
+- At runtime, an adapter that sees a tool run which should have reached the broker and did not
+  (for example a file edit in `read-only` mode) emits a `violation`; the hub stops that agent at
+  once and marks it `refused`.
+- `doctor` findings that would let actions bypass the broker (provider allow rules, auto-approved
+  MCP servers) are reported, and the agent can only be started after the human acknowledges them.
+- Attached sessions cannot be verified at all, so they get messaging only (§3.4).
 
 **Rules.**
 
@@ -574,7 +708,7 @@ hub-run result.
 |---|---|---|
 | 0. Unit | Store and migrations, router (inbox, steer-or-queue, loop guard), broker (rule order, fail-closed paths), envelope escaping. | Cloud / CI |
 | 1. Adapter contract | Each real adapter driven against a **fake CLI**: a small script that speaks that vendor's wire protocol from a scripted scenario (fake `claude` stream-json, fake Codex app-server, fake ACP agent). Covers launch arguments, parsing, approvals, interrupt, resume. | Cloud / CI |
-| 2. Hub end-to-end | The whole hub with two or more fake agents over the real MCP HTTP transport: a conversation, a permission that blocks until a test "human" answers, a kill-and-restart recovery, a verification run. UI flows with Playwright. | Cloud / CI |
+| 2. Hub end-to-end | The whole hub with two or more fake agents over the real MCP HTTP transport: a conversation, a permission that blocks until a test "human" answers, a restart that leaves state consistent, an attached session, a verification run (M4). UI flows with Playwright (M3). | Cloud / CI |
 | 3. Live | Real CLIs, real logins, on the Mac. | Deferred until Remote Control is connected |
 
 Fake CLIs are selected through the profile's `binary_path`, the same field production uses, so
@@ -595,13 +729,13 @@ tiers 1 and 2 exercise production code only.
 **Tier 3 checklist** (the third group of Appendix A, per provider): `agent-room doctor` finds the
 binary, version and login state of each profile; one turn round-trips; a peer message is delivered
 while idle and while running; a command and a file edit each block on approval, and deny really
-stops them; a reasoning summary appears; interrupt and resume work; for Claude Code and Codex,
-two profiles run side by side under different accounts.
+stops them; a reasoning summary appears; interrupt and resume work; a deliberately wrong permission
+setting is detected and the agent refused; a Codex Desktop session attaches and exchanges messages.
 
 ## 11. Running on the Mac
 
 - Start: `uv run agent-room` in a terminal. It prints the UI URL and opens it. Stopping the hub
-  stops the agents; their sessions resume on the next start.
+  stops the agents; the human starts them again, and each resumes its provider session.
 - Footprint: the hub is one small Python process. Each agent is one CLI process plus whatever it
   spawns (shells, language servers, test runs). A default cap of 6 concurrently running agents
   keeps test runs from fighting each other; 48 GB is not the constraint, CPU contention between
@@ -613,15 +747,15 @@ two profiles run side by side under different accounts.
   sandboxed agent's `git commit` asks for approval. That is acceptable in V1.
 - `agent-room doctor` checks, per profile: binary found, version against the pinned one, login
   state, and any provider-native allow rules or auto-approved MCP servers that would bypass the hub.
-- Sleep and wake: a CLI that exits or loses its connection is relaunched with resume, the same
-  path as a crash.
+- Sleep and wake: a CLI that exits is marked `stopped` with its exit reason. Relaunching it is
+  the human's call in V1 (automatic recovery is V2).
 
 ## 12. Implementation plan
 
 | Milestone | Scope | Where | Done when |
 |---|---|---|---|
 | M0 | This document. | Cloud | Reviewed; D1–D4 answered. |
-| M1 | Store, router, broker, room MCP server, fake adapter, tiers 0 and 2 (headless). | Cloud | Two fake agents converse; an approval blocks and resolves; restart recovery passes. |
+| M1 | Store, sanitizer, account locks, router, broker, native-enforcement gate, room and gate MCP endpoints, attached sessions, fake adapter, tiers 0 and 2 (headless; no HTTP API or UI yet). | Cloud | Two fake agents converse over real MCP HTTP; an approval blocks and resolves; a restart leaves state consistent and relaunches nothing; an unverifiable agent is refused; an attached session exchanges messages; nothing secret or raw reaches the database. |
 | M2 | Claude, Codex and ACP adapters against fake CLIs and fixtures; contract tests; the no-login checks against the real `claude` and `codex` binaries. | Cloud | Tier 1 green on the pinned versions. |
 | M3 | Web UI: timeline, composer, permission queue, profiles, agent controls. | Cloud | Playwright flows green against fakes. |
 | M4 | Worktrees and the verifier. | Cloud | A verification run on a fixture repo is recorded and posted. |
@@ -633,9 +767,9 @@ M1 is the first code. Nothing before M5 needs the Mac or a login.
 
 | # | Decision | Recommendation |
 |---|---|---|
-| D1 | Runtime: Python or TypeScript. | Python (§2). Cheap to change before M1, expensive after. |
-| D2 | "Independent testing": hub-run verification (§10.1), a credential-free test suite (§10.2), or both. | Both, as written. |
-| D3 | UI: local web page, or a native shell. | Web page for V1. |
+| D1 | Runtime: Python or TypeScript. | **Decided:** Python. |
+| D2 | "Independent testing": hub-run verification (§10.1), a credential-free test suite (§10.2), or both. | **Decided:** both. |
+| D3 | UI: local web page, or a native shell. | **Decided:** a minimal local web page. |
 | D4 | Each vendor's terms for driving its CLI from a local tool under a subscription login (§6). | The account holder confirms. An API-key login in a profile works identically if a vendor requires one. |
 
 **Risks**
@@ -689,11 +823,11 @@ M1 is the first code. Nothing before M5 needs the Mac or a login.
 - Claude Code: the fields the permission tool receives; that `thinking` summaries appear in
   `-p` stream-json; `priority` behaviour on raw stdin; that `SIGINT` then `--resume` loses
   nothing; whether `session_state_changed` is emitted outside the SDK; `workspace` mode's sandbox
-  behaviour; two subscription logins side by side.
+  behaviour; that `system`/`init` reports the fields the enforcement check needs.
 - Codex: that `on-request` + `read-only` asks for every change; one full approval round trip;
   which request carries an MCP tool approval (the docs and source disagree); `turn/steer`;
-  reasoning summaries with `summary: "auto"`; two `CODEX_HOME` logins side by side; committing
-  from a sandboxed worktree.
+  reasoning summaries with `summary: "auto"`; committing from a sandboxed worktree; that Codex
+  Desktop reads `mcp_servers` with `http_headers` from its config and attaches (§3.4).
 - Antigravity: everything. Handshake, `session/new` with an HTTP MCP server,
   `session/request_permission`, thought chunks, modes, `session/load`.
 - All three: that a real turn's events match the fixtures the fakes replay.
