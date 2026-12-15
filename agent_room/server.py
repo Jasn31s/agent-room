@@ -122,9 +122,17 @@ class _Server(uvicorn.Server):
     hub: Hub
 
     async def shutdown(self, sockets=None):
-        if not self.hub.closing:
-            self.hub.deny_pending("server shutting down")
-        await super().shutdown(sockets=sockets)
+        async def deny():  # again and again: a request that was in flight may only now begin to wait
+            while True:
+                if not self.hub.closing:
+                    self.hub.deny_pending("server shutting down")
+                await asyncio.sleep(0.05)
+
+        denying = asyncio.create_task(deny())
+        try:
+            await super().shutdown(sockets=sockets)
+        finally:
+            denying.cancel()
 
 
 async def serve(hub: Hub, port: int = 0):

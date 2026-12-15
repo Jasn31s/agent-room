@@ -98,6 +98,7 @@ class Launch:
         self.delivery = None    # its one delivery task, while there is something to deliver
         self.ending = None      # task confirming exit; None again after a failed stop so it can be retried
         self.requests = set()   # ids of its pending permission requests
+        self.accepted = set()   # ids of messages its CLI accepted, so that none is sent to it twice
 
 
 def _hash(token: str) -> str:
@@ -400,6 +401,18 @@ class Hub:
             self._closed = asyncio.ensure_future(self._close())
             self._closed.add_done_callback(lambda task: task.cancelled() or task.exception())  # reported by close()
 
+    def _write(self, sql, params=(), rows=1):
+        """Run one INSERT or UPDATE that must change exactly `rows` rows, and return its cursor.
+
+        A write that silently changed nothing is a failed write. Otherwise an insert that stored no
+        row would hand back an earlier row's id, and an update that changed nothing would count as
+        a recorded grant or a completed revocation.
+        """
+        cursor = self.db.executemany(sql, params) if isinstance(params, list) else self.db.execute(sql, params)
+        if cursor.rowcount != rows:
+            raise sqlite3.IntegrityError(f"a write changed {cursor.rowcount} row(s) instead of {rows}")
+        return cursor
+
     def _best_effort(self, what, write, *args):
         """A write that follows a revocation already made in memory. Its failure is reported, never raised."""
         try:
@@ -487,8 +500,8 @@ class Hub:
             raise HubError("Antigravity supports one account per Mac; a second profile is refused")
         if config_dir:  # absolute, because requests are compared with it as text (§9)
             config_dir = os.path.abspath(os.path.expanduser(config_dir))
-        return self.db.execute("INSERT INTO profiles(provider, name, config_dir, binary_path) VALUES (?,?,?,?)",
-                               (provider, name, config_dir, binary_path)).lastrowid
+        return self._write("INSERT INTO profiles(provider, name, config_dir, binary_path) VALUES (?,?,?,?)",
+                           (provider, name, config_dir, binary_path)).lastrowid
 
     def lock_provider(self, provider, profile_name):
         """Human action: authorize exactly one account for a provider."""
@@ -500,7 +513,7 @@ class Hub:
         if running:
             raise HubError(f"{provider} agent(s) {', '.join(running)} have not been confirmed stopped; "
                            "the account lock cannot change until they are")
-        self.db.execute("INSERT OR REPLACE INTO provider_locks(provider, profile_id) VALUES (?,?)", (provider, prof[0]))
+        self._write("INSERT OR REPLACE INTO provider_locks(provider, profile_id) VALUES (?,?)", (provider, prof[0]))
 
     def _unconfirmed(self, provider):
         """Names of the provider's agents whose account is still reserved.
@@ -535,8 +548,8 @@ class Hub:
             raise HubError(f"auto_turn_budget must be a whole number from 1 to {MAX_BUDGET}")
         if self.db.execute("SELECT 1 FROM rooms WHERE name=?", (name,)).fetchone():
             raise HubError(f"room {name} already exists")
-        return self.db.execute("INSERT INTO rooms(name, project_path, auto_turn_budget, auto_turns_left) VALUES (?,?,?,?)",
-                               (name, project_path, auto_turn_budget, auto_turn_budget)).lastrowid
+        return self._write("INSERT INTO rooms(name, project_path, auto_turn_budget, auto_turns_left) VALUES (?,?,?,?)",
+                           (name, project_path, auto_turn_budget, auto_turn_budget)).lastrowid
 
     def create_agent(self, room_id, name, provider, profile_name, mode="strict", kind="spawned"):
         """Bind an agent to the provider's locked profile, named explicitly. Returns (id, attach token or None)."""
@@ -556,7 +569,7 @@ class Hub:
         if self.db.execute("SELECT 1 FROM agents WHERE room_id=? AND name=?", (room_id, name)).fetchone():
             raise HubError(f"agent {name} already exists in that room")
         with self._tx():  # an attached agent and its first token exist together or not at all
-            agent_id = self.db.execute(
+            agent_id = self._write(
                 "INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state) VALUES (?,?,?,?,?,'stopped')",
                 (room_id, prof[0], name, kind, mode)).lastrowid
             token = self.issue_attach_token(agent_id) if kind == "attached" else None
@@ -568,8 +581,8 @@ class Hub:
         if self.agent(agent_id)["kind"] != "attached":
             raise HubError("only attached agents have attach tokens")
         token = _new_token()
-        self.db.execute("UPDATE agents SET attach_token_hash=?, state='attached', state_reason=NULL WHERE id=?",
-                        (_hash(token), agent_id))
+        self._write("UPDATE agents SET attach_token_hash=?, state='attached', state_reason=NULL WHERE id=?",
+                    (_hash(token), agent_id))
         return token
 
     def revoke_attach_token(self, agent_id):
@@ -577,8 +590,8 @@ class Hub:
         self._open()
         if self.agent(agent_id)["kind"] != "attached":
             raise HubError("only attached agents have attach tokens")
-        self.db.execute("UPDATE agents SET attach_token_hash=NULL, state='stopped', "
-                        "state_reason='attach token revoked by the human' WHERE id=?", (agent_id,))
+        self._write("UPDATE agents SET attach_token_hash=NULL, state='stopped', "
+                    "state_reason='attach token revoked by the human' WHERE id=?", (agent_id,))
 
     # ---- launches: start, verify, fence, stop (§9) -----------------------------------------
 
@@ -678,10 +691,12 @@ class Hub:
         try:
             await launch.adapter.stop()
             self._set_state(launch.agent_id, launch.final, launch.reason, exit_confirmed=1)
-        except Exception as e:
+        except BaseException as e:
+            launch.ending = None  # the handle is kept so the stop can be retried
+            if not isinstance(e, (Exception, asyncio.CancelledError)) or asyncio.current_task().cancelling():
+                raise  # this task itself is being cancelled, or the interpreter is exiting
             log.error("agent %s was not confirmed stopped (%s); its account stays reserved",
                       launch.agent_id, scrub(repr(e)))
-            launch.ending = None  # the handle is kept so the stop can be retried
             self._best_effort("a failed stop", self._set_state, launch.agent_id,
                               "refused" if launch.final == "refused" else "stopping",
                               f"{launch.reason}; stop failed ({type(e).__name__}), the process may still be running")
@@ -692,8 +707,8 @@ class Hub:
 
     def _set_state(self, agent_id, state, reason=None, exit_confirmed=None):
         """The one place an agent's state is written. The reason is scrubbed here, whoever supplied it."""
-        self.db.execute("UPDATE agents SET state=?, state_reason=?, exit_confirmed=COALESCE(?, exit_confirmed) "
-                        "WHERE id=?", (state, _reason(reason), exit_confirmed, agent_id))
+        self._write("UPDATE agents SET state=?, state_reason=?, exit_confirmed=COALESCE(?, exit_confirmed) "
+                    "WHERE id=?", (state, _reason(reason), exit_confirmed, agent_id))
 
     # ---- adapter events --------------------------------------------------------------------
 
@@ -718,8 +733,8 @@ class Hub:
             self._end(current, "stopped", ("CLI exited: " + clean["detail"]).rstrip(": "))
         try:
             with self._tx():  # the event and what it changes in the room are stored together
-                self.db.execute("INSERT INTO events(agent_id, type, payload_json) VALUES (?,?,?)",
-                                (agent_id, kind, json.dumps(clean)))
+                self._write("INSERT INTO events(agent_id, type, payload_json) VALUES (?,?,?)",
+                            (agent_id, kind, json.dumps(clean)))
                 if kind == "session":
                     self.db.execute("UPDATE agents SET provider_session_id=? WHERE id=?", (clean["session_id"], agent_id))
                 elif kind in ("violation", "exit"):
@@ -742,7 +757,7 @@ class Hub:
     # ---- messages and routing (§4) -----------------------------------------------------------
 
     def _insert_message(self, room_id, sender_id, sender_kind, kind, source, body):
-        return self.db.execute(
+        return self._write(
             "INSERT INTO messages(room_id, sender_agent_id, sender_kind, kind, source, body) VALUES (?,?,?,?,?,?)",
             (room_id, sender_id, sender_kind, kind, source, scrub(body))).lastrowid
 
@@ -778,7 +793,7 @@ class Hub:
         targets = list(peers.values()) if "all" in to else list(dict.fromkeys(peers[n] for n in to if n in peers))
         with self._tx():  # the message, every delivery and the budget reset land together or not at all
             mid = self._insert_message(room_id, sender_id, "agent" if sender_id else "human", "chat", None, text)
-            self.db.executemany("INSERT INTO deliveries(message_id, agent_id) VALUES (?,?)", [(mid, t) for t in targets])
+            self._write("INSERT INTO deliveries(message_id, agent_id) VALUES (?,?)", [(mid, t) for t in targets], len(targets))
             if sender_id is None:  # a human message resets the loop guard
                 self.db.execute("UPDATE rooms SET auto_turns_left=auto_turn_budget, paused=0 WHERE id=?", (room_id,))
         if sender_id is None:
@@ -794,9 +809,9 @@ class Hub:
             (agent_id,)).fetchall()
 
     def _mark_delivered(self, agent_id, rows):
-        self.db.executemany(
+        self._write(
             "UPDATE deliveries SET state='delivered', delivered_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') "
-            "WHERE message_id=? AND agent_id=?", [(r["id"], agent_id) for r in rows])
+            "WHERE message_id=? AND agent_id=? AND state='queued'", [(r["id"], agent_id) for r in rows], len(rows))
 
     async def resume_room(self, room_id):
         """Human action: continue a room the loop guard paused."""
@@ -895,8 +910,11 @@ class Hub:
         if a["state"] not in ("idle", "running"):
             return
         steer = a["state"] == "running"
-        rows, reservation = self._queued(agent_id), None
+        queued, reservation = self._queued(agent_id), None
+        late = [r for r in queued if r["id"] in launch.accepted]  # accepted before, but that could not be recorded
+        rows = [r for r in queued if r["id"] not in launch.accepted]
         with self._tx():  # the credit and the turn it pays for are recorded together
+            self._mark_delivered(agent_id, late)
             if steer:
                 rows = [r for r in rows if r["sender_kind"] == "human"]
             else:
@@ -917,6 +935,7 @@ class Hub:
             log.error("agent %s did not accept a delivery (%s); its messages stay queued", a["name"], scrub(repr(e)))
         finally:  # also when fencing cancelled this task in the middle of the send
             if accepted:
+                launch.accepted.update(r["id"] for r in rows)
                 self._mark_delivered(agent_id, rows)
             else:
                 if reservation == self._resets[a["room_id"]]:  # unless a human reset the budget meanwhile
@@ -939,7 +958,7 @@ class Hub:
         if ruled and ruled[0] is True:
             return a
         _, reason, by = ruled or (False, "not a room tool", "builtin")
-        self.db.execute(
+        self._write(
             "INSERT INTO permission_requests(agent_id, tool, subject, input_json, status, decided_by, reason, "
             "decided_at) VALUES (?,?,?,?,'denied',?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
             (a["id"], scrub(tool)[:128], subject, json.dumps(clean), by, _reason(reason)))
@@ -1048,7 +1067,7 @@ class Hub:
             action, subject, clean, problem = _identify(tool, tool_input)
             if not (launch and launch.verified and not launch.halted):
                 problem = "the agent has no verified launch"
-            rid = self.db.execute(
+            rid = self._write(
                 "INSERT INTO permission_requests(agent_id, tool, subject, input_json) VALUES (?,?,?,?)",
                 (agent_id, scrub(str(tool))[:128], "" if problem else subject, json.dumps(clean))).lastrowid
             ruled = (False, problem, "builtin") if problem else self._decide_by_rule(a, action, tool, subject, tool_input)
@@ -1060,7 +1079,10 @@ class Hub:
             fut = asyncio.get_running_loop().create_future()
             self.pending[rid] = fut
             launch.requests.add(rid)
-            return await fut
+            allowed, reason = await fut
+            if allowed and launch.halted:  # fenced after the human decided and before the answer was handed over
+                return False, f"agent {launch.final}"
+            return allowed, reason
         except Exception as e:
             log.error("permission broker error, denying: %s", scrub(repr(e)))
             unfinished = "broker error"
@@ -1119,7 +1141,7 @@ class Hub:
                     raise HubError(f"request {rid} is no longer pending")
                 if remember and not (allow and REDACTED in req["subject"]):
                     scope_id = {"agent": req["agent_id"], "room": req["room_id"], "global": None}[remember]
-                    rule_id = self.db.execute(
+                    rule_id = self._write(
                         "INSERT INTO permission_rules(scope, scope_id, tool, subject, decision) VALUES (?,?,?,?,?)",
                         (remember, scope_id, req["tool"], req["subject"], "allow" if allow else "deny")).lastrowid
         except Exception:
@@ -1147,8 +1169,8 @@ class Hub:
             safe_tool, safe_subject = tool, _rule_subject(tool, subject)
             if decision == "allow" and REDACTED in safe_subject:
                 raise HubError("an allow rule must name one exact action; this one contains a credential or a redaction")
-        return self.db.execute("INSERT INTO permission_rules(scope, scope_id, tool, subject, decision) VALUES (?,?,?,?,?)",
-                               (scope, scope_id, safe_tool, safe_subject, decision)).lastrowid
+        return self._write("INSERT INTO permission_rules(scope, scope_id, tool, subject, decision) VALUES (?,?,?,?,?)",
+                           (scope, scope_id, safe_tool, safe_subject, decision)).lastrowid
 
     # ---- shutdown (§7) -----------------------------------------------------------------------
 
