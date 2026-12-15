@@ -339,6 +339,7 @@ class Hub:
         self._delivering = {}         # Launch -> "look again" flag of its one delivery task
         self._resets = defaultdict(int)  # room_id -> number of human budget resets, to void stale refunds
         self._held = defaultdict(set)    # room_id -> inboxes the pause turned away, offered a returned credit once
+        self._unrecorded = False         # a deny could not be recorded when it was given; see _settle_unrecorded
         self._db = None
         try:
             self._db = connect(self.home / DB_NAME)
@@ -404,7 +405,16 @@ class Hub:
         try:
             return write(*args)
         except (sqlite3.Error, HubError) as e:
+            self._unrecorded = True
             log.error("storage: could not record %s (%s)", what, type(e).__name__)
+
+    def _settle_unrecorded(self):
+        """Once storage works again, record the denies it missed: a request without a waiter never stays pending."""
+        if self._unrecorded:
+            for (rid,) in self.db.execute("SELECT id FROM permission_requests WHERE status='pending'").fetchall():
+                if rid not in self.pending:
+                    self._record(rid, False, "denied; it could not be recorded at the time", "builtin")
+            self._unrecorded = False
 
     def _open(self):
         if self.closing:
@@ -486,15 +496,21 @@ class Hub:
         prof = self.db.execute("SELECT id FROM profiles WHERE provider=? AND name=?", (provider, profile_name)).fetchone()
         if not prof:
             raise HubError(f"no profile {provider}/{profile_name}")
-        # A launch reserves its account from before its process exists until its exit is confirmed, in the
-        # database, so the reservation outlives a slow stop, a failed stop and the hub itself (§6).
-        running = [r[0] for r in self.db.execute(
-            "SELECT a.name FROM agents a JOIN profiles p ON p.id=a.profile_id "
-            "WHERE p.provider=? AND NOT a.exit_confirmed ORDER BY a.name", (provider,))]
+        running = self._unconfirmed(provider)
         if running:
             raise HubError(f"{provider} agent(s) {', '.join(running)} have not been confirmed stopped; "
                            "the account lock cannot change until they are")
         self.db.execute("INSERT OR REPLACE INTO provider_locks(provider, profile_id) VALUES (?,?)", (provider, prof[0]))
+
+    def _unconfirmed(self, provider):
+        """Names of the provider's agents whose account is still reserved.
+
+        A launch reserves its account from before its process exists until its exit is confirmed. That
+        is kept in the database, so it outlives a slow stop, a failed stop and the hub itself (§6).
+        """
+        return [r[0] for r in self.db.execute(
+            "SELECT a.name FROM agents a JOIN profiles p ON p.id=a.profile_id "
+            "WHERE p.provider=? AND NOT a.exit_confirmed ORDER BY a.name", (provider,))]
 
     def confirm_stopped(self, agent_id):
         """Human action: state that an agent's process is gone when the hub could not confirm it itself.
@@ -578,7 +594,11 @@ class Hub:
             raise HubError(f"agent {a['name']} is bound to {a['provider']}/{a['profile_name']}, "
                            "which is no longer the authorized account; create a new agent")
         token = _new_token()
-        launch = Launch(agent_id, self.adapter_factory(self, a), token)
+        try:
+            launch = Launch(agent_id, self.adapter_factory(self, a), token)
+        except Exception as e:  # nothing is registered yet
+            log.error("agent %s has no adapter: %s", a["name"], scrub(repr(e)))
+            raise HubError(f"agent {a['name']} failed to start ({type(e).__name__})") from None
         self.launches[agent_id] = launch            # owned before the first await
         self.tokens[launch.token_hash] = agent_id   # CLIs connect to MCP while starting; tools need caller()
         halted = HubError(f"agent {a['name']} was halted while starting")
@@ -625,9 +645,9 @@ class Hub:
     def _end(self, launch, final, reason):
         """Fence a launch at once and return the one task that confirms its exit.
 
-        Fencing happens in memory and cannot fail: when this returns the launch has no token, no
-        delivery task and no pending approvals, and its events are ignored. Recording that comes
-        after and is best effort. Only the process cleanup is deferred.
+        Fencing happens in memory and cannot fail: when this returns the launch has no token, is
+        delivered nothing, has no pending approvals, and its events are ignored. Recording that
+        comes after and is best effort. Only the cleanup is deferred: its tasks and its process.
         """
         fenced_here = not launch.halted
         if fenced_here:
@@ -635,8 +655,6 @@ class Hub:
             self.tokens.pop(launch.token_hash, None)
             if self.adapters.get(launch.agent_id) is launch.adapter:
                 del self.adapters[launch.agent_id]
-            if launch.delivery:
-                launch.delivery.cancel()
         if launch.ending is None or launch.ending.cancelled():
             launch.ending = self._background(self._confirm_exit(launch))
         if fenced_here:
@@ -653,7 +671,7 @@ class Hub:
 
     async def _confirm_exit(self, launch):
         """Stop a fenced launch's adapter. Only a stop that is confirmed and recorded releases its account."""
-        owned = [t for t in (launch.starter, launch.delivery) if t and t is not asyncio.current_task()]
+        owned = [t for t in (launch.starter, launch.delivery) if t]  # a start that failed early has no starter
         for task in owned:
             task.cancel()
         await asyncio.gather(*owned, return_exceptions=True)
@@ -822,7 +840,7 @@ class Hub:
                             "WHERE id=?", (room_id,))
             if paused and paused[0]:
                 self._system(room_id, "Continuing: a turn that was not delivered returned its credit.")
-        for agent_id in self._held.pop(room_id, ()):
+        for agent_id in sorted(self._held.pop(room_id, ())):
             self._deliver_soon(agent_id)
 
     async def _kick(self, *agent_ids):
@@ -970,7 +988,8 @@ class Hub:
             if not isinstance(items, list) or len(items) > LIST_LIMIT or not all(
                     isinstance(i, str) and 0 < len(i) <= ITEM_LIMIT for i in items):
                 raise HubError(f"`{field}` must be at most {LIST_LIMIT} items of 1..{ITEM_LIMIT} characters")
-        a = self._permit(self.agent(agent_id), "share_reasoning", record)
+        a = self._permit(self.agent(agent_id), "share_reasoning", {  # as it was sent, not as it was completed
+            "claim": claim, "why": why, "evidence": evidence, "assumptions": assumptions, "ask": ask})
         return self._insert_message(a["room_id"], agent_id, "agent", "reasoning", "self", json.dumps(sanitize(record)))
 
     # ---- permission broker (§9) -----------------------------------------------------------
@@ -1023,6 +1042,7 @@ class Hub:
         unfinished = "the decision could not be stored"  # why its row would still be pending at the end
         try:
             self._open()
+            self._settle_unrecorded()
             a = self.agent(agent_id)
             launch = self.launches.get(agent_id)
             action, subject, clean, problem = _identify(tool, tool_input)
@@ -1082,6 +1102,7 @@ class Hub:
         self._open()
         if not isinstance(allow, bool) or remember not in (None, *SCOPES) or not isinstance(note, str):
             raise HubError("a decision is True or False, with an optional scope to remember and a text note")
+        self._settle_unrecorded()
         fut = self.pending.get(rid)
         if fut is None:
             raise HubError(f"no pending request {rid}")
