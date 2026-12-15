@@ -1,7 +1,7 @@
 # Agent Room V1 — Architecture
 
-Status: design draft, 2026-12-15. No code exists yet. Nothing here has been run against a
-logged-in CLI or a model. [Appendix A](#appendix-a--what-was-verified-and-how) sorts every vendor
+Status: 2026-12-15. M1 is implemented and passes its acceptance tests (§12); M2–M5 are design
+only. Nothing here has been run against a logged-in CLI or a model. [Appendix A](#appendix-a--what-was-verified-and-how) sorts every vendor
 claim into three groups: checked against the real binary in the cloud, read in vendor docs
 only, or still to be confirmed on the Mac once Remote Control is connected.
 
