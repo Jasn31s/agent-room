@@ -24,7 +24,6 @@ from collections import defaultdict
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
-from urllib.parse import quote
 
 from .sanitize import REDACTED, TOKEN_PREFIX, persistable, sanitize, scrub
 
@@ -294,6 +293,8 @@ def _private_home(home: Path):
         if any(home.iterdir()) and not (home / DB_NAME).exists():
             raise HubError(f"{home} is open to other users and is not an Agent Room directory")
         home.chmod(0o700)
+    if (home / DB_NAME).is_symlink():  # its log would lie beside another file, where the hub does not look
+        raise HubError(f"{home / DB_NAME} is a symbolic link; the database must be a file in its home")
     os.close(os.open(home / DB_NAME, os.O_RDWR | os.O_CREAT, 0o600))  # created private; SQLite gives -wal and -shm its mode
     os.chmod(home / DB_NAME, 0o600)
 
@@ -316,7 +317,7 @@ def _own(home: Path) -> int:
 def _layout(db):
     """What makes a database this version's: its schema number and every table and index, exactly as written."""
     return (db.execute("PRAGMA user_version").fetchone()[0], sorted(map(tuple, db.execute(
-        "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"))))
+        "SELECT type, name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"))))  # GLOB: in LIKE, `_` is any character
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -324,8 +325,10 @@ def connect(path: Path) -> sqlite3.Connection:
 
     There are no migrations. A database with any other schema (an experimental earlier one, a
     later one, another program's, a file that is not a database) is refused and left as it was.
-    It is examined read-only, so that not even its write-ahead log is folded in; and where that
-    log holds nothing, without SQLite's own bookkeeping files, so that nothing appears beside it.
+    It is examined read-only, so that not even its write-ahead log is folded in; and where no log
+    or journal holds anything, without SQLite's own bookkeeping files, so that nothing appears
+    beside it. A journal that would have to be rolled back first makes it unreadable that way,
+    which is a refusal too.
     """
     schema = (Path(__file__).parent / "schema.sql").read_text()
     blank = sqlite3.connect(":memory:")
@@ -334,19 +337,23 @@ def connect(path: Path) -> sqlite3.Connection:
         ours = _layout(blank)
     finally:
         blank.close()
+    unfinished = [f.name for f in (Path(f"{path}-wal"), Path(f"{path}-journal")) if f.exists() and f.stat().st_size]
+    # An empty file is only ours to fill if nothing of another database lies beside it. SQLite would delete or
+    # overwrite that the moment it opened the file, even read-only, so such a file is not opened at all.
+    orphaned = bool(unfinished) and not path.stat().st_size
     found = None
-    log_file = Path(f"{path}-wal")
-    how = "mode=ro" if log_file.exists() and log_file.stat().st_size else "immutable=1"
-    try:
-        look = sqlite3.connect(f"file:{quote(str(path))}?{how}", uri=True)
+    if not orphaned:
         try:
-            found = _layout(look)
-        finally:
-            look.close()
-    except sqlite3.DatabaseError:
-        pass  # not a database, or one that cannot be read: refused below like any other that is not ours
+            look = sqlite3.connect(f"{path.as_uri()}?{'mode=ro' if unfinished else 'immutable=1'}", uri=True)
+            try:
+                found = _layout(look)
+            finally:
+                look.close()
+        except sqlite3.DatabaseError:
+            pass  # not a database, or one that cannot be read: refused below like any other that is not ours
     if found not in (ours, (0, [])):
-        what = ("it is not a readable SQLite database" if found is None
+        what = (f"it is empty, but {' and '.join(unfinished)} beside it belong to another database" if orphaned
+                else "it is not a readable SQLite database" if found is None
                 else f"it has schema {found[0]}, and this version opens schema {ours[0]} only" if found[0] != ours[0]
                 else f"it is marked schema {ours[0]} but its tables are not that schema's")
         raise HubError(
@@ -408,6 +415,8 @@ class Hub:
                 self.db.execute("UPDATE agents SET state='stopped', state_reason='hub restarted before this agent "
                                 f"was confirmed stopped' WHERE kind='spawned' AND state IN {ACTIVE}")
         except BaseException:
+            if self._closed is not None:  # a quarantine in here scheduled a close of what is released right now:
+                self._closed.cancel()     # run later, it would close this descriptor's number under whoever has it then
             if self._db is not None:
                 self._db.close()
             os.close(self._lock)
@@ -487,9 +496,10 @@ class Hub:
             "UPDATE permission_requests SET status='denied', decided_by='builtin', reason='denied; it could not be "
             f"recorded at the time', decided_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') "
             f"WHERE status='pending' AND id NOT IN ({waiting})")
-        self.db.execute("UPDATE permission_requests SET status='expired', reason='allowed by the human, but the agent "
-                        f"was gone before it was told' WHERE status='allowed' AND id IN ({withheld})")
-        self._withheld.clear()
+        if self.db.execute("UPDATE permission_requests SET status='expired', reason='allowed by the human, but the agent "
+                           f"was gone before it was told' WHERE status='allowed' AND id IN ({withheld})"
+                           ).rowcount == len(self._withheld):  # else a write was lost without an error: still owed
+            self._withheld.clear()
 
     def _open(self):
         if self.closing:
@@ -747,7 +757,12 @@ class Hub:
         if type(agent_id) is not int:  # as in agent(): the text '1' is not the key of launch 1
             raise HubError(f"no agent {agent_id!r}")
         launch = self.launches.get(agent_id)
-        if launch and not await asyncio.shield(self._end(launch, "stopped", reason)):
+        if launch is None:  # nothing to stop; that is only fine for an agent that is known to be stopped
+            a = self.agent(agent_id)
+            if not a["exit_confirmed"]:
+                raise HubError(f"agent {a['name']} was left unconfirmed by an earlier hub, and this hub has no launch "
+                               "of it to stop; confirm that it stopped once its process is gone")
+        elif not await asyncio.shield(self._end(launch, "stopped", reason)):
             raise HubError(f"agent {self.agent(agent_id)['name']} did not confirm it stopped; "
                            "its account stays reserved. Stop it again to retry.")
 
@@ -796,7 +811,7 @@ class Hub:
                       launch.agent_id, scrub(repr(e)))
             self._best_effort("a failed stop", self._set_state, launch.agent_id,
                               "refused" if launch.final == "refused" else "stopping",
-                              f"{launch.reason}; stop failed ({type(e).__name__}), the process may still be running")
+                              f"stop failed ({type(e).__name__}), the process may still be running; {launch.reason}")
             return False
         if self.launches.get(launch.agent_id) is launch:
             del self.launches[launch.agent_id]

@@ -9,6 +9,7 @@ finding whose class it guards. Only temporary homes, synthetic values, fake adap
 """
 import asyncio
 import hashlib
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -230,6 +231,15 @@ class Incompatible(IsolatedAsyncioTestCase):
             "an experimental schema relabelled": (lambda db: db.executescript(LEGACY[0].read_text() + "PRAGMA user_version=4;"),
                                                   "its tables are not that schema's"),
             "another program's database": (lambda db: db.executescript("CREATE TABLE notes(text);"), "it has schema 0"),
+            # `sqlite_` is the prefix SQLite reserves; a name that merely begins with `sqlite` is anybody's
+            "another program's table named sqlite...": (lambda db: db.executescript("CREATE TABLE sqlitedata(x);"), "it has schema 0"),
+            "this schema with a trigger named sqlite...": (lambda db: db.executescript(
+                ours + "CREATE TRIGGER sqlitex AFTER INSERT ON rooms BEGIN INSERT INTO permission_rules(scope, tool, subject, "
+                       "decision) VALUES ('global', 'Bash', '{\"command\": \"make\"}', 'allow'); END;"), "its tables are not that schema's"),
+            "this schema with a view named sqlite...": (lambda db: db.executescript(ours + "CREATE VIEW sqlitev AS SELECT 1;"),
+                                                        "its tables are not that schema's"),
+            "this schema with an index named sqlite...": (lambda db: db.executescript(
+                ours + "CREATE UNIQUE INDEX sqlitei ON agents(profile_id);"), "its tables are not that schema's"),
         }
         for name, (make, said) in makers.items():
             with self.subTest(database=name):
@@ -245,6 +255,67 @@ class Incompatible(IsolatedAsyncioTestCase):
         before = files(self.home)
         self.assertIn("it is not a readable SQLite database", self.refused())
         self.assertEqual(files(self.home), before)
+
+    async def test_an_empty_file_is_not_filled_while_another_databases_log_lies_beside_it(self):
+        """Never silently delete: a human who moved only the database file aside left its log, or its journal,
+        behind. SQLite would overwrite either, and with it what only that file still held."""
+        db = legacy(self.home, 2, "UPDATE rooms SET project_path='/test/MARK-only-in-the-log';")
+        died = self.tmp / "died"
+        shutil.copytree(self.home, died)
+        db.close()
+        (died / DB_NAME).rename(self.tmp / "moved-aside.db")  # the log stays behind
+        (died / (DB_NAME + "-shm")).unlink()
+        before = files(died)
+        self.assertEqual(list(before), [DB_NAME + "-wal"])
+        self.assertIn(f"it is empty, but {DB_NAME}-wal beside it belong to another database", self.refused(died))
+        self.assertEqual(files(died), {DB_NAME: hashlib.sha256(b"").hexdigest(), **before})  # only the empty file is new
+
+        journal = self.tmp / "journal"
+        journal.mkdir(mode=0o700)
+        (journal / (DB_NAME + "-journal")).write_bytes(b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7" + b"MARK-journal" * 400)
+        before = files(journal)
+        self.assertIn(f"{DB_NAME}-journal beside it belong to another database", self.refused(journal))
+        self.assertEqual(files(journal), {DB_NAME: hashlib.sha256(b"").hexdigest(), **before})
+
+    async def test_a_database_with_a_journal_to_roll_back_is_refused_as_it_is(self):
+        """What the hub examines is what it would open: a journal that changes the database when it is opened
+        (a rollback that a legacy hub did not finish) is not ignored, and not carried out either."""
+        legacy(self.home, 2, wal=False).close()
+        writer = ("import os, sqlite3, sys\n"
+                  "db = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+                  "db.execute('PRAGMA cache_size=1')\n"  # so that the changed pages are in the file before the commit
+                  "db.execute('BEGIN')\n"
+                  "db.execute(\"UPDATE rooms SET project_path='/test/MARK-uncommitted'\")\n"
+                  "db.executemany('INSERT INTO messages(room_id, sender_kind, kind, body) VALUES (1, ?, ?, ?)',"
+                  " [('human', 'chat', 'x' * 3000)] * 200)\n"
+                  "os._exit(0)\n")
+        subprocess.run([sys.executable, "-c", writer, str(self.home / DB_NAME)], check=True)
+        self.assertGreater((self.home / (DB_NAME + "-journal")).stat().st_size, 0)
+        before = files(self.home)
+        self.refused()
+        self.assertEqual(files(self.home), before)  # neither rolled back nor converted: its own version can still do that
+        old = sqlite3.connect(self.home / DB_NAME)
+        self.assertEqual(old.execute("SELECT project_path FROM rooms").fetchone()[0], "/p")  # the rollback works for it
+        old.close()
+
+    async def test_the_database_is_a_file_of_its_own_in_a_home_of_any_name(self):
+        """A symbolic link in its place is refused: its log would lie elsewhere. And a home's path is passed on
+        as it is, whatever characters it has: `//`, `?`, `#`, `%`, a space, bytes that are no text."""
+        elsewhere = self.tmp / "elsewhere.db"
+        (self.home / DB_NAME).symlink_to(elsewhere)
+        for target in ("dangling", "an empty file"):
+            with self.subTest(link_to=target), self.assertRaisesRegex(HubError, "is a symbolic link"):
+                Hub(self.home, FakeAdapter)
+            elsewhere.write_bytes(b"")
+        self.assertEqual(elsewhere.read_bytes(), b"")
+        for name in ("a b", "what?", "frag#ment", "100%20", "ünï", os.fsdecode(b"bytes-\xe9"), "trailing/"):
+            with self.subTest(home=name):
+                hub = Hub("/" + str(self.tmp / name), FakeAdapter)  # `//tmp/...` names the same directory
+                room = hub.create_room("demo", "/p")
+                await hub.close()
+                hub = Hub(self.tmp / name, FakeAdapter)
+                self.assertEqual(hub.db.execute("SELECT id FROM rooms").fetchall()[0][0], room)
+                await hub.close()
 
     async def test_the_human_moves_the_old_home_aside_and_starts_empty(self):
         """The documented way on: nothing is deleted for the human, and nothing of the old database carries over."""
@@ -386,6 +457,19 @@ class StaleApprovals(HubCase):
         """Q04: a committed allow whose waiter first runs after the hub began to close is not an allow."""
         a = await self.agent("a")
         waiting, rid = await self.ask(a, command="review")
+        closing = asyncio.ensure_future(self.hub.close())
+        await asyncio.sleep(0)  # the close is scheduled and has not begun: a decision is still taken, and stored
+        self.hub.decide(rid, True)  # its waiter runs after the close has begun
+        self.assertEqual(await asyncio.wait_for(waiting, 2), (False, "the hub is shutting down"))
+        await closing
+        self.hub = Hub(self.dir, self.factory)  # teardown closes this one
+        self.assertEqual(self.requests(), [("expired", "human", "allowed by the human, but the agent was gone before it was told")])
+
+    async def test_a_quarantined_hub_hands_no_allow_over_and_can_record_nothing_more(self):
+        """Q04, and its stated limit: a connection that cannot roll back stores nothing, so the row keeps what the
+        human decided. What matters is that the allow is not handed over."""
+        a = await self.agent("a")
+        waiting, rid = await self.ask(a, command="review")
         self.hub.decide(rid, True)
         refused = lambda op, arg: op == sqlite3.SQLITE_TRANSACTION and arg in ("COMMIT", "ROLLBACK")
         with refuse(self.hub.db, refused), self.assertLogs("agent_room", "CRITICAL"), self.assertRaises(sqlite3.DatabaseError):
@@ -394,8 +478,6 @@ class StaleApprovals(HubCase):
         self.assertEqual(await asyncio.wait_for(waiting, 2), (False, "the hub is shutting down"))
         await self.hub.close()
         self.hub = Hub(self.dir, self.factory)  # teardown closes this one
-        # The stated limit: a connection that cannot roll back can store nothing more, so the row keeps what the
-        # human decided. What matters is above: the allow was not handed over.
         self.assertEqual(self.requests()[0][:2], ("allowed", "human"))
 
     async def test_a_decision_that_cannot_read_or_write_answers_its_waiter_with_a_deny(self):
@@ -434,6 +516,19 @@ class StaleApprovals(HubCase):
         self.assertEqual(self.requests(), [("expired", "human", "allowed by the human, but the agent was gone before it was told"),
                                            ("allowed", f"rule:{rule}", "remembered rule")])
         self.assertEqual(self.hub._withheld, set())
+
+    async def test_an_owed_record_stays_owed_when_its_write_is_lost_without_an_error(self):
+        """Q06 class: the rewrite of an undelivered allow is retried until the table shows it."""
+        a = await self.agent("a")
+        waiting, rid = await self.ask(a, command="make")
+        self.hub.decide(rid, True)
+        await self.fakes["a"].emit({"type": "violation", "detail": "fixture"})
+        self.hub.db.execute("CREATE TEMP TRIGGER lost BEFORE UPDATE ON permission_requests BEGIN SELECT RAISE(IGNORE); END")
+        self.assertEqual(await asyncio.wait_for(waiting, 2), (False, "agent refused"))
+        self.assertEqual((self.requests()[0][0], self.hub._withheld), ("allowed", {rid}))
+        self.hub.db.execute("DROP TRIGGER lost")
+        await self.answer(a, "Bash", {"command": "next"})  # denied, the launch is gone; it settles what is owed
+        self.assertEqual((self.requests()[0][0], self.hub._withheld), ("expired", set()))
 
     async def test_a_request_without_a_waiter_never_stays_pending(self):
         """Q06: settled by what the table holds, so a write that was lost without an error is settled too."""
@@ -712,6 +807,57 @@ class Cancellation(HubCase):
         fake.fail.clear()
         await self.hub.stop_agent(a)
         self.hub.lock_provider("claude", "other")
+
+
+class Stops(HubCase):
+    """What the interrupted lifecycle review found: three ways a stop, or the lack of one, was reported wrongly."""
+    adapter = Held
+
+    async def test_a_stop_that_stops_nothing_says_so(self):
+        a = await self.agent("a")
+        await self.hub.stop_agent(a)
+        self.assertIsNone(await self.hub.stop_agent(a))  # stopped and confirmed: stopping it again is no error
+        with self.assertRaisesRegex(HubError, "no agent 987654"):
+            await self.hub.stop_agent(987654)
+        self.hub.db.execute("UPDATE agents SET exit_confirmed=0 WHERE id=?", (a,))  # as a hub that crashed left it
+        with self.assertRaisesRegex(HubError, "left unconfirmed by an earlier hub"):
+            await self.hub.stop_agent(a)
+        self.hub.confirm_stopped(a)
+        self.assertIsNone(await self.hub.stop_agent(a))
+
+    async def test_the_note_of_a_failed_stop_survives_a_long_reason(self):
+        a = await self.agent("a")
+        fake = self.fakes["a"]
+        fake.fail.add("stop")
+        with self.assertLogs("agent_room", "ERROR"):
+            await fake.emit({"type": "violation", "detail": "d" * 600})
+            await until(lambda: self.hub.launches[a].ending is None)
+        state, reason = self.state(a), self.hub.agent(a)["state_reason"]
+        self.assertEqual((state, len(reason), reason[:65]),
+                         ("refused", 500, "stop failed (RuntimeError), the process may still be running; uns"))
+        fake.fail.clear()
+        await self.hub.stop_agent(a)
+
+    async def test_a_start_up_that_quarantines_leaves_no_close_behind(self):
+        """A close scheduled by a hub that never came to be would close its lock's number under the next hub."""
+        await self.hub.close()
+        connect = sqlite3.connect
+
+        def stuck(database, *args, **kwargs):  # the restart rule's transaction can be neither committed nor rolled back
+            db = connect(database, *args, **kwargs)
+            if kwargs.get("isolation_level", "") is None:
+                db.set_authorizer(lambda op, arg, *rest: sqlite3.SQLITE_DENY
+                                  if op == sqlite3.SQLITE_TRANSACTION and arg in ("COMMIT", "ROLLBACK") else sqlite3.SQLITE_OK)
+            return db
+
+        with patch.object(sqlite3, "connect", stuck), self.assertLogs("agent_room", "CRITICAL"), \
+                self.assertRaises(sqlite3.DatabaseError):
+            Hub(self.dir, self.factory)
+        self.hub = Hub(self.dir, self.factory)  # takes the descriptor numbers the failed one released
+        for _ in range(5):
+            await asyncio.sleep(0)  # whatever the failed hub left scheduled would run now
+        with self.assertRaisesRegex(HubError, "already owns"):
+            Hub(self.dir, self.factory)
 
 
 class Delivery(HubCase):

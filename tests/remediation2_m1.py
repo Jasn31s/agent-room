@@ -946,8 +946,8 @@ class Boundary(HubCase):
                    "issue_attach_token": (desk,), "revoke_attach_token": (desk,), "start_agent": (a,),
                    "post": (self.room, None, ["a"], "x"), "resume_room": (self.room,), "read_messages": (a,),
                    "share_reasoning": (a, "c", "w"), "decide": (1, True), "add_rule": ("global", None, "Bash", "ls", "deny"),
-                   "agent": (a,), "caller": ("a-token",)}
-        harmless = {"stop_agent": (a,), "deny_pending": ("late",), "emit": (a, {"type": "text", "text": "late"}),
+                   "agent": (a,), "caller": ("a-token",), "stop_agent": (a,)}  # a stop that would stop nothing says so
+        harmless = {"deny_pending": ("late",), "emit": (a, {"type": "text", "text": "late"}),
                     "agent_for_token": ("a-token",), "close": ()}
         public = {name for name, value in vars(Hub).items() if callable(value) and not name.startswith("_")}
         self.assertEqual(public, {*refused, *harmless, "request_permission"})  # a new operation must be placed here

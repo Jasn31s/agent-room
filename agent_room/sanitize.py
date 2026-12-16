@@ -58,6 +58,7 @@ _SHAPES = [re.compile(pattern, re.S) for pattern in (
     # A private key, up to its END line, else up to the next key or the end of the text. Written so that
     # many BEGIN lines without an END cost time in proportion to the text, not to its square.
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?!-----(?:BEGIN|END) ).)*(?:-----END [A-Z ]*PRIVATE KEY-----)?",
+    # `Bearer <value>` in any letter case, wherever it stands, the space written as one or as `%20`.
     r"(?i:Bearer)(?:\s|%20)+[A-Za-z0-9_.~+/=-]{8,}+(?:(?<=(?i:Bearer))(?:\s|%20)+[A-Za-z0-9_.~+/=-]{8,}+)*+",
     # A JWT. In a run like `eyJeyJeyJ...` every `eyJ` could be a start, and each would read the rest of the
     # run. An attempt therefore begins only where such a run begins, takes the run's first `eyJ` for good, and
