@@ -948,6 +948,10 @@ class Boundary(HubCase):
                           ["nothing else was read"]))
         self.assertEqual(stored["claim"], f"the file starts with {REDACTED}")
         self.assertEqual(self.hub.read_messages(b, include_reasoning=True)["reasoning"]["a"][0]["why"], "it is a key file")
+        # Whatever a pattern may one day match: the JSON of a record is never redacted as text.
+        with patch.object(hub_module, "scrub", lambda text: text.replace('", "', REDACTED)):
+            mid = self.hub.share_reasoning(a, "c", "w", ["e"], ["as"], "q")
+        self.assertEqual(json.loads(self.q("SELECT body FROM messages WHERE id=?", mid)[0][0])["ask"], "q")
 
     async def test_a_closed_hub_refuses_every_operation_with_a_hub_error(self):
         """R12: no public operation reaches a closed database, whichever one it is."""
