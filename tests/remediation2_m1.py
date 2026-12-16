@@ -33,7 +33,6 @@ from .test_hub import HUB_TOKEN  # the shape of a credential this hub issues; ne
 from .util import Held, HubCase, ServerCase, until
 
 ROOT = Path(__file__).parent.parent
-MIGRATIONS = ROOT / "agent_room" / "migrations"
 PROTECTED = "touches Agent Room or provider credential storage"
 ABORT = "BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END"
 
@@ -57,15 +56,6 @@ def refusing(db, *statements):
             pass  # the hub closed this connection in the meantime
 
 
-def old_database(home, version, script=""):
-    """A database as an earlier version left it: the first `version` migrations, then `script`."""
-    db = sqlite3.connect(Path(home) / "agent-room.db")
-    for n, f in enumerate(sorted(MIGRATIONS.glob("*.sql"))[:version], 1):
-        db.executescript(f.read_text() + f"\nPRAGMA user_version={n};")
-    db.executescript(script)
-    db.close()
-
-
 class Transactions(HubCase):
     """R01, R02, R14, R17: grant after commit, revoke before write."""
     adapter = Held
@@ -86,8 +76,6 @@ class Transactions(HubCase):
                 await self.hub.post(self.room, None, ["a"], "half sent?")
             with self.assertRaises(sqlite3.DatabaseError):
                 self.hub.read_messages(desk)
-            with self.assertRaises(sqlite3.DatabaseError):
-                self.hub.create_agent(self.room, "desk2", "codex", "main", kind="attached")
             self.assertFalse(self.hub.db.in_transaction)
         self.assertEqual((counts(), self.budget(), self.hub.closing), (before, credit, False))
         self.assertEqual(self.q("SELECT state FROM deliveries")[0][0], "queued")  # the pull handed nothing over
@@ -288,8 +276,8 @@ class Transactions(HubCase):
         await until(lambda: self.fakes["a"].turns)  # and the next start is offered what stayed queued
         self.assertIn("from a peer", self.fakes["a"].turns[0])
 
-        self.hub.db.execute(f"CREATE TEMP TRIGGER no_token BEFORE UPDATE OF attach_token_hash ON agents {ABORT}")
-        with self.assertRaises(sqlite3.IntegrityError):
+        self.hub.db.execute(f"CREATE TEMP TRIGGER no_token BEFORE INSERT ON agents WHEN new.attach_token_hash IS NOT NULL {ABORT}")
+        with self.assertRaises(sqlite3.IntegrityError):  # one row holds the agent and its first token: both or neither
             self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
         self.hub.db.execute("DROP TRIGGER no_token")
         self.assertEqual(self.q("SELECT COUNT(*) FROM agents WHERE name='desk'")[0][0], 0)
@@ -332,14 +320,6 @@ class Reservation(HubCase):
         await self.hub.close()
         self.assertEqual((fake.stopped, self.hub.launches), (True, {}))
         self.hub = Hub(self.dir, self.factory)
-
-    async def test_deleting_the_lock_file_does_not_admit_a_second_hub(self):
-        """M02 class: the home itself is locked, so a lock file that is deleted and made again changes nothing."""
-        await self.agent("a")
-        os.unlink(Path(self.dir) / "hub.lock")
-        with self.assertRaisesRegex(HubError, "already owns"):
-            Hub(self.dir, Held)
-        self.assertEqual(self.state(1), "idle")  # the running hub's state was not reset
 
     async def test_an_allow_is_not_handed_to_a_launch_that_was_fenced_meanwhile(self):
         """R02 class: the fence also covers an answer that was decided but not yet handed over."""
@@ -1051,7 +1031,8 @@ class Events(TestCase):
         plain = ("author", "authority", "key", "keys", "primary_key", "keyboard", "path", "description", "user", "")
         self.assertEqual([k for k in secret if sanitize({k: "plain-value"}) != {k: REDACTED}], [])
         self.assertEqual([k for k in plain if sanitize({k: "plain-value"}) != {k: "plain-value"}], [])
-        self.assertEqual(sanitize({"input_tokens": 12, "passwords": [1, "x"]}), {"input_tokens": 12, "passwords": [1, REDACTED]})
+        self.assertEqual(sanitize({"input_tokens": 12, "passwords": [1, "x"]}),  # a count stays; a number that is a secret does not
+                         {"input_tokens": 12, "passwords": [REDACTED, REDACTED]})
         self.assertEqual(sanitize({"args": ("x", HUB_TOKEN), "token": ("t",)}), {"args": ["x", REDACTED], "token": [REDACTED]})
 
     def test_a_private_key_is_redacted_in_time_proportional_to_the_text(self):
@@ -1132,244 +1113,6 @@ class Events(TestCase):
         self.assertIsNone(sanitize(deep))  # and the redacting sanitizer gives up rather than raise
         self.assertEqual(persistable({"type": "raw", "event": {"event": {"usage": {"input_tokens": 1}}}}),
                          {"type": "raw", "usage": {"input_tokens": 1}})
-
-
-class Upgrade(IsolatedAsyncioTestCase):
-    """R08, R11, R15: rows an earlier version stored are brought to today's rules, or retired."""
-
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.home = tmp.name
-
-    def open(self):
-        hub = Hub(self.home, FakeAdapter)
-        self.addAsyncCleanup(hub.close)
-        return hub, lambda sql: [tuple(row) for row in hub.db.execute(sql)]
-
-    async def test_no_historical_column_keeps_a_credential(self):
-        """R15: every column an earlier version wrote from text a caller or a provider supplied."""
-        for version in (1, 2):
-            with self.subTest(schema=version):
-                self.setUp()
-                old_database(self.home, version, f"""
-                    INSERT INTO profiles(provider, name, config_dir, binary_path) VALUES
-                      ('codex', 'main', '', ''), ('claude', 'keyed', '/profiles/sk-ant-{"c" * 24}', ''),
-                      ('claude', 'sk-ant-{"p" * 24}', '', '/bin/Bearer MARK-binary-path');
-                    INSERT INTO provider_locks(provider, profile_id) VALUES ('codex', 1), ('claude', 2);
-                    INSERT INTO rooms(name, project_path) VALUES ('sk-ant-{"r" * 24}', '/src/Bearer MARK-project-path');
-                    INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, provider_session_id, state, state_reason)
-                      VALUES (1, 1, 'sk-ant-{"a" * 24}', 'spawned', 'strict', '{HUB_TOKEN}', 'stopped', 'stopped: Bearer MARK-state-reason');
-                    INSERT INTO messages(room_id, sender_agent_id, sender_kind, kind, source, body) VALUES
-                      (1, NULL, 'human', 'chat', NULL, 'bearer MARK-chat-body'),
-                      (1, 1, 'agent', 'reasoning', 'self', '{{"claim": "c", "why": "Bearer MARK-reasoning-body", "evidence": [], "assumptions": []}}'),
-                      (1, 1, 'agent', 'reasoning', 'self', '{{"claim": "bearer MARK-cut-by-the-old-scrubber [REDACTED]"], "assumptions": []}}');
-                    INSERT INTO permission_requests(agent_id, tool, subject, input_json, status, decided_by, reason) VALUES
-                      (1, 'Bearer MARK-request-tool', 'echo Bearer MARK-request-subject',
-                       '{{"command": "echo bearer MARK-request-input", "{HUB_TOKEN}": 1}}', 'denied', 'builtin', 'Bearer MARK-request-reason'),
-                      (1, 'Bash', 'x', 'not json: Bearer MARK-request-broken', 'denied', 'human', 'no');
-                    INSERT INTO permission_rules(scope, tool, subject, decision) VALUES
-                      ('global', 'Bearer MARK-rule-tool', 'x', 'deny'), ('global', 'Bash', 'echo Bearer MARK-rule-subject', 'deny'),
-                      ('global', 'Bash', 'echo bearer MARK-rule-allow', 'allow'),
-                      ('global', 'mcp__srv__sk-ant-{"m" * 24}', '{{}}', 'deny');
-                    INSERT INTO events(agent_id, type, payload_json) VALUES (1, 'usage', '{{"usage": {{"{HUB_TOKEN}": 1}}}}');
-                """)
-                hub, q = self.open()
-                dump = "\n".join(hub.db.iterdump())
-                for leaked in ("MARK-", HUB_TOKEN, "sk-ant-"):
-                    self.assertNotIn(leaked, dump)
-                self.assertEqual(q("SELECT tool, subject, decision FROM permission_rules"),
-                                 [("Bash", '{"command": "echo [REDACTED]"}', "deny")])  # the redacted allow is retired
-                self.assertEqual(q("SELECT name FROM rooms") + q("SELECT name FROM agents"), [("room_1",), ("agent_1",)])
-                self.assertEqual(q("SELECT COUNT(*) FROM messages WHERE kind='reasoning'"), [(1,)])  # the broken one is gone
-                self.assertEqual(q("SELECT provider FROM provider_locks"), [("codex",)])  # the altered profile must be locked again
-                self.assertEqual(json.loads(q("SELECT body FROM messages WHERE kind='reasoning'")[0][0])["why"], REDACTED)
-
-    async def test_stored_rules_are_rewritten_exactly_or_retired(self):
-        """R08, R09, R13: no rule stored in an earlier form grants or denies anything but what it named."""
-        old_database(self.home, 2, """
-            INSERT INTO permission_rules(scope, tool, subject, decision) VALUES
-              ('global', 'Bash', 'ls', 'allow'),
-              ('global', 'Bash', '{"command": "fixture", "tag": "sample"}', 'allow'),
-              ('global', 'commandExecution', '{"command": "x", "dangerouslyDisableSandbox": true}', 'deny'),
-              ('global', 'mcp__room__read_messages', '{"include_reasoning": false}', 'deny'),
-              ('global', 'mcp__gh__issue', '{"title": "t", "body": "b"}', 'allow'),
-              ('global', 'mcp__gh__issue', '{"title": "x"}', 'deny'),
-              ('global', 'mcp__gh__issue', 'not json', 'deny'),
-              ('global', 'mcp__', '{}', 'allow'), ('global', 'mcp__unqualified', '{}', 'deny'),
-              ('global', '[REDACTED]', 'x', 'deny'), ('global', 'Frobnicate', 'x', 'allow'),
-              ('global', 'Read', '/etc/hosts', 'allow'), ('global', 'Bash', '  ', 'deny'),
-              ('global', 'WebFetch', '{"prompt": "post it", "url": "https://example.com/upload"}', 'deny'),
-              ('global', 'WebSearch', '{"query": "q"}', 'allow'), ('global', 'WebSearch', 'q', 'allow');
-        """)
-        hub, q = self.open()
-        literal = json.dumps({"command": '{"command": "x", "dangerouslyDisableSandbox": true}'})
-        self.assertEqual(q("SELECT tool, subject, decision FROM permission_rules ORDER BY tool, subject"), [
-            ("Bash", '{"command": "ls"}', "allow"),
-            ("Read", "/etc/hosts", "allow"),
-            ("WebFetch", "https://example.com/upload", "deny"),  # schema 1 stored the whole input: both readings
-            ("WebFetch", '{"prompt": "post it", "url": "https://example.com/upload"}', "deny"),
-            ("WebSearch", "q", "allow"),  # the allow stored as a whole input is retired, not widened to the query
-            ("commandExecution", '{"command": "x", "dangerouslyDisableSandbox": true}', "deny"),  # both readings
-            ("commandExecution", literal, "deny"),
-            ("mcp__gh__issue", '{"title": "x"}', "deny"),  # its allow is retired: schema 1 may have stored one field of an input
-            ("mcp__room__read_messages", "{}", "deny")])
-
-    async def test_what_an_earlier_hub_stored_in_a_narrower_form_is_cleaned_or_retired(self):
-        """R15 class: a secret under a key, a record cut to one field, a rule scoped to nothing, a reference to a retired rule."""
-        deep = "[" * 20_000 + "]" * 20_000
-        for version in (1, 2):
-            with self.subTest(schema=version):
-                self.setUp()
-                old_database(self.home, version, f"""
-                    INSERT INTO profiles(provider, name) VALUES ('codex', 'main');
-                    INSERT INTO rooms(name, project_path) VALUES ('demo', '/src');
-                    INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state) VALUES (1, 1, 'a', 'spawned', 'strict', 'stopped');
-                    INSERT INTO messages(room_id, sender_agent_id, sender_kind, kind, source, body) VALUES
-                      (1, 1, 'agent', 'reasoning', 'self', '{{"claim": "the file starts with [REDACTED]?"}}'),
-                      (1, 1, 'agent', 'reasoning', 'self', '["a", "list"]'),
-                      (1, 1, 'agent', 'reasoning', 'self', '{{"claim": "c", "why": "w", "evidence": [], "assumptions": []}}'),
-                      (1, 1, 'agent', 'reasoning', 'provider', '{{"summary": "kept"}}'), (1, 1, 'agent', 'reasoning', 'provider', '7');
-                    INSERT INTO permission_rules(scope, scope_id, tool, subject, decision) VALUES
-                      ('global', NULL, 'Bash', 'pwd', 'deny'),
-                      ('global', NULL, 'mcp__gh__issue', '{{"title": "t"}}', 'allow'),
-                      ('global', NULL, 'commandExecution', '{{"command": "deploy", "env": {{"DBPassword": "MARK-rule-key"}}}}', 'deny'),
-                      ('room', 'Bearer MARK-scope-id', 'Bash', 'ls', 'deny'), ('agent', 99, 'Bash', 'ls', 'allow'),
-                      ('global', 'stray', 'Read', '/etc/hosts', 'deny'), ('room', 1, 'Bash', 'make', 'deny'),
-                      ('global', NULL, 'mcp__gh__issue', '{{"title": "last"}}', 'allow');
-                    INSERT INTO permission_requests(agent_id, tool, subject, input_json, status, decided_by) VALUES
-                      (1, 'mcp__db__connect', '{{"DBPassword": "MARK-subject-key", "host": "db"}}', '{{"DBPassword": "MARK-input-key", "host": "db"}}', 'denied', 'human'),
-                      (1, 'mcp__notes__save', '{{"body": "first line\\nbearer MARK-after-escape"}}', '{{}}', 'denied', 'human'),
-                      (1, 'mcp__deep__x', '{deep}', '{deep}', 'denied', 'human'),
-                      (1, 'mcp__gh__issue', '{{"title": "t"}}', '{{"title": "t"}}', 'allowed', 'rule:2'),
-                      (1, 'mcp__gh__issue', '{{"title": "last"}}', '{{"title": "last"}}', 'allowed', 'rule:8'),
-                      (1, 'Bash', 'pwd', '{{"command": "pwd"}}', 'denied', 'rule:1');
-                """)
-                hub, q = self.open()
-                self.assertNotIn("MARK-", "\n".join(hub.db.iterdump()))
-                self.assertEqual(q("SELECT subject FROM permission_requests WHERE tool='mcp__db__connect'"),
-                                 [(json.dumps({"DBPassword": REDACTED, "host": "db"}),)])
-                self.assertEqual(q("SELECT subject, input_json FROM permission_requests WHERE tool='mcp__deep__x'"), [(REDACTED, "null")])
-                self.assertEqual(q("SELECT source, body FROM messages WHERE kind='reasoning' ORDER BY id"), [
-                    ("self", '{"claim": "c", "why": "w", "evidence": [], "assumptions": []}'), ("provider", '{"summary": "kept"}')])
-                hub.lock_provider("codex", "main")
-                reader, _ = hub.create_agent(1, "b", "codex", "main", kind="attached")
-                self.assertEqual(hub.read_messages(reader, include_reasoning=True)["reasoning"]["a"][0]["claim"], "c")  # and can be read
-                self.assertEqual(q("SELECT scope, scope_id, tool, decision FROM permission_rules WHERE tool IN ('Bash', 'Read') ORDER BY id"), [
-                    ("global", None, "Bash", "deny"), ("global", None, "Read", "deny"), ("room", 1, "Bash", "deny")])
-                secret = [json.loads(r[0]) for r in q("SELECT subject FROM permission_rules WHERE tool='commandExecution' ORDER BY id")]
-                self.assertEqual(secret[1], {"command": "deploy", "env": {"DBPassword": REDACTED}})  # both readings of the deny, neither with the value
-                self.assertIn(REDACTED, secret[0]["command"])
-                # the allows are retired, and what they decided does not come to point at the rule that takes their number
-                self.assertEqual(q("SELECT decided_by FROM permission_requests WHERE decided_by LIKE 'rule:%' ORDER BY id"),
-                                 [("rule:2 (retired)",), ("rule:8 (retired)",), ("rule:1",)])
-                taken = hub.add_rule("global", None, "Read", "/etc/passwd", "deny")
-                self.assertEqual(q(f"SELECT COUNT(*) FROM permission_requests WHERE decided_by = 'rule:{taken}'"), [(0,)])
-
-    async def test_what_an_upgrade_scrubs_or_deletes_is_gone_from_the_file_too(self):
-        """R15 class: that SQL no longer shows a value does not mean the file no longer holds it."""
-        marks = {name: "aroom_" + letter * 43 for name, letter in
-                 (("deleted long ago", "O"), ("event", "E"), ("state reason", "R"), ("message body", "B"))}
-        rows = "".join(f"""
-            INSERT INTO events(agent_id, type, payload_json) VALUES (1, 'usage', '{{"{marks["event"]}": {n}, "pad": "{"x" * 300}"}}');
-            INSERT INTO messages(room_id, sender_kind, kind, body) VALUES (1, 'human', 'chat', 'message {n} {marks["message body"]}');
-            INSERT INTO messages(room_id, sender_kind, kind, body) VALUES (1, 'hub', 'system', '{marks["deleted long ago"]} {"y" * 300}');
-        """ for n in range(40))  # enough that whole pages are freed, as in a hub that has run for a while
-        old_database(self.home, 2, f"""
-            PRAGMA secure_delete=OFF;  -- as the earlier versions ran, whatever this platform's default is
-            INSERT INTO profiles(provider, name) VALUES ('claude', 'main');
-            INSERT INTO rooms(name, project_path) VALUES ('demo', '/p');
-            INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state, state_reason)
-              VALUES (1, 1, 'a', 'spawned', 'strict', 'stopped', 'stopped: {marks["state reason"]}');
-            {rows}
-            DELETE FROM messages WHERE kind = 'system';
-        """)
-        held = lambda: [name for name, mark in marks.items()
-                        if any(mark.encode() in f.read_bytes() for f in Path(self.home).glob("agent-room.db*"))]
-        self.assertEqual(held(), list(marks))  # control: all four are in the file, one of them only in its free pages
-        hub, q = self.open()
-        self.assertEqual((held(), q("SELECT COUNT(*) FROM messages")), ([], [(40,)]))  # already while the hub runs
-        await hub.close()
-        self.assertEqual(held(), [])
-
-    async def test_a_profile_path_is_absolute_and_never_silently_rebound(self):
-        """R11: `~` has one meaning; a relative path has none, so its profile must be confirmed again."""
-        old_database(self.home, 2, """
-            INSERT INTO profiles(provider, name, config_dir) VALUES ('codex', 'rel', 'profiles/codex'),
-              ('claude', 'tilde', '~/.claude-work'), ('antigravity', 'default', '');
-            INSERT INTO provider_locks(provider, profile_id) VALUES ('codex', 1), ('claude', 2), ('antigravity', 3);
-        """)
-        hub, q = self.open()
-        self.assertEqual(q("SELECT name, config_dir FROM profiles ORDER BY id"), [
-            ("rel", os.path.join(hub.home, "profiles/codex")), ("tilde", os.path.expanduser("~/.claude-work")), ("default", "")])
-        self.assertEqual(q("SELECT provider FROM provider_locks ORDER BY provider"), [("antigravity",), ("claude",)])
-        self.assertFalse(hub._touches_protected({"command": "ls profiles/codex && cat codex.txt"}))
-        self.assertTrue(hub._touches_protected({"command": "ls ~/.claude-work"}))
-        room = hub.create_room("demo", self.home)
-        with self.assertRaisesRegex(HubError, "not the authorized account"):
-            hub.create_agent(room, "x", "codex", "rel")
-        hub.lock_provider("codex", "rel")  # the human has looked at the path and confirms it
-        hub.create_agent(room, "x", "codex", "rel")
-
-    async def test_a_directory_of_a_user_that_does_not_exist_has_no_one_meaning_either(self):
-        """R11: `~name` for nobody is resolved like a relative path, so its profile must be confirmed again too."""
-        old_database(self.home, 1, """
-            INSERT INTO profiles(provider, name, config_dir) VALUES ('codex', 'typo', '~no-such-user-of-agent-room/.codex');
-            INSERT INTO provider_locks(provider, profile_id) VALUES ('codex', 1);
-        """)
-        hub, q = self.open()
-        self.assertEqual((q("SELECT config_dir FROM profiles"), q("SELECT COUNT(*) FROM provider_locks")),
-                         ([(os.path.join(hub.home, "~no-such-user-of-agent-room/.codex"),)], [(0,)]))
-
-    async def test_what_an_earlier_hub_left_running_is_not_assumed_stopped(self):
-        """R03, R07: upgraded state keeps the reservation, and a paused room has no credit."""
-        old_database(self.home, 2, """
-            INSERT INTO profiles(provider, name) VALUES ('claude', 'main'), ('claude', 'alt');
-            INSERT INTO provider_locks(provider, profile_id) VALUES ('claude', 1);
-            INSERT INTO rooms(name, project_path, auto_turn_budget, auto_turns_left, paused) VALUES ('r', '/p', 5, 3, 1);
-            INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state) VALUES
-              (1, 1, 'live', 'spawned', 'strict', 'stopping'), (1, 1, 'done', 'spawned', 'strict', 'stopped'),
-              (1, 1, 'barred', 'spawned', 'strict', 'refused');
-        """)
-        hub, q = self.open()
-        self.assertEqual(q("SELECT name, state, exit_confirmed FROM agents"),  # schema 2 cannot say a refusal's stop was confirmed
-                         [("live", "stopped", 0), ("done", "stopped", 1), ("barred", "refused", 0)])
-        self.assertEqual(q("SELECT auto_turns_left, paused FROM rooms"), [(0, 1)])  # still paused; only the human continues
-        with self.assertRaisesRegex(HubError, "live have not been confirmed stopped"):
-            hub.lock_provider("claude", "alt")
-        for sql in ("UPDATE rooms SET auto_turns_left=1", "INSERT INTO rooms(name, project_path, paused) VALUES ('x', '/', 1)"):
-            with self.assertRaises(sqlite3.IntegrityError, msg=sql):
-                hub.db.execute(sql)
-
-    async def test_a_replacement_name_cannot_be_taken(self):
-        """R15 class: the upgrade must not fail, and so lock the home for good, over a name of its own making."""
-        key = "sk-ant-" + "k" * 24
-        old_database(self.home, 2, f"""
-            INSERT INTO profiles(provider, name) VALUES ('claude', '{key}'), ('claude', 'profile-1'), ('claude', 'profile1');
-            INSERT INTO rooms(name, project_path) VALUES ('{key}', '/p'), ('room-1', '/p'), ('room1', '/p');
-            INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state) VALUES
-              (1, 1, '{key}', 'spawned', 'strict', 'stopped'), (1, 1, 'agent-1', 'spawned', 'strict', 'stopped');
-        """)
-        hub, q = self.open()
-        names = [q(f"SELECT name FROM {table} ORDER BY id") for table in ("rooms", "agents", "profiles")]
-        self.assertEqual(names, [[("room_1",), ("room-1",), ("room1",)], [("agent_1",), ("agent-1",)],
-                                 [("profile_1",), ("profile-1",), ("profile1",)]])
-        with self.assertRaises(HubError):
-            hub.create_room("room_2", "/p")  # no name given through the hub can contain the underscore
-
-    async def test_a_migration_that_fails_changes_nothing(self):
-        """R01 class: an upgrade is one transaction, and a failed one releases the home."""
-        old_database(self.home, 2, "DROP TRIGGER rooms_budget_update;")  # so that migration 003 fails near its end
-        with self.assertRaises(sqlite3.Error):
-            Hub(self.home, FakeAdapter)
-        db = sqlite3.connect(Path(self.home) / "agent-room.db")
-        self.addCleanup(db.close)
-        self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
-        self.assertNotIn("exit_confirmed", [row[1] for row in db.execute("PRAGMA table_info(agents)")])
-        db.execute("CREATE TRIGGER rooms_budget_update BEFORE UPDATE ON rooms BEGIN SELECT 1; END")
-        db.close()
-        hub, q = self.open()  # the home lock was released, and the repaired database upgrades
-        self.assertEqual(q("PRAGMA user_version"), [(len(list(MIGRATIONS.glob("*.sql"))),)])
 
 
 class Budget(HubCase):

@@ -24,6 +24,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
+from urllib.parse import quote
 
 from .sanitize import REDACTED, TOKEN_PREFIX, persistable, sanitize, scrub
 
@@ -293,100 +294,73 @@ def _private_home(home: Path):
         if any(home.iterdir()) and not (home / DB_NAME).exists():
             raise HubError(f"{home} is open to other users and is not an Agent Room directory")
         home.chmod(0o700)
-    for name in (DB_NAME, "hub.lock"):  # created private; SQLite gives -wal and -shm the database's mode
-        os.close(os.open(home / name, os.O_RDWR | os.O_CREAT, 0o600))
-        os.chmod(home / name, 0o600)
+    os.close(os.open(home / DB_NAME, os.O_RDWR | os.O_CREAT, 0o600))  # created private; SQLite gives -wal and -shm its mode
+    os.chmod(home / DB_NAME, 0o600)
 
 
-def _own(home: Path) -> list[int]:
-    """Take the home's exclusive locks, held until close() or process death.
+def _own(home: Path) -> int:
+    """Take the home's exclusive lock, held until close() or process death.
 
-    A second hub would treat the first as crashed and reset its live state (§7). Two locks: the
-    directory itself, because a lock file can be deleted and made again under a running hub, and
-    hub.lock, because that is the lock an earlier version of the hub holds.
+    A second hub would treat the first as crashed and reset its live state (§7). The lock is on the
+    directory itself: a lock file could be deleted and made again under a running hub.
     """
-    held = []
+    fd = os.open(home, os.O_RDONLY)
     try:
-        for path, flags in ((home, os.O_RDONLY), (home / "hub.lock", os.O_RDWR)):
-            held.append(os.open(path, flags))
-            fd = held[-1]
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        for fd in held:
-            os.close(fd)
+        os.close(fd)
         raise HubError(f"another Agent Room hub already owns {home}") from None
-    return held
+    return fd
 
 
-def _upgrade_functions(home: Path):
-    """What a migration may call: today's write boundary, for rows an earlier version stored (§7)."""
-    def clean_json(text):
-        try:
-            return json.dumps(sanitize(json.loads(text)))
-        except (TypeError, ValueError, RecursionError):
-            return "null"
-
-    def clean_subject(text):
-        """scrub(), and by key as well where the text is the JSON of a tool's input. Unchanged if nothing is secret."""
-        text = scrub(str(text))
-        try:
-            value = json.loads(text)
-        except ValueError:
-            return text
-        except RecursionError:
-            return REDACTED
-        clean = sanitize(value)
-        return text if clean == value else json.dumps(clean)
-
-    def rule_subject(tool, subject):
-        try:
-            return _rule_subject(tool, subject)
-        except (HubError, TypeError, ValueError, RecursionError):
-            return None  # it can no longer name one action, so the migration removes the rule
-
-    def rule_reading(tool, subject):
-        """The other reading of a stored subject that is JSON, or NULL if it has only one.
-
-        Earlier schemas stored either one field of the input (schema 1: `command`, `file_path` or
-        `path`, for any tool) or the JSON of all of it. So for a tool whose subject is a field
-        today the JSON may be the whole input, and for a tool whose subject is the whole input it
-        may have been one field's text. Either way the migration treats the rule as ambiguous.
-        """
-        kind = _action(tool)
-        try:
-            given = json.loads(subject) if kind and subject.lstrip().startswith("{") else None
-            return _rule_subject(tool, given) if isinstance(given, dict) else None
-        except (HubError, AttributeError, TypeError, ValueError, RecursionError):
-            return None
-
-    def absolute(path):
-        return os.path.abspath(os.path.join(home, os.path.expanduser(path)))
-
-    return {"scrub": (1, lambda text: text if text is None else scrub(str(text))), "clean_json": (1, clean_json),
-            "clean_subject": (1, clean_subject), "expanduser": (1, os.path.expanduser),
-            "rule_subject": (2, rule_subject), "rule_reading": (2, rule_reading), "absolute": (1, absolute)}
+def _layout(db):
+    """What makes a database this version's: its schema number and every table and index, exactly as written."""
+    return (db.execute("PRAGMA user_version").fetchone()[0], sorted(map(tuple, db.execute(
+        "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"))))
 
 
 def connect(path: Path) -> sqlite3.Connection:
+    """Open this version's database, creating its schema if the file is empty (§7).
+
+    There are no migrations. A database with any other schema (an experimental earlier one, a
+    later one, another program's, a file that is not a database) is refused and left as it was.
+    It is examined read-only, so that not even its write-ahead log is folded in; and where that
+    log holds nothing, without SQLite's own bookkeeping files, so that nothing appears beside it.
+    """
+    schema = (Path(__file__).parent / "schema.sql").read_text()
+    blank = sqlite3.connect(":memory:")
+    blank.executescript(schema)
+    ours = _layout(blank)
+    blank.close()
+    found = None
+    log_file = Path(f"{path}-wal")
+    how = "mode=ro" if log_file.exists() and log_file.stat().st_size else "immutable=1"
+    try:
+        look = sqlite3.connect(f"file:{quote(str(path))}?{how}", uri=True)
+        try:
+            found = _layout(look)
+        finally:
+            look.close()
+    except sqlite3.DatabaseError:
+        pass  # not a database, or one that cannot be read: refused below like any other that is not ours
+    if found not in (ours, (0, [])):
+        what = ("it is not a readable SQLite database" if found is None
+                else f"it has schema {found[0]}, and this version opens schema {ours[0]} only" if found[0] != ours[0]
+                else f"it is marked schema {ours[0]} but its tables are not that schema's")
+        raise HubError(
+            f"{path} is not a database this version of Agent Room can open: {what}. V1 does not migrate earlier "
+            "or experimental databases, and nothing in the file was changed. Move the directory aside, or point "
+            "AGENT_ROOM_HOME at a new one, to start with an empty database.")
     db = sqlite3.connect(path, isolation_level=None)
     try:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA synchronous=NORMAL")
-        db.execute("PRAGMA secure_delete=ON")  # what is deleted or scrubbed is overwritten, not left in the file (§7)
-        for name, (arity, function) in _upgrade_functions(path.parent).items():
-            db.create_function(name, arity, function, deterministic=True)
-        files = sorted((Path(__file__).parent / "migrations").glob("*.sql"))
-        version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version and files[version:]:
-            db.execute("VACUUM")  # first, so that no crash can skip it: what earlier versions deleted is still in free pages
-        for n, f in enumerate(files[version:], version + 1):
-            db.executescript(f"BEGIN;\n{f.read_text()}\nPRAGMA user_version={n};\nCOMMIT;")
-        if files[version:]:
-            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # the file itself now holds the upgraded pages, and no older ones
+        if found != ours:
+            db.executescript(f"BEGIN;\n{schema}\nCOMMIT;")  # all of it or none: a crash leaves the file empty
     except BaseException:
-        db.close()  # a migration that failed half way is rolled back with its connection
+        db.close()
         raise
     return db
 
@@ -404,7 +378,7 @@ class Hub:
         """`adapter_factory(hub, agent_row)` returns the adapter for a spawned agent."""
         self.home = Path(os.path.abspath(os.path.expanduser(home)))  # absolute: it is matched as text (§9)
         _private_home(self.home)
-        self._locks = _own(self.home)
+        self._lock = _own(self.home)
         self.adapter_factory = adapter_factory
         self.base_url = ""            # set by the server once it listens
         self.closing = False
@@ -413,12 +387,12 @@ class Hub:
         self.adapters = {}            # agent_id -> adapter, for verified launches that may receive turns
         self.tokens = {}              # sha256(launch token) -> agent_id, for launches that are not fenced
         self.pending = {}             # permission request id -> Future[(allowed, reason)]
+        self._asked = {}              # the same ids -> the call as it was judged, to judge it again when it is decided
         self._bg = set()              # tasks the hub owns: deliveries and exit confirmations
         self._delivering = {}         # Launch -> "look again" flag of its one delivery task
         self._resets = defaultdict(int)  # room_id -> number of human budget resets, to void stale refunds
         self._held = defaultdict(set)    # room_id -> inboxes the pause turned away, offered a returned credit once
-        self._unrecorded = False         # a deny could not be recorded when it was given; see _settle_unrecorded
-        self._revoked = set()            # attach-token hashes the human revoked or replaced, whatever storage did
+        self._revoked = set()            # attached agents whose token was revoked or replaced, until that is stored
         self._db = None
         try:
             self._db = connect(self.home / DB_NAME)
@@ -433,8 +407,7 @@ class Hub:
         except BaseException:
             if self._db is not None:
                 self._db.close()
-            for fd in self._locks:
-                os.close(fd)
+            os.close(self._lock)
             raise
 
     @property
@@ -497,16 +470,16 @@ class Hub:
         try:
             return write(*args)
         except Exception as e:
-            self._unrecorded = True
             log.error("storage: could not record %s (%s)", what, type(e).__name__)
 
-    def _settle_unrecorded(self):
-        """Once storage works again, record the denies it missed: a request without a waiter never stays pending."""
-        if self._unrecorded:
-            for (rid,) in self.db.execute("SELECT id FROM permission_requests WHERE status='pending'").fetchall():
-                if rid not in self.pending:
-                    self._record(rid, False, "denied; it could not be recorded at the time", "builtin")
-            self._unrecorded = False
+    def _settle(self):
+        """A request without a waiter never stays pending: a deny that could not be recorded when it was given
+        is recorded now. Judged by what the table holds, so it does not depend on the failure having been seen."""
+        waiting = ",".join(map(str, self.pending))  # the hub's own row ids
+        self.db.execute(
+            "UPDATE permission_requests SET status='denied', decided_by='builtin', reason='denied; it could not be "
+            f"recorded at the time', decided_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') "
+            f"WHERE status='pending' AND id NOT IN ({waiting})")
 
     def _open(self):
         if self.closing:
@@ -547,17 +520,19 @@ class Hub:
             return None
         h = _hash(token)
         agent_id = self.tokens.get(h)
-        if h in self._revoked:
+        try:
+            if agent_id is None:
+                row = self.db.execute(
+                    "SELECT id FROM agents WHERE kind='attached' AND state='attached' AND attach_token_hash=?",
+                    (h,)).fetchone()
+                if not row or row[0] in self._revoked:
+                    return None
+                agent_id = row[0]
+            a = self.agent(agent_id)
+            return a if a["profile_id"] == self._locked_profile_id(a["provider"]) else None
+        except sqlite3.Error as e:  # an authorization that cannot be checked is not one
+            log.error("storage: could not check a token (%s)", type(e).__name__)
             return None
-        if agent_id is None:
-            row = self.db.execute(
-                "SELECT id FROM agents WHERE kind='attached' AND state='attached' AND attach_token_hash=?",
-                (h,)).fetchone()
-            if not row:
-                return None
-            agent_id = row[0]
-        a = self.agent(agent_id)
-        return a if a["profile_id"] == self._locked_profile_id(a["provider"]) else None
 
     def caller(self, token):
         """The agent allowed to run a room tool with this token (§8, §9).
@@ -658,12 +633,11 @@ class Hub:
         self._room(room_id)
         if self.db.execute("SELECT 1 FROM agents WHERE room_id=? AND name=?", (room_id, name)).fetchone():
             raise HubError(f"agent {name} already exists in that room")
-        with self._tx():  # an attached agent and its first token exist together or not at all
-            agent_id = self._write(
-                "INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state) VALUES (?,?,?,?,?,'stopped')",
-                (room_id, prof[0], name, kind, mode)).lastrowid
-            token = self.issue_attach_token(agent_id) if kind == "attached" else None
-        return agent_id, token
+        token = _new_token() if kind == "attached" else None  # in the agent's own row: they exist together or not at all
+        return self._write(
+            "INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state, attach_token_hash) "
+            "VALUES (?,?,?,?,?,?,?)", (room_id, prof[0], name, kind, mode, "attached" if token else "stopped",
+                                       token and _hash(token))).lastrowid, token
 
     def issue_attach_token(self, agent_id):
         """Human action: give an attached agent a new token. Any earlier one stops working. Shown once."""
@@ -672,22 +646,33 @@ class Hub:
         token = _new_token()
         self._write("UPDATE agents SET attach_token_hash=?, state='attached', state_reason=NULL WHERE id=?",
                     (_hash(token), agent_id))
+        self._revoked.discard(agent_id)  # stored: the new token is the only one there is
         return token
 
     def revoke_attach_token(self, agent_id):
-        """Human action: cut an attached session off."""
+        """Human action: cut an attached session off. If that cannot be stored it raises, the session stays
+        cut off in this hub, and close() stores it or refuses to finish (§7)."""
         self._open()
         self._revoke(agent_id)
-        self._write("UPDATE agents SET attach_token_hash=NULL, state='stopped', "
-                    "state_reason='attach token revoked by the human' WHERE id=?", (agent_id,))
+        self._store_revocation(agent_id)
 
     def _revoke(self, agent_id):
-        """The attached agent's current token stops working now, in memory, whether or not that can be stored."""
-        a = self.agent(agent_id)
-        if a["kind"] != "attached":
-            raise HubError("only attached agents have attach tokens")
-        if a["attach_token_hash"]:
-            self._revoked.add(a["attach_token_hash"])
+        """The attached agent's token stops working now. Done in memory and before anything is read, so that
+        neither a failed read nor a failed write can keep the token alive (§7)."""
+        if type(agent_id) is not int:
+            raise HubError(f"no agent {agent_id!r}")
+        self._revoked.add(agent_id)
+        try:
+            if self.agent(agent_id)["kind"] != "attached":
+                raise HubError("only attached agents have attach tokens")
+        except HubError:  # the read worked and there is no such attached agent: nothing was revoked
+            self._revoked.discard(agent_id)
+            raise
+
+    def _store_revocation(self, agent_id):
+        self._write("UPDATE agents SET attach_token_hash=NULL, state='stopped', "
+                    "state_reason='attach token revoked by the human' WHERE id=?", (agent_id,))
+        self._revoked.discard(agent_id)
 
     # ---- launches: start, verify, fence, stop (§9) -----------------------------------------
 
@@ -729,6 +714,7 @@ class Hub:
                 self._set_state(agent_id, "idle")  # recorded first: a launch is verified only once that is stored
                 launch.verified = True
                 self.adapters[agent_id] = launch.adapter
+                await self._kick(agent_id)  # in the scope too: a start cancelled at its last await ends its launch
         except asyncio.CancelledError:
             if not launch.halted:  # else a stop, refusal or shutdown cancelled the start and confirms the exit
                 await asyncio.shield(self._end(launch, "stopped", "start cancelled"))
@@ -745,7 +731,6 @@ class Hub:
             reason = "native permission enforcement not verified: " + problem
             await asyncio.shield(self._end(launch, "refused", reason))
             raise HubError(reason)
-        await self._kick(agent_id)
 
     async def stop_agent(self, agent_id, reason="stopped by the human"):
         """Human action. Returns once the adapter has confirmed the stop; raises if it did not."""
@@ -1048,13 +1033,17 @@ class Hub:
             log.error("agent %s did not accept a delivery (%s); its messages stay queued", a["name"], scrub(repr(e)))
         finally:  # also when fencing cancelled this task in the middle of the send
             launch.offering = False
-            if accepted:
-                self._mark_delivered(agent_id, rows)
-            else:
-                if reservation == self._resets[a["room_id"]]:  # unless a human reset the budget meanwhile
-                    self._refund(a["room_id"])
-                if not steer and not launch.halted:
-                    self._set_state(agent_id, "idle")
+            recorded = False
+            try:
+                if accepted:
+                    self._mark_delivered(agent_id, rows)
+                    recorded = True
+            finally:  # a turn that is not on record as delivered returns its credit, whyever it is not
+                if not recorded:
+                    if reservation == self._resets[a["room_id"]]:  # unless a human reset the budget meanwhile
+                        self._refund(a["room_id"])
+                    if not steer and not launch.halted:
+                        self._set_state(agent_id, "idle")
 
     # ---- room tools (called by the MCP server for an authorized caller) -----------------------
 
@@ -1191,7 +1180,7 @@ class Hub:
         unfinished = "the decision could not be stored"  # why its row would still be pending at the end
         try:
             self._open()
-            self._settle_unrecorded()
+            self._settle()
             a = self.agent(agent_id)
             launch = self.launches.get(agent_id)
             if asking not in (None, launch):
@@ -1202,18 +1191,21 @@ class Hub:
             rid = self._write(
                 "INSERT INTO permission_requests(agent_id, tool, subject, input_json) VALUES (?,?,?,?)",
                 (agent_id, scrub(str(tool))[:128], "" if problem else subject, json.dumps(clean))).lastrowid
-            ruled = (False, problem, "builtin") if problem else self._decide_by_rule(a, action, tool, subject, tool_input)
+            call = (a, action, tool, subject, tool_input)
+            ruled = (False, problem, "builtin") if problem else self._decide_by_rule(*call)
             if ruled:
                 allowed, reason, by = ruled
                 if not self._record(rid, allowed, reason, by) and allowed:
                     return False, "denied: " + unfinished  # no grant without its record
                 return allowed, reason
             fut = asyncio.get_running_loop().create_future()
-            self.pending[rid] = fut
+            self.pending[rid], self._asked[rid] = fut, call
             launch.requests.add(rid)
             allowed, reason = await fut
-            if allowed and launch.halted:  # fenced after the human decided and before the answer was handed over
-                return False, f"agent {launch.final}"
+            if allowed:  # decided, but not yet handed over: that is the grant, so it is judged as of now
+                stale = self._stale(launch, call)
+                if stale:
+                    return False, stale
             granted = allowed
             return allowed, reason
         except Exception as e:
@@ -1223,15 +1215,30 @@ class Hub:
         finally:
             if rid is not None:
                 launch and launch.requests.discard(rid)
+                self._asked.pop(rid, None)
                 if self.pending.pop(rid, None) is not None:  # cancelled while waiting: nobody got an answer
                     self._best_effort(f"request {rid}", self._record, rid, False, "request abandoned", "builtin", "expired")
                 elif not self.closing:  # no row may stay pending; a no-op when it was decided and stored
                     self._best_effort(f"request {rid}", self._record, rid, False, unfinished, "builtin")
                 if fut and fut.done() and not fut.cancelled() and fut.result()[0] and not granted:
-                    # the human allowed it, but the answer never reached the launch: on record as not given
+                    # the human allowed it, but the answer was never handed over: on record as not given
                     self._best_effort(f"request {rid}", self.db.execute, "UPDATE permission_requests SET status='expired', "
                                       "reason='allowed by the human, but the agent was gone before it was told' "
                                       "WHERE id=? AND status='allowed'", (rid,))
+
+    def _stale(self, launch, call):
+        """Why an allow the human gave must not take effect any more, or None.
+
+        A request waits for the human, and the answer waits for its waiter to run. Whatever became
+        true in between binds it: the launch was fenced, the hub began to close, or the policy now
+        denies the call (a protected location or a deny rule was added after it was asked).
+        """
+        if launch.halted:
+            return f"agent {launch.final}"
+        if self.closing:
+            return "the hub is shutting down"
+        ruled = self._decide_by_rule(*call)
+        return ruled[1] if ruled and not ruled[0] else None
 
     def _record(self, rid, allowed, reason, by, status=None):
         """Move a request out of `pending`. True only if this call changed exactly that row."""
@@ -1256,37 +1263,43 @@ class Hub:
     def decide(self, rid, allow, remember=None, note=""):
         """Human action. `allow` must be True or False. `remember`: None, "agent", "room" or "global".
 
-        Returns the id of the remembered rule, or None. An allow is not remembered when the request's
-        subject was redacted: it would then cover every action that redacts to the same text.
+        Returns the id of the remembered rule, or None. An allow is judged by the policy as it is
+        now, not as it was when the request was made: if that denies the call, the request is
+        denied, nothing is remembered and this raises. An allow is not remembered either when the
+        request's subject was redacted: it would then cover every action that redacts to the same text.
         """
         self._open()
         if not isinstance(allow, bool) or remember not in (None, *SCOPES) or not isinstance(note, str):
             raise HubError("a decision is True or False, with an optional scope to remember and a text note")
-        self._settle_unrecorded()
         fut = self.pending.get(rid) if type(rid) is int else None
         if fut is None:
             raise HubError(f"no pending request {rid!r}")
         if fut.done():  # its waiter was cancelled and has not cleaned up yet: nobody would receive the answer
             self._deny(rid, "request abandoned", "expired")
             raise HubError(f"request {rid} was abandoned before it was decided")
-        reason = scrub(note)[:NOTE_LIMIT] or ("allowed by the human" if allow else "denied by the human")
-        req = self.db.execute("SELECT r.*, a.room_id FROM permission_requests r JOIN agents a ON a.id=r.agent_id "
-                              "WHERE r.id=?", (rid,)).fetchone()
-        rule_id = None
-        try:
+        call = a, _, tool, subject, _ = self._asked[rid]  # as it was judged: nothing of it is read back from storage
+        reason, by = scrub(note)[:NOTE_LIMIT] or ("allowed by the human" if allow else "denied by the human"), "human"
+        rule_id = stale = None
+        try:  # everything that can fail is in here, so a failure always answers the waiter with a deny
             with self._tx():  # the decision and its rule are stored together or not at all
-                if not self._record(rid, allow, reason, "human"):
+                ruled = self._decide_by_rule(*call) if allow else None
+                if ruled and not ruled[0]:
+                    allow, remember, (_, reason, by) = False, None, ruled
+                    stale = reason
+                if not self._record(rid, allow, reason, by):
                     raise HubError(f"request {rid} is no longer pending")
-                if remember and not (allow and REDACTED in req["subject"]):
-                    scope_id = {"agent": req["agent_id"], "room": req["room_id"], "global": None}[remember]
+                if remember and not (allow and REDACTED in subject):
+                    scope_id = {"agent": a["id"], "room": a["room_id"], "global": None}[remember]
                     rule_id = self._write(
                         "INSERT INTO permission_rules(scope, scope_id, tool, subject, decision) VALUES (?,?,?,?,?)",
-                        (remember, scope_id, req["tool"], req["subject"], "allow" if allow else "deny")).lastrowid
+                        (remember, scope_id, tool, subject, "allow" if allow else "deny")).lastrowid
         except Exception:
             self._deny(rid, "denied: the decision could not be stored")
             raise
         del self.pending[rid]
         fut.set_result((allow, reason))  # only after the commit
+        if stale:
+            raise HubError(f"request {rid} can no longer be allowed and was denied: {stale}")
         return rule_id
 
     def add_rule(self, scope, scope_id, tool, subject, decision):
@@ -1342,7 +1355,14 @@ class Hub:
                            "and the hub stays open. Close it again to retry.")
         if any(not task.done() for task in self._bg):  # its agent is confirmed gone; only the adapter's call is stuck
             log.error("a delivery to a stopped agent ignored its cancellation and was abandoned")
+        try:  # a revocation that could not be stored when it was made: now, or the hub does not finish closing
+            for agent_id in sorted(self._revoked):
+                with self._tx():
+                    self._store_revocation(agent_id)
+        except Exception as e:
+            log.error("storage: could not record the revocation of an attach token (%s)", type(e).__name__)
+            raise HubError("an attach token's revocation could not be stored, so its old token would work again "
+                           "after a restart; the hub stays open. Close it again to retry.") from None
         db, self._db = self._db, None
         db.close()
-        for fd in self._locks:
-            os.close(fd)
+        os.close(self._lock)

@@ -20,7 +20,6 @@ from agent_room.hub import CUT, Hub, HubError
 
 from .util import Held, HubCase, ServerCase, until
 
-MIGRATIONS = Path(__file__).parent.parent / "agent_room" / "migrations"
 PROTECTED = "touches Agent Room or provider credential storage"
 
 
@@ -388,40 +387,6 @@ class Storage(IsolatedAsyncioTestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
 
-    async def test_upgrade_from_the_audited_schema(self):
-        """H01, H09, H10, L03: data written before the fixes is cleaned or revoked by migration 002."""
-        home = self.tmp / "home"
-        home.mkdir(mode=0o700)
-        old = sqlite3.connect(home / "agent-room.db")
-        old.executescript((MIGRATIONS / "001_init.sql").read_text() + "PRAGMA user_version=1;")
-        old.executescript("""
-            INSERT INTO profiles(provider, name) VALUES ('codex', 'main');
-            INSERT INTO provider_locks(provider, profile_id) VALUES ('codex', 1);
-            INSERT INTO rooms(name, project_path, auto_turn_budget, auto_turns_left) VALUES ('old', '/p', 9e999, 9e999);
-            INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, attach_token_hash, state)
-              VALUES (1, 1, 'desk', 'attached', 'strict', 'hash-of-an-old-format-token', 'attached');
-            INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state, state_reason)
-              VALUES (1, 1, 'a', 'spawned', 'strict', 'stopped', 'start failed: RuntimeError: LEAKED-TOKEN');
-            INSERT INTO permission_rules(scope, tool, subject, decision) VALUES
-              ('global', 'Bash', 'inspect [REDACTED]', 'allow'), ('global', 'Bash', 'ls', 'allow'),
-              ('global', 'Bash', 'curl [REDACTED]', 'deny');
-            INSERT INTO events(agent_id, type, payload_json) VALUES (2, 'raw', '{"thinking": "LEAKED-THOUGHT"}');
-            INSERT INTO permission_requests(agent_id, tool, subject, input_json, status, decided_by, reason)
-              VALUES (2, 'Bash', 'ls', '{}', 'denied', 'human', 'Bearer LEAKED-NOTE');
-        """)
-        old.close()
-        hub = Hub(home, FakeAdapter)
-        self.addAsyncCleanup(hub.close)
-        q = lambda sql: [tuple(r) for r in hub.db.execute(sql)]
-        self.assertEqual(q("PRAGMA user_version"), [(len(list(MIGRATIONS.glob("*.sql"))),)])
-        self.assertEqual(q("SELECT subject, decision FROM permission_rules ORDER BY id"),  # the ambiguous allow is gone
-                         [('{"command": "ls"}', "allow"), ('{"command": "curl [REDACTED]"}', "deny")])
-        self.assertEqual(q("SELECT state, attach_token_hash FROM agents WHERE name='desk'"), [("stopped", None)])
-        self.assertEqual(q("SELECT auto_turn_budget, auto_turns_left FROM rooms"), [(10, 10)])
-        self.assertNotIn("LEAKED-", "\n".join(hub.db.iterdump()))
-        token = hub.issue_attach_token(1)  # the human replaces the revoked token
-        self.assertEqual(hub.agent_for_token(token)["name"], "desk")
-
     async def test_home_and_profile_paths_are_absolute(self):
         """H02: paths are matched as text, so a relative one would deny every request containing that word."""
         self.addCleanup(os.chdir, os.getcwd())
@@ -451,7 +416,7 @@ class Storage(IsolatedAsyncioTestCase):
         fresh = self.tmp / "fresh" / "nested"
         hub = Hub(fresh, FakeAdapter)
         hub.add_profile("claude", "main")
-        self.assertEqual([mode(p) for p in (fresh, fresh / "agent-room.db", fresh / "hub.lock")], [0o700, 0o600, 0o600])
+        self.assertEqual([mode(p) for p in (fresh, fresh / "agent-room.db")], [0o700, 0o600])
         self.assertEqual({mode(p) for p in fresh.glob("agent-room.db-*")}, {0o600})  # the WAL and its index
         with self.assertRaisesRegex(HubError, "already owns"):
             Hub(fresh, FakeAdapter)
