@@ -294,8 +294,7 @@ def _private_home(home: Path):
     Nothing in here opens the database file: in a process that already runs a hub on this home, opening
     and closing that file would drop the locks SQLite holds on it. The file is made in connect(), under the home's lock.
     """
-    if not home.exists():
-        home.mkdir(mode=0o700, parents=True)
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)  # also when another start made it a moment ago
     info = home.stat()
     if not home.is_dir() or info.st_uid != os.geteuid():
         raise HubError(f"{home} is not a directory owned by this user")
