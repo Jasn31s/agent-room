@@ -5,7 +5,7 @@
     MUTATION_JOBS=4 uv run --locked python -m tests.remediation_mutations   # several cases at a time
 
 Same method as tests/audit_mutations.py: a subprocess replaces one source fragment in memory (no
-file is rewritten) and runs one suite. Every case is run against each of the five suites. A suite
+file is rewritten) and runs one suite. A fragment of a migration is replaced in what the hub reads. Every case is run against each of the five suites. A suite
 that hangs under a mutation counts as having noticed it and is reported as "hung". The run fails if
 a fragment no longer matches exactly once, or if no suite notices a case. Run it one case at a time
 for a result to rely on: under load a timing-sensitive test can fail for no other reason.
@@ -19,7 +19,13 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-SUITE_TIMEOUT = 60  # seconds; unmutated, the slowest suite takes about nine
+SUITE_TIMEOUT = 60  # seconds; unmutated, the slowest suite takes about ten
+MIGRATIONS = Path(__file__).parent.parent / "agent_room" / "migrations"
+M3 = "003_reverification.sql"
+BUDGET_UPDATE = """CREATE TRIGGER rooms_budget_update BEFORE UPDATE ON rooms
+WHEN typeof(NEW.auto_turn_budget) != 'integer' OR NEW.auto_turn_budget NOT BETWEEN 1 AND 1000
+  OR typeof(NEW.auto_turns_left) != 'integer' OR NEW.auto_turns_left NOT BETWEEN 0 AND NEW.auto_turn_budget
+  OR NEW.paused NOT IN (0, 1)"""
 
 # label (the finding it belongs to), module, fragment, replacement
 CASES = [
@@ -30,7 +36,7 @@ CASES = [
     ("H02b", "hub", 'return unicodedata.normalize("NFC", text).casefold()', "return text"),
     ("H02c", "hub", "if rule and not allowed:", 'if rule and not allowed and not tool.startswith("mcp__room__"):'),
     ("H02d", "hub", "Path(os.path.abspath(os.path.expanduser(home)))", "Path(os.path.expanduser(home))"),
-    ("H02e", "hub", "config_dir = os.path.abspath(os.path.expanduser(config_dir))", "pass"),
+    ("H02e", "hub", "config_dir = os.path.abspath(config_dir)", "pass"),
     ("H03a", "hub", 'if action == "file_change" and a["permission_mode"] == "read-only":', "if False:"),
     ("H03b", "hub", "else ACTIONS.get(tool)", 'else ACTIONS.get(tool, ("tool", None))'),
     ("H03c", "hub", "elif kind[1] and not (isinstance(tool_input.get(kind[1]), str) and tool_input[kind[1]].strip()):",
@@ -60,7 +66,7 @@ CASES = [
      "(room_id, sender_id, sender_kind, kind, source, body)"),
     ("H10a", "hub", "clean = persistable(event)", "clean = sanitize(event)"),
     ("H10b", "sanitize", "safe_key = key if scrub(key) == key else REDACTED", "safe_key = key"),
-    ("H10c", "sanitize", r'r"(?i:\bBearer)\s+', r'r"\bBearer\s+'),
+    ("H10c", "sanitize", r'r"(?i:Bearer)\s+', r'r"Bearer\s+'),
     ("H10d", "sanitize", "name = _snake(key)", "name = key"),
     ("H10e", "sanitize", 'drop.update(("signature", "thinking"))', 'drop.add("signature")'),
     ("H10f", "sanitize", '_THOUGHT_BLOCKS = ("thinking", "thinking_delta", "signature_delta")',
@@ -205,6 +211,72 @@ CASES = [
      '"UPDATE rooms SET auto_turns_left=MIN(auto_turns_left+1, auto_turn_budget) "'),
     ("R07b", "hub", "for agent_id in sorted(self._held.pop(room_id, ())):", "for agent_id in ():"),
     ("R07c", "hub", "for agent_id in sorted(self._held.pop(room_id, ())):", "for agent_id in self._members(room_id):"),
+    # --- second verification: delivery and budget
+    ("V01a", "hub", '# a human message resets the loop guard\n                self._write(',
+     '# a human message resets the loop guard\n                self.db.execute('),
+    ("V01b", "hub", 'self._room(room_id)\n        self._write(', 'self._room(room_id)\n        self.db.execute('),
+    ("V01c", "hub", 'self._write("UPDATE rooms SET auto_turns_left=auto_turns_left-1 WHERE id=?", (room_id,))',
+     'self.db.execute("UPDATE rooms SET auto_turns_left=auto_turns_left-1 WHERE id=?", (room_id,))'),
+    ("V01d", "hub", 'self._write("UPDATE rooms SET auto_turns_left=MIN(auto_turns_left+1, auto_turn_budget), paused=0 "',
+     'self.db.execute("UPDATE rooms SET auto_turns_left=MIN(auto_turns_left+1, auto_turn_budget), paused=0 "'),
+    ("V01e", "hub", 'self._write("UPDATE rooms SET paused=1 WHERE id=?", (room_id,))',
+     'self.db.execute("UPDATE rooms SET paused=1 WHERE id=?", (room_id,))'),
+    ("V02a", "hub", 'launch.agent_id, scrub(repr(e)))\n            self._end(launch, "stopped", f"storage failure ({type(e).__name__})")',
+     'launch.agent_id, scrub(repr(e)))'),
+    ("V02b", "hub", "except BaseException as e:  # by contract send() raises only when the CLI did not accept the turn",
+     "except Exception as e:  # by contract send() raises only when the CLI did not accept the turn"),
+    ("V03a", "hub", 'and news and not current.offering:', 'and not current.offering:'),
+    ("V03b", "hub", 'and news and not current.offering:', 'and news:'),
+    ("V04a", "hub", 'out["reasoning"] = reasoning if shown or not any(reasoning.values()) else {}', 'out["reasoning"] = reasoning'),
+    ("V04b", "hub", "wanted = self._queued(agent_id) + ([REASONING] if any(reasoning.values()) else [])",
+     "wanted, shown = self._queued(agent_id), True"),
+    # --- second verification: references, the scrubber, what a migration may call
+    ("V05a", "hub", "row = type(agent_id) is int and self.db.execute(", "row = self.db.execute("),
+    ("V05b", "hub", "if type(agent_id) is not int:  # as in agent()", "if False:  # as in agent()"),
+    ("V05c", "hub", "if type(room_id) is not int or not self.db.execute(", "if not self.db.execute("),
+    ("V05d", "hub", "fut = self.pending.get(rid) if type(rid) is int else None", "fut = self.pending.get(rid)"),
+    ("V05e", "hub", 'prof = isinstance(provider, str) and isinstance(profile_name, str) and self.db.execute(\n            "SELECT id',
+     'prof = self.db.execute(\n            "SELECT id'),
+    ("V05f", "hub", 'prof = isinstance(provider, str) and isinstance(profile_name, str) and self.db.execute(\n            "SELECT p.id',
+     'prof = self.db.execute(\n            "SELECT p.id'),
+    ("V05g", "hub", 'if config_dir.startswith("~"):', "if False:"),
+    ("V06a", "sanitize", '_B = r"(?:(?<![A-Za-z0-9])|', '_B = r"(?:(?<![A-Za-z0-9]))"  # r"(?:|'),
+    ("V06d", "sanitize", '_B = r"(?:(?<![A-Za-z0-9])|', '_B = r"(?:\\b|'),
+    ("V06b", "sanitize", 'rf"(?<!{_B64})(?>(?P<kept>{_B64}*?)(?=eyJ){_B}eyJ){_B64}{{8,}}+\\.{_B64}{{8,}}+\\.{_B64}{{8,}}"',
+     'rf"(?P<kept>){_B}eyJ{_B64}{{8,}}\\.{_B64}{{8,}}\\.{_B64}{{8,}}"'),
+    ("V06c", "sanitize", '(m["kept"] or "") + REDACTED', "REDACTED"),
+    ("V07a", "hub", '"clean_subject": (1, clean_subject)', '"clean_subject": (1, lambda text: text if text is None else scrub(str(text)))'),
+    ("V07b", "hub", 'except (TypeError, ValueError, RecursionError):\n            return "null"', 'except (TypeError, ValueError):\n            return "null"'),
+    ("V07c", "hub", "        except RecursionError:\n            return REDACTED\n", "        except RecursionError:\n            return text\n"),
+    # --- migration 003, statement by statement
+    ("U01", M3, "UPDATE agents SET exit_confirmed = 0\n WHERE kind", "UPDATE agents SET exit_confirmed = 0\n WHERE 0 AND kind"),
+    ("U02", M3, "DELETE FROM events;", "DELETE FROM events WHERE 0;"),
+    ("U03", M3, "WHERE state_reason IS NOT NULL;", "WHERE 0;"),
+    ("U04", M3, "WHERE scrub(provider_session_id) != provider_session_id;", "WHERE 0;"),
+    ("U05", M3, "WHERE kind != 'reasoning' AND scrub(body) != body;", "WHERE 0;"),
+    ("U06", M3, "UPDATE messages SET body = clean_json(body) WHERE kind = 'reasoning';", "UPDATE messages SET body = body WHERE 0;"),
+    ("U07", M3, "DELETE FROM messages\n WHERE kind = 'reasoning'", "DELETE FROM messages\n WHERE 0 AND kind = 'reasoning'"),
+    ("U08", M3, "subject = clean_subject(subject), reason", "subject = scrub(subject), reason"),
+    ("U09", M3, "input_json = clean_json(input_json);", "input_json = input_json;"),
+    ("U10", M3, "WHERE scrub(project_path) != project_path;", "WHERE 0;"),
+    ("U11", M3, "UPDATE agents SET name = 'agent_' || id WHERE scrub(name) != name;", "UPDATE agents SET name = name WHERE 0;"),
+    ("U12", M3, "(SELECT id FROM profiles WHERE scrub(config_dir) != config_dir OR scrub(binary_path) != binary_path);",
+     "(SELECT id FROM profiles WHERE 0);"),
+    ("U13", M3, "substr(expanduser(config_dir), 1, 1) != '/'", "substr(config_dir, 1, 1) NOT IN ('/', '~')"),
+    ("U14", M3, "UPDATE profiles SET config_dir = absolute(config_dir) WHERE", "UPDATE profiles SET config_dir = absolute(config_dir) WHERE 0 AND"),
+    ("U15", M3, "WHERE id IN (SELECT id FROM rule_readings WHERE as_text IS NULL AND as_input IS NULL);",
+     "WHERE id IN (SELECT id FROM rule_readings WHERE as_text IS NULL AND as_input IS NULL AND scrub(tool) = tool);"),
+    ("U16", M3, "UPDATE permission_rules SET scope_id = NULL WHERE scope = 'global';", "UPDATE permission_rules SET scope_id = NULL WHERE 0;"),
+    ("U17", M3, "WHERE scope != 'global' AND NOT (typeof(scope_id)", "WHERE 0 AND scope != 'global' AND NOT (typeof(scope_id)"),
+    ("U18", M3, "UPDATE permission_rules SET subject = clean_subject(subject);", "UPDATE permission_rules SET subject = scrub(subject);"),
+    ("U19", M3, "WHERE decision = 'allow' AND id IN (SELECT id FROM rule_readings WHERE as_input IS NOT NULL);",
+     "WHERE 0 AND decision = 'allow';"),
+    ("U20", M3, "WHERE r.as_input IS NOT NULL AND r.as_text IS NOT NULL AND r.as_input != r.as_text;", "WHERE 0;"),
+    ("U21", M3, "DELETE FROM permission_rules WHERE decision = 'allow' AND instr(subject, '[REDACTED]') > 0;",
+     "DELETE FROM permission_rules WHERE 0;"),
+    ("U22", M3, " WHERE decided_by LIKE 'rule:%'", " WHERE 0 AND decided_by LIKE 'rule:%'"),
+    ("U23", M3, "UPDATE rooms SET auto_turns_left = 0 WHERE paused = 1 AND auto_turns_left > 0;", "UPDATE rooms SET auto_turns_left = 0 WHERE 0;"),
+    ("U24", M3, BUDGET_UPDATE + " OR (NEW.paused = 1 AND NEW.auto_turns_left > 0)", BUDGET_UPDATE),
 ]
 SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.remediation_m1",
           "reverification": "tests.reverification_m1", "remediation2": "tests.remediation2_m1"}
@@ -213,12 +285,16 @@ SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.rem
 def run_suite(label, suite):
     """In a subprocess: apply one mutation, run one suite, print where it was applied and what failed."""
     _, short, old, new = next(case for case in CASES if case[0] == label)
-    module = importlib.import_module("agent_room." + short)
-    path = Path(module.__file__)
+    sql = short.endswith(".sql")
+    path = MIGRATIONS / short if sql else Path(importlib.import_module("agent_room." + short).__file__)
     source = path.read_text()
     if source.count(old) != 1:
         raise ValueError(f"{label}: fragment matches {source.count(old)} times, expected exactly once")
-    exec(compile(source.replace(old, new), str(path), "exec"), module.__dict__)
+    if sql:
+        read = Path.read_text
+        Path.read_text = lambda self, *args, **kwargs: source.replace(old, new) if self == path else read(self, *args, **kwargs)
+    else:
+        exec(compile(source.replace(old, new), str(path), "exec"), sys.modules["agent_room." + short].__dict__)
     loader, name = unittest.defaultTestLoader, SUITES[suite]
     tests = loader.loadTestsFromName(name) if name else loader.discover("tests", "test_*.py", ".")
     result = unittest.TestResult()
@@ -226,7 +302,7 @@ def run_suite(label, suite):
     if result.testsRun == 0 or any("FailedTest" in case.id() for case, _ in result.errors):
         raise RuntimeError(f"the {suite} suite did not load")
     line = source[:source.index(old)].count("\n") + 1
-    print(f"RESULT {short}.py:{line} {len(result.failures) + len(result.errors)}/{result.testsRun}", flush=True)
+    print(f"RESULT {path.name[:14]}:{line} {len(result.failures) + len(result.errors)}/{result.testsRun}", flush=True)
 
 
 def run_case(label):

@@ -994,9 +994,35 @@ class Boundary(HubCase):
                            (self.hub.create_agent, (999, "z", "claude", "main")), (self.hub.agent, (999,)),
                            (self.hub.confirm_stopped, (999,)), (self.hub.issue_attach_token, (a,)),
                            # a path is judged in the form it is stored in, not in the form it was typed in
-                           (self.hub.add_profile, ("claude", "detour", "/opt/Bearer abcd/!/../efgh1234"))):
+                           (self.hub.add_profile, ("claude", "detour", "/opt/Bearer abcd/!/../efgh1234")),
+                           # nor is `~name` for nobody taken for a directory of that name under where the hub runs
+                           (self.hub.add_profile, ("claude", "typo", "~no-such-user-of-agent-room/.claude"))):
             with self.assertRaises(HubError, msg=call.__name__):
                 call(*args)
+
+    async def test_a_reference_is_a_whole_number_to_the_database_and_to_the_hub_alike(self):
+        """R03, R12 class: SQLite takes the text '1' for agent 1; this process's own registries do not."""
+        live = await self.agent("live")
+        self.hub.add_profile("claude", "other")
+        text, listed = str(live), [live]
+        for call, args in ((self.hub.agent, (text,)), (self.hub.agent, (listed,)), (self.hub.agent, (True,)),
+                           (self.hub.confirm_stopped, (text,)), (self.hub.confirm_stopped, ({"id": live},)),
+                           (self.hub.read_messages, (listed,)), (self.hub.share_reasoning, (listed, "c", "w")),
+                           (self.hub.issue_attach_token, (listed,)), (self.hub.decide, (listed, True)),
+                           (self.hub.create_agent, ([self.room], "x", "claude", "main")),
+                           (self.hub.create_agent, (self.room, "x", ["claude"], "main")),
+                           (self.hub.lock_provider, (["claude"], "main")), (self.hub.lock_provider, ("claude", ["main"]))):
+            with self.assertRaises(HubError, msg=f"{call.__name__}{args}"):
+                call(*args)
+        for call, args in ((self.hub.stop_agent, (text,)), (self.hub.stop_agent, (listed,)), (self.hub.start_agent, (text,)),
+                           (self.hub.resume_room, (str(self.room),)), (self.hub.post, (str(self.room), None, ["live"], "x"))):
+            with self.assertRaises(HubError, msg=f"{call.__name__}{args}"):
+                await call(*args)
+        # so the text did not release the account of a running agent, and was not reported as a completed stop
+        self.assertEqual((self.hub.agent(live)["exit_confirmed"], live in self.hub.launches, self.fakes["live"].stopped),
+                         (0, True, False))
+        with self.assertRaisesRegex(HubError, "have not been confirmed stopped"):
+            self.hub.lock_provider("claude", "other")
 
 
 class Events(TestCase):
@@ -1038,6 +1064,37 @@ class Events(TestCase):
         out = scrub("-----BEGIN PRIVATE KEY-----" * 8000)  # 216,000 characters, no key ever closed
         self.assertLess(time.perf_counter() - started, 2.0)  # the old pattern needed minutes for this
         self.assertEqual(out, REDACTED * 8000)
+
+    def test_every_secret_shape_costs_time_in_proportion_to_the_text(self):
+        """H09 class: no part of the pattern reads the text once for every place a secret might begin."""
+        def cost(text):
+            started = time.perf_counter()
+            scrub(text)
+            return time.perf_counter() - started
+
+        for unit in ("eyJ-", "eyJaaaaaaaa.", "eyJaaaaaaaa.aaaaaaaa.", "sk-", "sk-ant-", "Bearer ", "Bearer\n", "ghp_",
+                     "github_pat_", "xoxb-", "AKIA", "AIza", "aroom_", "-----BEGIN ", "\\n", "\\x", "a-", "_", "\ud800x", "a"):
+            with self.subTest(unit=unit):
+                small, large = (cost(unit * (size // len(unit))) for size in (25_000, 200_000))
+                self.assertLess(large, 16 * small + 0.25)  # 8 times the text: about 8 times the time, not 64
+
+    def test_a_secret_is_found_after_an_escape_and_a_jwt_is_cut_where_it_begins(self):
+        """R15 class: the repr() of a text and JSON write a newline as `\\n`, whose `n` must not hide what follows."""
+        jwt, key = "eyJhbGciOiJI.eyJzdWIiOiIx.SflKxwRJSMeK", "sk-ant-" + "t" * 24
+        for text, expected in (
+                (repr(f"line\n{key}"), f"'line\\n{REDACTED}'"), (repr(f"tab\t{key}"), f"'tab\\t{REDACTED}'"),
+                (repr(f"space\u00a0{key}"), f"'space\\xa0{REDACTED}'"),
+                (json.dumps({"body": "first\nbearer LOWERCASE-0004"}), '{"body": "first\\n' + REDACTED + '"}'),
+                (json.dumps("\u00a0ghp_" + "g" * 24), '"\\u00a0' + REDACTED + '"'), (f"\\n{jwt}", f"\\n{REDACTED}"),
+                (f"t {jwt} e", f"t {REDACTED} e"), (f"id-{jwt}", f"id-{REDACTED}"), (f"a.{jwt}", f"a.{REDACTED}"),
+                (f"eyJshort.{jwt}", f"eyJshort.{REDACTED}"), (f"eyJ-{jwt}", REDACTED),
+                # `_` is not part of a word here: a key glued to one is still a key
+                (f"x_{jwt}", f"x_{REDACTED}"), (f"mcp__srv__{key}", f"mcp__srv__{REDACTED}"), ("MY_AKIA" + "A" * 16, f"MY_{REDACTED}"),
+                # controls: none of these is a known shape
+                ("eyJabcdefgh.abcdefgh", "eyJabcdefgh.abcdefgh"), ("task-ant-" + "t" * 24, "task-ant-" + "t" * 24),
+                ("disk-usage-report-2026-12", "disk-usage-report-2026-12")):
+            self.assertEqual(scrub(text), expected, text)
+        self.assertNotIn(key, str(HubError(f"no agent {'a\n' + key!r}")))  # a refusal that quotes what it was given
 
     def test_a_summary_is_taken_only_from_a_place_known_to_hold_one(self):
         secret = {"type": "reasoning", "summary": ["PRIVATE"]}
@@ -1113,7 +1170,8 @@ class Upgrade(IsolatedAsyncioTestCase):
                       (1, 'Bash', 'x', 'not json: Bearer MARK-request-broken', 'denied', 'human', 'no');
                     INSERT INTO permission_rules(scope, tool, subject, decision) VALUES
                       ('global', 'Bearer MARK-rule-tool', 'x', 'deny'), ('global', 'Bash', 'echo Bearer MARK-rule-subject', 'deny'),
-                      ('global', 'Bash', 'echo bearer MARK-rule-allow', 'allow');
+                      ('global', 'Bash', 'echo bearer MARK-rule-allow', 'allow'),
+                      ('global', 'mcp__srv__sk-ant-{"m" * 24}', '{{}}', 'deny');
                     INSERT INTO events(agent_id, type, payload_json) VALUES (1, 'usage', '{{"usage": {{"{HUB_TOKEN}": 1}}}}');
                 """)
                 hub, q = self.open()
@@ -1157,6 +1215,57 @@ class Upgrade(IsolatedAsyncioTestCase):
             ("mcp__gh__issue", '{"title": "x"}', "deny"),  # its allow is retired: schema 1 may have stored one field of an input
             ("mcp__room__read_messages", "{}", "deny")])
 
+    async def test_what_an_earlier_hub_stored_in_a_narrower_form_is_cleaned_or_retired(self):
+        """R15 class: a secret under a key, a record cut to one field, a rule scoped to nothing, a reference to a retired rule."""
+        deep = "[" * 20_000 + "]" * 20_000
+        for version in (1, 2):
+            with self.subTest(schema=version):
+                self.setUp()
+                old_database(self.home, version, f"""
+                    INSERT INTO profiles(provider, name) VALUES ('codex', 'main');
+                    INSERT INTO rooms(name, project_path) VALUES ('demo', '/src');
+                    INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state) VALUES (1, 1, 'a', 'spawned', 'strict', 'stopped');
+                    INSERT INTO messages(room_id, sender_agent_id, sender_kind, kind, source, body) VALUES
+                      (1, 1, 'agent', 'reasoning', 'self', '{{"claim": "the file starts with [REDACTED]?"}}'),
+                      (1, 1, 'agent', 'reasoning', 'self', '["a", "list"]'),
+                      (1, 1, 'agent', 'reasoning', 'self', '{{"claim": "c", "why": "w", "evidence": [], "assumptions": []}}'),
+                      (1, 1, 'agent', 'reasoning', 'provider', '{{"summary": "kept"}}'), (1, 1, 'agent', 'reasoning', 'provider', '7');
+                    INSERT INTO permission_rules(scope, scope_id, tool, subject, decision) VALUES
+                      ('global', NULL, 'Bash', 'pwd', 'deny'),
+                      ('global', NULL, 'mcp__gh__issue', '{{"title": "t"}}', 'allow'),
+                      ('global', NULL, 'commandExecution', '{{"command": "deploy", "env": {{"DBPassword": "MARK-rule-key"}}}}', 'deny'),
+                      ('room', 'Bearer MARK-scope-id', 'Bash', 'ls', 'deny'), ('agent', 99, 'Bash', 'ls', 'allow'),
+                      ('global', 'stray', 'Read', '/etc/hosts', 'deny'), ('room', 1, 'Bash', 'make', 'deny'),
+                      ('global', NULL, 'mcp__gh__issue', '{{"title": "last"}}', 'allow');
+                    INSERT INTO permission_requests(agent_id, tool, subject, input_json, status, decided_by) VALUES
+                      (1, 'mcp__db__connect', '{{"DBPassword": "MARK-subject-key", "host": "db"}}', '{{"DBPassword": "MARK-input-key", "host": "db"}}', 'denied', 'human'),
+                      (1, 'mcp__notes__save', '{{"body": "first line\\nbearer MARK-after-escape"}}', '{{}}', 'denied', 'human'),
+                      (1, 'mcp__deep__x', '{deep}', '{deep}', 'denied', 'human'),
+                      (1, 'mcp__gh__issue', '{{"title": "t"}}', '{{"title": "t"}}', 'allowed', 'rule:2'),
+                      (1, 'mcp__gh__issue', '{{"title": "last"}}', '{{"title": "last"}}', 'allowed', 'rule:8'),
+                      (1, 'Bash', 'pwd', '{{"command": "pwd"}}', 'denied', 'rule:1');
+                """)
+                hub, q = self.open()
+                self.assertNotIn("MARK-", "\n".join(hub.db.iterdump()))
+                self.assertEqual(q("SELECT subject FROM permission_requests WHERE tool='mcp__db__connect'"),
+                                 [(json.dumps({"DBPassword": REDACTED, "host": "db"}),)])
+                self.assertEqual(q("SELECT subject, input_json FROM permission_requests WHERE tool='mcp__deep__x'"), [(REDACTED, "null")])
+                self.assertEqual(q("SELECT source, body FROM messages WHERE kind='reasoning' ORDER BY id"), [
+                    ("self", '{"claim": "c", "why": "w", "evidence": [], "assumptions": []}'), ("provider", '{"summary": "kept"}')])
+                hub.lock_provider("codex", "main")
+                reader, _ = hub.create_agent(1, "b", "codex", "main", kind="attached")
+                self.assertEqual(hub.read_messages(reader, include_reasoning=True)["reasoning"]["a"][0]["claim"], "c")  # and can be read
+                self.assertEqual(q("SELECT scope, scope_id, tool, decision FROM permission_rules WHERE tool IN ('Bash', 'Read') ORDER BY id"), [
+                    ("global", None, "Bash", "deny"), ("global", None, "Read", "deny"), ("room", 1, "Bash", "deny")])
+                secret = [json.loads(r[0]) for r in q("SELECT subject FROM permission_rules WHERE tool='commandExecution' ORDER BY id")]
+                self.assertEqual(secret[1], {"command": "deploy", "env": {"DBPassword": REDACTED}})  # both readings of the deny, neither with the value
+                self.assertIn(REDACTED, secret[0]["command"])
+                # the allows are retired, and what they decided does not come to point at the rule that takes their number
+                self.assertEqual(q("SELECT decided_by FROM permission_requests WHERE decided_by LIKE 'rule:%' ORDER BY id"),
+                                 [("rule:2 (retired)",), ("rule:8 (retired)",), ("rule:1",)])
+                taken = hub.add_rule("global", None, "Read", "/etc/passwd", "deny")
+                self.assertEqual(q(f"SELECT COUNT(*) FROM permission_requests WHERE decided_by = 'rule:{taken}'"), [(0,)])
+
     async def test_a_profile_path_is_absolute_and_never_silently_rebound(self):
         """R11: `~` has one meaning; a relative path has none, so its profile must be confirmed again."""
         old_database(self.home, 2, """
@@ -1175,6 +1284,16 @@ class Upgrade(IsolatedAsyncioTestCase):
             hub.create_agent(room, "x", "codex", "rel")
         hub.lock_provider("codex", "rel")  # the human has looked at the path and confirms it
         hub.create_agent(room, "x", "codex", "rel")
+
+    async def test_a_directory_of_a_user_that_does_not_exist_has_no_one_meaning_either(self):
+        """R11: `~name` for nobody is resolved like a relative path, so its profile must be confirmed again too."""
+        old_database(self.home, 1, """
+            INSERT INTO profiles(provider, name, config_dir) VALUES ('codex', 'typo', '~no-such-user-of-agent-room/.codex');
+            INSERT INTO provider_locks(provider, profile_id) VALUES ('codex', 1);
+        """)
+        hub, q = self.open()
+        self.assertEqual((q("SELECT config_dir FROM profiles"), q("SELECT COUNT(*) FROM provider_locks")),
+                         ([(os.path.join(hub.home, "~no-such-user-of-agent-room/.codex"),)], [(0,)]))
 
     async def test_what_an_earlier_hub_left_running_is_not_assumed_stopped(self):
         """R03, R07: upgraded state keeps the reservation, and a paused room has no credit."""
@@ -1300,6 +1419,130 @@ class Budget(HubCase):
             await until(lambda: a not in self.hub.launches)
         self.hub.db.execute("DROP TRIGGER no_refund")
         self.assertEqual((self.state(a), second.turns[1:]), ("stopped", []))  # not left `running`, deaf to its peers
+
+    async def test_a_budget_write_that_stored_nothing_is_a_failed_write(self):
+        """R02, R07 class: a reset, a resume and a debit that changed no row are not a reset, a resume or an empty budget."""
+        self.hub.db.execute("UPDATE rooms SET auto_turn_budget=3, auto_turns_left=2")
+        a = await self.agent("a")
+        s = await self.agent("s", start=False)
+        account = lambda: (self.q("SELECT COUNT(*) FROM messages")[0][0], self.hub._resets[self.room], self.budget())
+        before = account()
+        self.hub.db.execute("CREATE TEMP TRIGGER lost BEFORE UPDATE ON rooms BEGIN SELECT RAISE(IGNORE); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            await self.send(None, ["a"], "a reset that is not stored")
+        with self.assertRaises(sqlite3.IntegrityError):
+            await self.hub.resume_room(self.room)
+        self.assertEqual(account(), before)
+        with self.assertLogs("agent_room", "ERROR"):
+            await self.send(s, ["a"], "work")
+            await until(lambda: a not in self.hub.launches)  # not taken for "no credit", which would leave the inbox waiting for nothing
+        self.hub.db.execute("DROP TRIGGER lost")
+        self.assertEqual((self.budget(), self.fakes["a"].turns, self.hub.agent(a)["state_reason"]),
+                         ((2, 0), [], "storage failure (IntegrityError)"))
+        await self.hub.start_agent(a)  # the next start is offered "work", for the first credit
+        fake = self.fakes["a"]
+        await until(lambda: fake.turns and self.state(a) == "idle")
+        fake.fail.add("send")
+        self.hub.db.execute("CREATE TEMP TRIGGER lost BEFORE UPDATE ON rooms WHEN NEW.auto_turns_left > OLD.auto_turns_left "
+                            "BEGIN SELECT RAISE(IGNORE); END")
+        with self.assertLogs("agent_room", "ERROR"):
+            await self.send(s, ["a"], "more")  # the debit is stored, the turn is refused, the refund stores nothing
+            await until(lambda: a not in self.hub.launches)
+        self.hub.db.execute("DROP TRIGGER lost")
+        self.assertEqual(self.budget(), (0, 0))
+        desk, _ = self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
+        await self.send(s, ["desk"], "for the desk")
+        self.hub.db.execute("CREATE TEMP TRIGGER lost BEFORE UPDATE OF paused ON rooms BEGIN SELECT RAISE(IGNORE); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.hub.read_messages(desk)  # a pause that is not stored is not reported as one
+        self.hub.db.execute("DROP TRIGGER lost")
+        self.assertEqual((self.budget(), self.q("SELECT COUNT(*) FROM messages WHERE kind='system'")[0][0]), ((0, 0), 0))
+        with self.assertRaisesRegex(HubError, "no room"):
+            await self.hub.resume_room(999)
+
+    async def test_peer_reasoning_is_handed_over_under_the_pause_policy(self):
+        """R07 class: what a peer wrote costs a credit as reasoning too; a paused room has no channel left open."""
+        self.hub.db.execute("UPDATE rooms SET auto_turn_budget=1, auto_turns_left=1")
+        one, _ = self.hub.create_agent(self.room, "one", "codex", "main", kind="attached")
+        two, _ = self.hub.create_agent(self.room, "two", "codex", "main", kind="attached")
+        pull = lambda agent: (self.hub.read_messages(agent, include_reasoning=True)["reasoning"], self.budget())
+        self.hub.share_reasoning(one, "a claim", "a reason")
+        self.assertEqual(pull(one), ({"two": []}, (1, 0)))  # nothing a peer wrote: nothing to pay for
+        shown, budget = pull(two)
+        self.assertEqual(([r["claim"] for r in shown["one"]], budget), (["a claim"], (0, 0)))
+        self.assertEqual(pull(two), ({}, (0, 1)))  # no credit: the room pauses and hands none over
+        self.assertEqual(pull(two), ({}, (0, 1)))
+        self.assertEqual(self.hub.read_messages(two)["messages"], [])
+        await self.hub.resume_room(self.room)
+        self.assertEqual([r["claim"] for r in pull(two)[0]["one"]], ["a claim"])
+        self.assertEqual([r[0].split(":")[0] for r in self.q("SELECT body FROM messages WHERE kind='system'")], ["Paused"])
+
+    async def test_a_send_that_ends_in_cancellation_is_a_refused_turn(self):
+        """R16 class: an adapter that lets a CancelledError escape did not take the turn, and the inbox is not left deaf."""
+        class Cancelling(Held):
+            cancel = True
+
+            async def send(self, text, steer=False):
+                await self._gate("send")
+                if self.cancel:
+                    self.cancel = False
+                    raise asyncio.CancelledError("fixture: the CLI's own task was cancelled")
+                await FakeAdapter.send(self, text, steer)
+
+        self.hub.db.execute("UPDATE rooms SET auto_turn_budget=1, auto_turns_left=1")
+        self.adapter = Cancelling
+        a = await self.agent("a")
+        s = await self.agent("s", start=False)
+        fake = self.fakes["a"]
+        fake.release["send"].clear()
+        await self.send(s, ["a"], "first")
+        await fake.entered["send"].wait()
+        await self.send(None, ["a"], "second")  # arrives while the first is being sent: the delivery task must look again
+        with self.assertLogs("agent_room", "ERROR"):
+            fake.release["send"].set()
+            await until(lambda: fake.turns)
+        self.assertEqual(["first" in fake.turns[0], "second" in fake.turns[0], len(fake.turns)], [True, True, 1])
+        await until(lambda: not self.hub._delivering)
+        self.assertEqual((self.q("SELECT COUNT(*) FROM deliveries WHERE state='queued'")[0][0], a in self.hub.launches), (0, True))
+
+    async def test_going_idle_offers_a_refused_turn_again_only_when_it_is_news(self):
+        """R07 class: a CLI that refuses its turn and reports idle, during the request or after it, is not sent it in a loop."""
+        class Busy(FakeAdapter):
+            offered, says_idle = 0, "inside"  # where it reports idle when it refuses: inside the request, after it, or None
+
+            async def send(self, text, steer=False):
+                self.offered += 1
+                if self.offered > 40:  # the fixture's own bound: without the rule this would not end
+                    raise RuntimeError("fixture: not accepted")
+                if self.says_idle == "inside":
+                    await self.emit({"type": "state", "state": "idle"})
+                elif self.says_idle == "after":
+                    asyncio.get_running_loop().call_later(
+                        0.001, lambda: asyncio.ensure_future(self.emit({"type": "state", "state": "idle"})))
+                if self.says_idle:
+                    raise RuntimeError("fixture: not accepted")
+                await super().send(text, steer)
+
+        self.adapter = Busy
+        a = await self.agent("a")
+        fake = self.fakes["a"]
+        with self.assertLogs("agent_room", "ERROR"):
+            await self.send(None, ["a"], "work")
+            await asyncio.sleep(0.2)
+            self.assertEqual((fake.offered, self.q("SELECT COUNT(*) FROM events WHERE type='state'")[0][0]), (1, 1))
+            fake.says_idle = "after"
+            await self.send(None, ["a"], "more")  # something new happened: offered once more
+            await asyncio.sleep(0.2)
+        self.assertEqual((fake.offered, self.state(a), len(self.hub._queued(a))), (2, "idle", 2))
+        self.assertEqual(self.q("SELECT COUNT(*) FROM events WHERE type='state'")[0][0], 2)  # both reports arrived
+        fake.says_idle = None
+        await fake.emit({"type": "state", "state": "idle"})  # idle, as the hub already knew: not news
+        await asyncio.sleep(0.05)
+        self.assertEqual(fake.offered, 2)
+        await fake.emit({"type": "state", "state": "running"})  # it was busy with something of its own
+        await fake.emit({"type": "state", "state": "idle"})     # so going idle is news, and the inbox is offered again
+        await until(lambda: fake.turns)
+        self.assertEqual((fake.offered, len(self.hub._queued(a))), (3, 0))
 
     async def test_a_room_is_never_paused_while_it_has_credit(self):
         """R07: the invariant itself, in the hub's paths and in the database."""

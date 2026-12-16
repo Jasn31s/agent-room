@@ -17,10 +17,9 @@ DELETE FROM events;
 UPDATE agents SET state_reason = scrub(state_reason) WHERE state_reason IS NOT NULL;
 UPDATE agents SET provider_session_id = NULL WHERE scrub(provider_session_id) != provider_session_id;
 UPDATE messages SET body = scrub(body) WHERE kind != 'reasoning' AND scrub(body) != body;
-DELETE FROM messages WHERE kind = 'reasoning' AND NOT json_valid(body);  -- cut across its fields by the old scrubber
-UPDATE messages SET body = clean_json(body) WHERE kind = 'reasoning';
--- The old scrubber could also cut a record down to fewer fields and leave it valid JSON. `IS`, because a
--- field that is missing has no type.
+UPDATE messages SET body = clean_json(body) WHERE kind = 'reasoning';  -- `null` if it is no longer JSON
+-- The old scrubber cut across a record's fields: what is left may not be JSON, or be JSON with fewer fields.
+-- Such a record is retired. `IS`, because a field that is missing has no type.
 DELETE FROM messages
  WHERE kind = 'reasoning' AND NOT (json_type(body) IS 'object' AND (source IS NOT 'self' OR (
        json_type(body, '$.claim') IS 'text' AND json_type(body, '$.why') IS 'text'
@@ -48,9 +47,9 @@ DELETE FROM provider_locks WHERE profile_id IN
   (SELECT id FROM profiles WHERE config_dir != '' AND substr(expanduser(config_dir), 1, 1) != '/');
 UPDATE profiles SET config_dir = absolute(config_dir) WHERE config_dir != '' AND substr(config_dir, 1, 1) != '/';
 
--- R15: a rule whose tool or subject held a credential. Earlier versions also stored whatever they were given as
--- a rule's scope: a rule for a room or an agent that does not exist applies to nothing, and is removed.
-DELETE FROM permission_rules WHERE scrub(tool) != tool;
+-- R15: a rule whose subject held a credential is cleaned here; one whose tool reads like a credential names no
+-- action and is removed with the unreadable rules below. Earlier versions also stored whatever they were given
+-- as a rule's scope: a rule for a room or an agent that does not exist applies to nothing, and is removed.
 UPDATE permission_rules SET scope_id = NULL WHERE scope = 'global';
 DELETE FROM permission_rules
  WHERE scope != 'global' AND NOT (typeof(scope_id) = 'integer' AND (

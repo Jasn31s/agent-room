@@ -387,13 +387,16 @@ The delivery task applies one rule:
 - **Agent is running, sender is an agent:** wait for idle. Peers do not derail each other mid-task.
 
 If the CLI does not accept a delivery, the messages stay queued, the agent goes back to idle and
-the turn credit is returned, unless a human reset the budget in the meantime. They are offered
-again at the next opportunity: a new message, the next idle, or a resume. A turn sent to a launch
+the turn credit is returned, unless a human reset the budget in the meantime. An adapter call
+that ends in a cancellation the hub did not ask for counts as not accepted. The messages are
+offered again at the next opportunity: a new message, a resume, a returned credit, or the agent
+going idle after being busy. A turn sent to a launch
 that is being stopped is not counted as delivered; the next start receives it. One rule covers
 every case: a credit is spent only by a turn that is recorded as delivered. The credit, the
-`running` state and, for a pull, the hand-over itself are one transaction. If what became of a
-turn cannot be recorded at all, the hub ends that launch; the next start is offered the messages
-again, which is the at-least-once case below.
+`running` state and, for a pull, the hand-over itself are one transaction. Every write to the
+budget must change its row: one that stored nothing is a failed write, not a reset, a resume or
+an empty budget. If what became of a delivery cannot be recorded, at any step, the hub ends that
+launch; the next start is offered the messages again, which is the at-least-once case below.
 
 An agent can also pull early with `read_messages`, which marks those deliveries delivered.
 Attached sessions (§3.4) are never pushed to; they only pull.
@@ -425,15 +428,20 @@ instructions; nothing in a message changes what needs approval.
 Two agents can answer each other forever. Each room has an `auto_turn_budget`: a whole number
 from 1 to 1,000 (default 10), enforced by the hub and again by a database trigger. Handing an
 agent messages written by other agents costs one credit, whether they are pushed as a turn or
-pulled with `read_messages`: one policy for both. With no credit left the room pauses. Those
-messages stay queued, pulls do not return them, and the UI asks the human to continue. Messages
+pulled with `read_messages`: one policy for both. Peers' reasoning is written by other agents
+too, so a pull that returns any of it costs a credit like a pull that returns their messages
+(one credit covers both). With no credit left the room pauses. Those messages stay queued, pulls
+return neither them nor peers' reasoning, and the UI asks the human to continue. Messages
 from the human are never held. A human message, or an explicit resume, resets the budget and
 wakes every idle inbox in the room, not only the one addressed. This is the only cost control in V1.
 
 A paused room has no credit left; the database enforces that too. So a credit that comes back
 ends the pause, and the inboxes the pause had turned away are offered it once, oldest agent
 first. A recipient that keeps refusing its turn is not retried in a loop: it is offered its
-messages again at the next message, the next idle or a resume.
+messages again at the next message, a resume or a returned credit. Its own report of being idle
+offers them again only when that is news: not while a turn is being offered to it, and not when
+the hub had already put it back to idle after a refusal. So a CLI that refuses a turn and reports
+`idle`, in either order, is not sent the same turn again and again without a human.
 
 ## 5. Shared reasoning
 
@@ -468,7 +476,8 @@ Rules:
   recent records. Each is cut to 2,000 characters of content for the peer: every cut is marked
   ` …[cut]`, the record is flagged `truncated`, and no field or item is dropped. The human's
   copy is always complete. They are not pushed into other agents' prompts, which would spend
-  their context and widen the prompt-injection surface.
+  their context and widen the prompt-injection surface. Such a pull is under the loop guard (§4):
+  it costs a credit when it returns anything a peer wrote, and returns none in a paused room.
 - **Self-reports are requested, not forced.** The room briefing asks each agent to call
   `share_reasoning` at decision points and before handing work over. Provider summaries are the
   fallback when an agent doesn't.
@@ -519,7 +528,8 @@ data directories share the single Keychain entry. The lock already allows only o
 provider; for Antigravity the hub also refuses a second stored profile.
 
 - `config_dir` may be empty, meaning "the provider's default location". That is the zero-setup
-  profile: it uses the login the user already has.
+  profile: it uses the login the user already has. Otherwise it is stored absolute; `~name/…` for
+  a user that does not exist is refused, not taken for a directory of that name.
 - **The hub never touches credentials.** It sets one environment variable and launches the
   vendor binary. The UI shows the exact login command to copy; it does not run a login flow,
   embed an OAuth page, or read a token file or Keychain item.
@@ -571,7 +581,7 @@ messages(id, room_id, sender_agent_id,           -- NULL = human or hub
          body, created_at)
 deliveries(message_id, agent_id, state, delivered_at,  PRIMARY KEY(message_id, agent_id))
 permission_requests(id, agent_id, tool, subject, input_json, status,   -- pending|allowed|denied|expired
-                    decided_by,                  -- human | rule:<id> | builtin
+                    decided_by,                  -- human | rule:<id> | builtin | rule:<id> (retired), set by an upgrade
                     reason, created_at, decided_at)
 permission_rules(id, scope, scope_id,            -- global | room | agent
                  tool, subject, decision, created_at)
@@ -579,6 +589,12 @@ test_runs(id, room_id, requested_by_agent_id, commit_sha, command,
           exit_code, duration_ms, output_tail, started_at)
 events(id, agent_id, type, payload_json, created_at)   -- sanitized adapter events
 ```
+
+**A row is referred to by its number.** SQLite would take the text `'1'` for agent 1 where the
+hub's own registries of live launches would not, and the two halves of one operation would then
+disagree (a running agent's account released, a stop reported that stopped nothing). So every
+public operation refuses a reference that is not a whole number, and a name that is not text,
+before either is asked.
 
 **Two rules order every change that touches both memory and the database.**
 
@@ -639,7 +655,10 @@ is returned to an agent as an error. The redaction works:
   key is redacted too.
 - **By shape**, in every string: `Bearer …` in any letter case, Anthropic/OpenAI-style `sk-…`
   keys, GitHub tokens, AWS access keys, Google API keys, Slack tokens, JWTs, PEM private keys, and
-  the hub's own tokens. A private key is redacted up to its END line, or, if it is cut off, up
+  the hub's own tokens. A shape is recognized where it begins after anything but a letter or a
+  digit (so also after `_`, as in `mcp__srv__sk-…`), and after an escape: the `repr()` of a text
+  and JSON write a newline as `\n`, and its `n` must not hide a key at the start of a line. A
+  private key is redacted up to its END line, or, if it is cut off, up
   to the next key or the end of the text. Half a character (a lone surrogate) is redacted the
   same way, because SQLite cannot store it and one in a provider's text must not stop a stop or
   a shutdown. Every pattern costs time in proportion to the text: a single call must not hold
@@ -665,15 +684,22 @@ and removes remembered allows whose subject had been redacted.
 Migration 003 brings every row an earlier version stored to the rules above, using the hub's own
 functions, and retires what cannot be made exact. It scrubs every column that was written from
 text a caller or a provider supplied, deletes stored events again, and deletes a reasoning record
-that is no longer JSON. A name that reads like a key is replaced by one with an underscore
+that the old scrubber had cut into something that is no longer JSON or no longer has its fields.
+A request's subject may be the JSON of a tool's input, so it is cleaned by key as well as by
+shape, like the input stored beside it; so is a rule's. A name that reads like a key is replaced by one with an underscore
 (`room_3`), which no name given through the hub can contain, so the replacement is never taken. It rewrites remembered
 rules in the one form requests are now compared in (§9). Earlier versions stored a subject either
 as the identifying text or as the JSON of the whole input, depending on the tool and the version,
 so a stored subject that is JSON can be read two ways: such an allow is deleted, such a deny is
 kept in both readings, and a rule that can no longer name an action is removed. That includes
 every remembered allow for a tool whose subject is its whole input (MCP tools, `Glob`, `Grep`):
-schema 1 may have stored only one field of it, so the human decides those again. It makes
-profile directories absolute; a profile whose directory was relative, or had to be altered,
+schema 1 may have stored only one field of it, so the human decides those again. A rule scoped
+to a room or an agent that does not exist is removed (earlier versions stored whatever scope
+they were given). Rules were never deleted before, and SQLite hands the highest id out again, so
+a decision on record that names a rule this upgrade removed is marked `rule:<id> (retired)`: it
+never comes to point at whichever rule takes that number next. It makes
+profile directories absolute; a profile whose directory was relative, named a user that does not
+exist (`~nobody/…`), or had to be altered,
 stops being the authorized account until the human locks it again. And it marks agents that an
 earlier hub left active, or `refused`, as not confirmed stopped (§6): the old schema cannot say
 whether a refused agent's stop was confirmed. A room that was paused stays paused: a credit the
