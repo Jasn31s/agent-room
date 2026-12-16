@@ -14,12 +14,13 @@ REDACTED = "[REDACTED]"
 # shape, on any output path, without the hub keeping the plaintext.
 TOKEN_PREFIX = "aroom_"
 
-# Key names (normalized to snake_case) whose values are secrets. Numbers under them are kept,
-# so usage counts such as input_tokens survive.
-_SECRET_KEY = re.compile(
-    r"(?:^|_)(?:tokens?|secrets?|password|passwd|api_?key|authorization|auth|cookies?"
-    r"|credentials?|private_key|session_key|access_key)(?:_|$)"
-)
+# Key names whose values are secrets, in any spelling: a key is cut into words (at separators, at camelCase
+# and acronym borders, at digits) and judged by its words and by the words run together, so that `apiKeys`,
+# `DBPassword`, `ACCESSTOKEN` and `auth.token` are all caught. Numbers under such a key are kept, so usage
+# counts such as input_tokens survive. Words that are also ordinary words (`auth` in `author`) must stand alone.
+_KEY_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+_SECRET_IN_KEY = re.compile(r"token|secret|password|passwd|credential|cookie|(?:api|private|session|access)keys?")
+_SECRET_WORDS = frozenset(("auth", "authorization", "authorisation"))
 # shortcut: known secret shapes only; an unknown format in free text is not caught. Add patterns found in live fixtures.
 _SECRET_SHAPE = re.compile(
     "|".join([
@@ -32,7 +33,9 @@ _SECRET_SHAPE = re.compile(
         r"\bAIza[0-9A-Za-z_-]{35}",
         r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
         r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+        # Up to its END line, else up to the next key or the end of the text. Written so that many BEGIN
+        # lines without an END cost time in proportion to the text, not to its square.
+        r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?!-----(?:BEGIN|END) ).)*(?:-----END [A-Z ]*PRIVATE KEY-----)?",
         "[\ud800-\udfff]+",  # half a character: not a secret, but SQLite cannot store it, so it must not stay
     ]),
     re.S,
@@ -81,6 +84,11 @@ def _snake(key: str) -> str:
     return re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", key).lower().replace("-", "_")
 
 
+def _names_secret(key: str) -> bool:
+    words = [w.lower() for w in _KEY_WORDS.findall(key)]
+    return bool(_SECRET_WORDS.intersection(words) or _SECRET_IN_KEY.search("".join(words)))
+
+
 def _clean(o, under_secret_key):
     if isinstance(o, dict):
         if o.get("method") in _RAW_REASONING_METHODS or o.get("sessionUpdate") in _RAW_REASONING_UPDATES:
@@ -98,9 +106,9 @@ def _clean(o, under_secret_key):
             key = str(k)
             name = _snake(key)  # aliases such as encryptedContent are judged by one spelling
             safe_key = key if scrub(key) == key else REDACTED  # a secret used as a mapping key
-            out[safe_key] = REDACTED if name in drop else _clean(v, under_secret_key or bool(_SECRET_KEY.search(name)))
+            out[safe_key] = REDACTED if name in drop else _clean(v, under_secret_key or _names_secret(key))
         return out
-    if isinstance(o, list):
+    if isinstance(o, (list, tuple)):  # a tuple reaches here from Python callers and is stored as a list
         return [_clean(v, under_secret_key) for v in o]
     if isinstance(o, str):
         return REDACTED if under_secret_key else scrub(o)
@@ -122,7 +130,7 @@ def _numbers(o, depth=0):
             return None
         kept = {k: _numbers(v, depth + 1) for k, v in o.items() if _counter(k)}
         return {k: v for k, v in kept.items() if v not in (None, {})}
-    if type(o) is int or (type(o) is float and math.isfinite(o)):
+    if (type(o) is int and abs(o) < 2 ** 63) or (type(o) is float and math.isfinite(o)):  # a count SQLite and JSON can hold
         return o
     return None
 
@@ -133,14 +141,18 @@ def _harvest(o, summaries, usage, depth=0):
     Only from recognized places: a reasoning item's own `summary`, a usage mapping, and whatever a
     known envelope key holds. An event that is raw reasoning is not searched at all.
     """
+    if depth >= MAX_DEPTH:
+        return
     if isinstance(o, list):
         for part in o:
-            _harvest(part, summaries, usage, depth)
+            _harvest(part, summaries, usage, depth + 1)
         return
-    if not isinstance(o, dict) or depth >= MAX_DEPTH:
+    if not isinstance(o, dict):
         return
     if o.get("method") in _RAW_REASONING_METHODS or o.get("sessionUpdate") in _RAW_REASONING_UPDATES:
         return
+    if o.get("type") in (*_THOUGHT_BLOCKS, "redacted_thinking"):
+        return  # a thought block is private whatever it wraps
     if o.get("type") == "reasoning":  # Codex: `summary` is the provider's summary, `content` the raw text
         summary = o.get("summary")
         for part in summary if isinstance(summary, list) else [summary]:

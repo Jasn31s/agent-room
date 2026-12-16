@@ -16,17 +16,19 @@ DELETE FROM events;
 UPDATE agents SET state_reason = scrub(state_reason) WHERE state_reason IS NOT NULL;
 UPDATE agents SET provider_session_id = NULL WHERE scrub(provider_session_id) != provider_session_id;
 UPDATE messages SET body = scrub(body) WHERE kind != 'reasoning' AND scrub(body) != body;
-UPDATE messages SET body = clean_json(body) WHERE kind = 'reasoning' AND json_valid(body);
+DELETE FROM messages WHERE kind = 'reasoning' AND NOT json_valid(body);  -- cut across its fields by the old scrubber
+UPDATE messages SET body = clean_json(body) WHERE kind = 'reasoning';
 UPDATE permission_requests
    SET tool = scrub(tool), subject = scrub(subject), reason = scrub(reason), input_json = clean_json(input_json);
 UPDATE rooms SET project_path = scrub(project_path) WHERE scrub(project_path) != project_path;
--- A name that reads like a key is replaced. A profile whose stored path had to be changed no longer says
+-- A name that reads like a key is replaced, by one with an underscore, which no name given through the hub can
+-- have, so the replacement is never taken. A profile whose stored path had to be changed no longer says
 -- where it pointed, so it stops being the authorized account until the human locks it again.
-UPDATE rooms SET name = 'room-' || id WHERE scrub(name) != name;
-UPDATE agents SET name = 'agent-' || id WHERE scrub(name) != name;
+UPDATE rooms SET name = 'room_' || id WHERE scrub(name) != name;
+UPDATE agents SET name = 'agent_' || id WHERE scrub(name) != name;
 DELETE FROM provider_locks WHERE profile_id IN
   (SELECT id FROM profiles WHERE scrub(config_dir) != config_dir OR scrub(binary_path) != binary_path);
-UPDATE profiles SET name = 'profile-' || id WHERE scrub(name) != name;
+UPDATE profiles SET name = 'profile_' || id WHERE scrub(name) != name;
 UPDATE profiles SET config_dir = scrub(config_dir), binary_path = scrub(binary_path)
  WHERE scrub(config_dir) != config_dir OR scrub(binary_path) != binary_path;
 
@@ -63,7 +65,7 @@ SELECT p.scope, p.scope_id, p.tool, r.as_input, p.decision, p.created_at
 DROP TABLE rule_readings;
 
 -- R07: a paused room has no credit left, so a credit that comes back ends the pause. Enforced here too.
-UPDATE rooms SET paused = 0 WHERE paused = 1 AND auto_turns_left > 0;
+UPDATE rooms SET auto_turns_left = 0 WHERE paused = 1 AND auto_turns_left > 0;  -- it stays paused until the human continues
 DROP TRIGGER rooms_budget_insert;
 DROP TRIGGER rooms_budget_update;
 CREATE TRIGGER rooms_budget_insert BEFORE INSERT ON rooms

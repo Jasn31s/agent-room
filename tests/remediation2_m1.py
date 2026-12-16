@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, TestCase
@@ -26,7 +27,7 @@ from mcp.client.streamable_http import streamable_http_client
 from agent_room import hub as hub_module
 from agent_room.fake import FakeAdapter, mcp_call
 from agent_room.hub import ROOM_TOOLS, Hub, HubError, _action
-from agent_room.sanitize import REDACTED, persistable, sanitize
+from agent_room.sanitize import REDACTED, persistable, sanitize, scrub
 
 from .test_hub import HUB_TOKEN  # the shape of a credential this hub issues; never issued
 from .util import Held, HubCase, ServerCase, until
@@ -936,6 +937,18 @@ class Boundary(HubCase):
             self.assertIn(kept, stored)  # control: these paths were exercised, and their text was kept, redacted
         self.assertEqual(self.q("SELECT COUNT(*) FROM profiles")[0][0], 2)  # nothing was created under such a name or path
 
+    async def test_a_reasoning_record_stays_whole_whatever_its_fields_say(self):
+        """H09 class: redaction works on each field, never across them, so one record cannot break reading for peers."""
+        a, b = await self.agent("a", start=False), await self.agent("b", start=False)
+        self.hub.share_reasoning(a, "the file starts with -----BEGIN PRIVATE KEY-----", "it is a key file",
+                                 ["read the header"], ["nothing else was read"], "and ends with -----END PRIVATE KEY-----?")
+        stored = json.loads(self.q("SELECT body FROM messages WHERE kind='reasoning'")[0][0])
+        self.assertEqual((sorted(stored), stored["why"], stored["evidence"], stored["assumptions"]),
+                         (["ask", "assumptions", "claim", "evidence", "why"], "it is a key file", ["read the header"],
+                          ["nothing else was read"]))
+        self.assertEqual(stored["claim"], f"the file starts with {REDACTED}")
+        self.assertEqual(self.hub.read_messages(b, include_reasoning=True)["reasoning"]["a"][0]["why"], "it is a key file")
+
     async def test_a_closed_hub_refuses_every_operation_with_a_hub_error(self):
         """R12: no public operation reaches a closed database, whichever one it is."""
         a = await self.agent("a")
@@ -971,7 +984,9 @@ class Boundary(HubCase):
         for call, args in ((self.hub.create_room, ("demo", self.dir)), (self.hub.add_profile, ("claude", "main")),
                            (self.hub.create_agent, (self.room, "a", "claude", "main")),
                            (self.hub.create_agent, (999, "z", "claude", "main")), (self.hub.agent, (999,)),
-                           (self.hub.confirm_stopped, (999,)), (self.hub.issue_attach_token, (a,))):
+                           (self.hub.confirm_stopped, (999,)), (self.hub.issue_attach_token, (a,)),
+                           # a path is judged in the form it is stored in, not in the form it was typed in
+                           (self.hub.add_profile, ("claude", "detour", "/opt/Bearer abcd/!/../efgh1234"))):
             with self.assertRaises(HubError, msg=call.__name__):
                 call(*args)
 
@@ -992,9 +1007,35 @@ class Events(TestCase):
             "total": {"reasoningOutputTokens": 4}, "modelContextWindow": 200000}})
         self.assertIsNone(persistable({"type": "usage", "counts": {HUB_TOKEN: 1}}))
 
+    def test_a_key_names_a_secret_in_any_spelling(self):
+        """H10 class: plurals, acronym prefixes, run-together and all-caps compounds, digits, other separators."""
+        secret = ("password", "db_password", "dbPassword", "DB_PASSWORD", "apiKey", "X-Api-Key", "accessToken", "tokens",
+                  "client_secret", "privateKey", "session_key", "Authorization", "set-cookie", "credentials",
+                  "passwords", "api_keys", "apiKeys", "DBPassword", "IDToken", "AWSSecretKey", "HTTPAuthorization",
+                  "PRIVATEKEY", "ACCESSTOKEN", "authtoken", "accesstoken", "token1", "password2", "apiKey2",
+                  "api.key", "api key", "auth.token", "x_api_key[]", "auth", "AUTH", "basicAuth")
+        plain = ("author", "authority", "key", "keys", "primary_key", "keyboard", "path", "description", "user", "")
+        self.assertEqual([k for k in secret if sanitize({k: "plain-value"}) != {k: REDACTED}], [])
+        self.assertEqual([k for k in plain if sanitize({k: "plain-value"}) != {k: "plain-value"}], [])
+        self.assertEqual(sanitize({"input_tokens": 12, "passwords": [1, "x"]}), {"input_tokens": 12, "passwords": [1, REDACTED]})
+        self.assertEqual(sanitize({"args": ("x", HUB_TOKEN), "token": ("t",)}), {"args": ["x", REDACTED], "token": [REDACTED]})
+
+    def test_a_private_key_is_redacted_in_time_proportional_to_the_text(self):
+        """H09 class: an unfinished key is redacted too, and many of them cannot hold the event loop."""
+        key = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n\nMIIabc+/=\n-----END RSA PRIVATE KEY-----"
+        self.assertEqual(scrub(f"before {key} after"), f"before {REDACTED} after")
+        self.assertEqual(scrub(f"{key} and {key}"), f"{REDACTED} and {REDACTED}")
+        self.assertEqual(scrub("cut off: -----BEGIN PRIVATE KEY-----\nMIIabc"), f"cut off: {REDACTED}")
+        started = time.perf_counter()
+        out = scrub("-----BEGIN PRIVATE KEY-----" * 8000)  # 216,000 characters, no key ever closed
+        self.assertLess(time.perf_counter() - started, 2.0)  # the old pattern needed minutes for this
+        self.assertEqual(out, REDACTED * 8000)
+
     def test_a_summary_is_taken_only_from_a_place_known_to_hold_one(self):
         secret = {"type": "reasoning", "summary": ["PRIVATE"]}
-        hidden = [{"token": secret}, {"content": [secret]}, {"credentials": {"item": secret}}, {"encrypted_content": secret},
+        hidden = [{"token": secret}, {"content": [secret]}, {"item": {"type": "thinking", "thinking": "T", "item": secret}},
+                  {"message": {"type": "redacted_thinking", "data": "x", "item": secret}},
+                  {"item": {"type": "thinking_delta", "params": {"item": secret}}}, {"credentials": {"item": secret}}, {"encrypted_content": secret},
                   {"delta": {"type": "thinking_delta", "thinking": "T", "item": secret}}, {"unknown": secret},
                   {"message": {"content": [{"type": "thinking", "thinking": "T", "item": secret}]}},
                   {"method": "item/reasoning/textDelta", "params": {"item": secret}},
@@ -1014,9 +1055,14 @@ class Events(TestCase):
         for usage in (1, 1.5, True, None, "x", [1, 2], [{"input_tokens": 1}], {"input_tokens": [1]}, {"input_tokens": {"x": 1}}):
             self.assertIsNone(persistable({"type": "raw", "usage": usage}), usage)
         deep = usage = {"input_tokens": 1}
+        nested = [{"item": {"type": "reasoning", "summary": ["DEEP"]}}]
         for _ in range(5000):
-            deep, usage = {"event": deep}, {"total": usage}
+            deep, usage, nested = {"event": deep}, {"total": usage}, [nested]
         self.assertIsNone(persistable({"type": "raw", "event": deep}))  # too deep to be a real event: not followed
+        self.assertIsNone(persistable({"type": "raw", "event": nested}))  # lists count as levels too
+        for count in (10 ** 5000, -(2 ** 63), 2 ** 63):  # not a count a database or a JSON reader can hold
+            self.assertIsNone(persistable({"type": "usage", "input_tokens": count}), count)
+        self.assertEqual(persistable({"type": "usage", "input_tokens": 2 ** 63 - 1})["usage"], {"input_tokens": 2 ** 63 - 1})
         self.assertIsNone(persistable({"type": "usage", "total": usage}))
         self.assertIsNone(sanitize(deep))  # and the redacting sanitizer gives up rather than raise
         self.assertEqual(persistable({"type": "raw", "event": {"event": {"usage": {"input_tokens": 1}}}}),
@@ -1051,7 +1097,8 @@ class Upgrade(IsolatedAsyncioTestCase):
                       VALUES (1, 1, 'sk-ant-{"a" * 24}', 'spawned', 'strict', '{HUB_TOKEN}', 'stopped', 'stopped: Bearer MARK-state-reason');
                     INSERT INTO messages(room_id, sender_agent_id, sender_kind, kind, source, body) VALUES
                       (1, NULL, 'human', 'chat', NULL, 'bearer MARK-chat-body'),
-                      (1, 1, 'agent', 'reasoning', 'self', '{{"claim": "c", "why": "Bearer MARK-reasoning-body", "evidence": [], "assumptions": []}}');
+                      (1, 1, 'agent', 'reasoning', 'self', '{{"claim": "c", "why": "Bearer MARK-reasoning-body", "evidence": [], "assumptions": []}}'),
+                      (1, 1, 'agent', 'reasoning', 'self', '{{"claim": "bearer MARK-cut-by-the-old-scrubber [REDACTED]"], "assumptions": []}}');
                     INSERT INTO permission_requests(agent_id, tool, subject, input_json, status, decided_by, reason) VALUES
                       (1, 'Bearer MARK-request-tool', 'echo Bearer MARK-request-subject',
                        '{{"command": "echo bearer MARK-request-input", "{HUB_TOKEN}": 1}}', 'denied', 'builtin', 'Bearer MARK-request-reason'),
@@ -1067,7 +1114,8 @@ class Upgrade(IsolatedAsyncioTestCase):
                     self.assertNotIn(leaked, dump)
                 self.assertEqual(q("SELECT tool, subject, decision FROM permission_rules"),
                                  [("Bash", '{"command": "echo [REDACTED]"}', "deny")])  # the redacted allow is retired
-                self.assertEqual(q("SELECT name FROM rooms") + q("SELECT name FROM agents"), [("room-1",), ("agent-1",)])
+                self.assertEqual(q("SELECT name FROM rooms") + q("SELECT name FROM agents"), [("room_1",), ("agent_1",)])
+                self.assertEqual(q("SELECT COUNT(*) FROM messages WHERE kind='reasoning'"), [(1,)])  # the broken one is gone
                 self.assertEqual(q("SELECT provider FROM provider_locks"), [("codex",)])  # the altered profile must be locked again
                 self.assertEqual(json.loads(q("SELECT body FROM messages WHERE kind='reasoning'")[0][0])["why"], REDACTED)
 
@@ -1080,6 +1128,7 @@ class Upgrade(IsolatedAsyncioTestCase):
               ('global', 'commandExecution', '{"command": "x", "dangerouslyDisableSandbox": true}', 'deny'),
               ('global', 'mcp__room__read_messages', '{"include_reasoning": false}', 'deny'),
               ('global', 'mcp__gh__issue', '{"title": "t", "body": "b"}', 'allow'),
+              ('global', 'mcp__gh__issue', '{"title": "x"}', 'deny'),
               ('global', 'mcp__gh__issue', 'not json', 'deny'),
               ('global', 'mcp__', '{}', 'allow'), ('global', 'mcp__unqualified', '{}', 'deny'),
               ('global', '[REDACTED]', 'x', 'deny'), ('global', 'Frobnicate', 'x', 'allow'),
@@ -1097,7 +1146,7 @@ class Upgrade(IsolatedAsyncioTestCase):
             ("WebSearch", "q", "allow"),  # the allow stored as a whole input is retired, not widened to the query
             ("commandExecution", '{"command": "x", "dangerouslyDisableSandbox": true}', "deny"),  # both readings
             ("commandExecution", literal, "deny"),
-            ("mcp__gh__issue", '{"body": "b", "title": "t"}', "allow"),
+            ("mcp__gh__issue", '{"title": "x"}', "deny"),  # its allow is retired: schema 1 may have stored one field of an input
             ("mcp__room__read_messages", "{}", "deny")])
 
     async def test_a_profile_path_is_absolute_and_never_silently_rebound(self):
@@ -1132,12 +1181,28 @@ class Upgrade(IsolatedAsyncioTestCase):
         hub, q = self.open()
         self.assertEqual(q("SELECT name, state, exit_confirmed FROM agents"),  # schema 2 cannot say a refusal's stop was confirmed
                          [("live", "stopped", 0), ("done", "stopped", 1), ("barred", "refused", 0)])
-        self.assertEqual(q("SELECT auto_turns_left, paused FROM rooms"), [(3, 0)])
+        self.assertEqual(q("SELECT auto_turns_left, paused FROM rooms"), [(0, 1)])  # still paused; only the human continues
         with self.assertRaisesRegex(HubError, "live have not been confirmed stopped"):
             hub.lock_provider("claude", "alt")
-        for sql in ("UPDATE rooms SET paused=1", "INSERT INTO rooms(name, project_path, paused) VALUES ('x', '/', 1)"):
+        for sql in ("UPDATE rooms SET auto_turns_left=1", "INSERT INTO rooms(name, project_path, paused) VALUES ('x', '/', 1)"):
             with self.assertRaises(sqlite3.IntegrityError, msg=sql):
                 hub.db.execute(sql)
+
+    async def test_a_replacement_name_cannot_be_taken(self):
+        """R15 class: the upgrade must not fail, and so lock the home for good, over a name of its own making."""
+        key = "sk-ant-" + "k" * 24
+        old_database(self.home, 2, f"""
+            INSERT INTO profiles(provider, name) VALUES ('claude', '{key}'), ('claude', 'profile-1'), ('claude', 'profile1');
+            INSERT INTO rooms(name, project_path) VALUES ('{key}', '/p'), ('room-1', '/p'), ('room1', '/p');
+            INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state) VALUES
+              (1, 1, '{key}', 'spawned', 'strict', 'stopped'), (1, 1, 'agent-1', 'spawned', 'strict', 'stopped');
+        """)
+        hub, q = self.open()
+        names = [q(f"SELECT name FROM {table} ORDER BY id") for table in ("rooms", "agents", "profiles")]
+        self.assertEqual(names, [[("room_1",), ("room-1",), ("room1",)], [("agent_1",), ("agent-1",)],
+                                 [("profile_1",), ("profile-1",), ("profile1",)]])
+        with self.assertRaises(HubError):
+            hub.create_room("room_2", "/p")  # no name given through the hub can contain the underscore
 
     async def test_a_migration_that_fails_changes_nothing(self):
         """R01 class: an upgrade is one transaction, and a failed one releases the home."""

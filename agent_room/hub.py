@@ -322,10 +322,16 @@ def _upgrade_functions(home: Path):
             return None  # it can no longer name one action, so the migration removes the rule
 
     def rule_reading(tool, subject):
-        """The other reading of a stored subject that is JSON: the input of a tool whose subject is one field of it."""
+        """The other reading of a stored subject that is JSON, or NULL if it has only one.
+
+        Earlier schemas stored either one field of the input (schema 1: `command`, `file_path` or
+        `path`, for any tool) or the JSON of all of it. So for a tool whose subject is a field
+        today the JSON may be the whole input, and for a tool whose subject is the whole input it
+        may have been one field's text. Either way the migration treats the rule as ambiguous.
+        """
         kind = _action(tool)
         try:
-            given = json.loads(subject) if kind and kind[1] and subject.lstrip().startswith("{") else None
+            given = json.loads(subject) if kind and subject.lstrip().startswith("{") else None
             return _rule_subject(tool, given) if isinstance(given, dict) else None
         except (HubError, AttributeError, TypeError, ValueError, RecursionError):
             return None
@@ -536,16 +542,16 @@ class Hub:
 
     def add_profile(self, provider, name, config_dir="", binary_path=""):
         self._open()
+        if config_dir and isinstance(config_dir, str):  # absolute, because requests are compared with it as text (§9)
+            config_dir = os.path.abspath(os.path.expanduser(config_dir))
         if (provider not in PROVIDERS or not isinstance(name, str) or not NAME.fullmatch(name)
-                or not (_plain(name) and _plain(config_dir) and _plain(binary_path))):
+                or not (_plain(name) and _plain(config_dir) and _plain(binary_path))):  # judged in the form that is stored
             raise HubError(f"bad profile {provider}/{name}")
         if self.db.execute("SELECT 1 FROM profiles WHERE provider=? AND name=?", (provider, name)).fetchone():
             raise HubError(f"profile {provider}/{name} already exists")
         if provider == "antigravity" and self.db.execute(
                 "SELECT 1 FROM profiles WHERE provider='antigravity'").fetchone():
             raise HubError("Antigravity supports one account per Mac; a second profile is refused")
-        if config_dir:  # absolute, because requests are compared with it as text (§9)
-            config_dir = os.path.abspath(os.path.expanduser(config_dir))
         return self._write("INSERT INTO profiles(provider, name, config_dir, binary_path) VALUES (?,?,?,?)",
                            (provider, name, config_dir, binary_path)).lastrowid
 
@@ -814,9 +820,12 @@ class Hub:
     # ---- messages and routing (§4) -----------------------------------------------------------
 
     def _insert_message(self, room_id, sender_id, sender_kind, kind, source, body):
+        row = (room_id, sender_id, sender_kind, kind, source, scrub(body))
+        if kind == "reasoning":  # JSON whose values were sanitized one by one: as text, a pattern could cut across its fields
+            row = (*row[:5], body)
         return self._write(
             "INSERT INTO messages(room_id, sender_agent_id, sender_kind, kind, source, body) VALUES (?,?,?,?,?,?)",
-            (room_id, sender_id, sender_kind, kind, source, scrub(body))).lastrowid
+            row).lastrowid
 
     def _system(self, room_id, text):
         return self._insert_message(room_id, None, "hub", "system", None, text)
