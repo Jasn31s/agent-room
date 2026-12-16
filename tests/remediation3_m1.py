@@ -1006,6 +1006,10 @@ class Stops(HubCase):
             await self.hub.stop_agent(a)
         self.hub.confirm_stopped(a)
         self.assertIsNone(await self.hub.stop_agent(a))
+        desk, token = self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
+        with self.assertRaisesRegex(HubError, "cut off by revoking its token"):
+            await self.hub.stop_agent(desk)
+        self.assertEqual(self.hub.caller(token)["id"], desk)
 
     async def test_the_note_of_a_failed_stop_survives_a_long_reason(self):
         a = await self.agent("a")

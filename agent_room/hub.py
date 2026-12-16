@@ -775,6 +775,8 @@ class Hub:
         launch = self.launches.get(agent_id)
         if launch is None:  # nothing to stop; that is only fine for an agent that is known to be stopped
             a = self.agent(agent_id)
+            if a["kind"] != "spawned":
+                raise HubError(f"agent {a['name']} is an attached session; it is cut off by revoking its token")
             if not a["exit_confirmed"]:
                 raise HubError(f"agent {a['name']} was left unconfirmed by an earlier hub, and this hub has no launch "
                                "of it to stop; confirm that it stopped once its process is gone")

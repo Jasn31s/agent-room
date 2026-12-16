@@ -268,6 +268,8 @@ CASES = [
     # --- what a stop, or the lack of one, reports
     ("X01", "hub", "            if not a[\"exit_confirmed\"]:\n                raise HubError(f\"agent {a['name']} was left unconfirmed",
      "            if False:\n                raise HubError(f\"agent {a['name']} was left unconfirmed"),
+    ("X05", "hub", 'if a["kind"] != "spawned":\n                raise HubError(f"agent {a[\'name\']} is an attached session',
+     'if False:\n                raise HubError(f"agent {a[\'name\']} is an attached session'),
     ("X02", "hub", "if launch is None:  # nothing to stop; that is only fine", "if False:  # nothing to stop; that is only fine"),
     ("X03", "hub", "self._closed.cancel()     # run later", "pass                      # run later"),
     ("X04", "hub", 'f"stop failed ({type(e).__name__}), the process may still be running; {launch.reason}")',
