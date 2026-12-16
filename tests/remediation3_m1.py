@@ -276,14 +276,28 @@ class Incompatible(IsolatedAsyncioTestCase):
         before = files(died)
         self.assertEqual(list(before), [DB_NAME + "-wal"])
         self.assertIn(f"it is empty, but {DB_NAME}-wal beside it belong to another database", self.refused(died))
-        self.assertEqual(files(died), {DB_NAME: hashlib.sha256(b"").hexdigest(), **before})  # only the empty file is new
+        self.assertEqual(files(died), before)  # not even an empty database file was made
 
         journal = self.tmp / "journal"
         journal.mkdir(mode=0o700)
         (journal / (DB_NAME + "-journal")).write_bytes(b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7" + b"MARK-journal" * 400)
         before = files(journal)
         self.assertIn(f"{DB_NAME}-journal beside it belong to another database", self.refused(journal))
+        self.assertEqual(files(journal), before)
+        (journal / DB_NAME).write_bytes(b"")  # and the same with an empty database file already there
+        self.assertIn("beside it belong to another database", self.refused(journal))
         self.assertEqual(files(journal), {DB_NAME: hashlib.sha256(b"").hexdigest(), **before})
+
+    async def test_a_refused_second_hub_never_opens_the_database_of_the_first(self):
+        """Review of this round: in one process, opening and closing a file drops every lock the process holds on
+        it, SQLite's included. A start that is going to be refused must not get that far."""
+        hub = Hub(self.home, FakeAdapter)
+        opened, real = [], os.open
+        with patch.object(os, "open", lambda path, *args, **kwargs: opened.append(str(path)) or real(path, *args, **kwargs)), \
+                self.assertRaisesRegex(HubError, "already owns"):
+            Hub(self.home, FakeAdapter)
+        self.assertEqual(opened, [str(self.home)])  # the directory, for its lock; never the file
+        await hub.close()
 
     async def test_a_database_with_a_journal_to_roll_back_is_refused_as_it_is(self):
         """What the hub examines is what it would open: a journal that changes the database when it is opened
@@ -488,11 +502,11 @@ class StaleApprovals(HubCase):
         self.assertEqual(await asyncio.wait_for(waiting, 2), (False, "the hub is shutting down"))
         await closing
         self.hub = Hub(self.dir, self.factory)  # teardown closes this one
-        self.assertEqual(self.requests(), [("expired", "human", "allowed by the human, but the agent was gone before it was told")])
+        self.assertEqual(self.requests(), [("expired", "human", "allowed by the human, but not handed over")])
 
-    async def test_a_quarantined_hub_hands_no_allow_over_and_can_record_nothing_more(self):
-        """Q04, and its stated limit: a connection that cannot roll back stores nothing, so the row keeps what the
-        human decided. What matters is that the allow is not handed over."""
+    async def test_a_quarantined_hub_hands_no_allow_over_and_records_that_once_storage_works(self):
+        """Q04: a connection that cannot roll back stores nothing, so nothing is written into it. The allow is not
+        handed over, and the record of that is owed until the close can roll the stuck transaction back."""
         a = await self.agent("a")
         waiting, rid = await self.ask(a, command="review")
         self.hub.decide(rid, True)
@@ -501,9 +515,10 @@ class StaleApprovals(HubCase):
             await self.hub.post(self.room, None, "a", "a write that cannot even be rolled back")  # the hub quarantines itself
         self.assertEqual((self.hub.closing, waiting.done()), (True, False))
         self.assertEqual(await asyncio.wait_for(waiting, 2), (False, "the hub is shutting down"))
+        self.assertEqual(self.hub._withheld, {rid})
         await self.hub.close()
         self.hub = Hub(self.dir, self.factory)  # teardown closes this one
-        self.assertEqual(self.requests()[0][:2], ("allowed", "human"))
+        self.assertEqual(self.requests()[0][:2], ("expired", "human"))
 
     async def test_a_decision_that_cannot_read_or_write_answers_its_waiter_with_a_deny(self):
         """Q03: nothing a decision needs is outside its failure handling, so no waiter is left blocked."""
@@ -538,7 +553,7 @@ class StaleApprovals(HubCase):
         await until(lambda: a not in self.hub.launches)
         await self.hub.start_agent(a)
         self.assertEqual(await self.answer(a, "Bash", {"command": "make"}), (True, "remembered rule"))  # the next request settles it
-        self.assertEqual(self.requests(), [("expired", "human", "allowed by the human, but the agent was gone before it was told"),
+        self.assertEqual(self.requests(), [("expired", "human", "allowed by the human, but not handed over"),
                                            ("allowed", f"rule:{rule}", "remembered rule")])
         self.assertEqual(self.hub._withheld, set())
 
@@ -574,6 +589,21 @@ class StaleApprovals(HubCase):
         await self.answer(a, "Bash", {"command": "next"})  # denied, the launch is gone; it settles what is owed
         self.assertEqual((self.requests()[0][0], self.hub._withheld), ("expired", set()))
 
+    async def test_a_rule_allow_whose_record_fails_half_way_is_not_left_as_an_allow(self):
+        """Review of this round: the record of a rule's allow is a transaction too, so a failure cannot leave it standing."""
+        a = await self.agent("a")
+        rule = self.hub.add_rule("agent", a, "Bash", "review", "allow")
+        self.hub.db.execute("CREATE TEMP TRIGGER half AFTER UPDATE ON permission_requests BEGIN SELECT RAISE(FAIL, 'fixture'); END")
+        try:
+            with self.assertLogs("agent_room", "ERROR"):
+                self.assertEqual(await self.answer(a, "Bash", {"command": "review"}), (False, "denied: broker error"))
+        finally:
+            self.hub.db.execute("DROP TRIGGER half")
+        self.assertEqual(await self.answer(a, "Bash", {"command": "review"}), (True, "remembered rule"))
+        self.assertEqual([r[:2] for r in self.requests()], [("denied", "builtin"), ("allowed", f"rule:{rule}")])
+        with self.assertRaisesRegex(HubError, "must give the tool's input as JSON"):  # refused in the hub's words, however deep
+            self.hub.add_rule("agent", a, "mcp__srv__tool", "[" * 100_000, "deny")
+
     async def test_a_request_without_a_waiter_never_stays_pending(self):
         """Q06: settled by what the table holds, so a write that was lost without an error is settled too."""
         a = await self.agent("a")
@@ -595,12 +625,21 @@ class StaleApprovals(HubCase):
 
 
 class Revocation(ServerCase):
-    """Q02, Q15: a revoked attach token is dead in this hub whatever storage does, and stays dead after it."""
+    """Q02, Q15: a revoked attach token is dead in this hub whatever storage does, and stays dead after it.
 
-    def desk(self):
-        desk, token = self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
+    The tokens in force are a registry in memory. Revoking or replacing takes a token out of it before
+    anything is read; close() brings the table in line with the registry. Nothing is kept about a
+    revocation that failed, so nothing about one can leak, be forgotten or be cancelled.
+    """
+    adapter = Held
+
+    def desk(self, name="desk"):
+        desk, token = self.hub.create_agent(self.room, name, "codex", "main", kind="attached")
         self.assertEqual(self.hub.caller(token)["id"], desk)
         return desk, token
+
+    def stored(self, agent_id):
+        return tuple(self.q("SELECT state, attach_token_hash IS NOT NULL FROM agents WHERE id=?", agent_id)[0])
 
     async def reopen(self):
         await self._shutdown()
@@ -608,35 +647,82 @@ class Revocation(ServerCase):
         self.http = False  # the reopened hub has no server; teardown only closes it
 
     async def test_a_revocation_holds_whichever_step_of_it_storage_refuses(self):
-        """Q02, Q15: the fence is set before anything is read; close() stores what could not be stored then."""
-        for name, fault in (("the read", reads("agents")), ("the write", updates("agents"))):
+        """Q02, Q15: the token is out of force before anything is read; the human repeats what could not be stored."""
+        lying = lambda op, arg, *rest: sqlite3.SQLITE_IGNORE if op == sqlite3.SQLITE_READ and arg == "agents" else sqlite3.SQLITE_OK
+        for name, fault, error in (("read", reads("agents"), sqlite3.DatabaseError), ("write", updates("agents"), sqlite3.DatabaseError),
+                                   ("answer", None, HubError)):  # the last: a read that answers "no such agent"
             with self.subTest(refused=name):
-                desk, token = self.hub.create_agent(self.room, f"desk-{name[4:]}", "codex", "main", kind="attached")
-                with refuse(self.hub.db, fault), self.assertRaises(sqlite3.DatabaseError):
-                    self.hub.revoke_attach_token(desk)
-                self.assertIsNone(self.hub.agent_for_token(token))  # reads work again; the token does not
+                desk, token = self.desk(f"desk-{name}")
+                self.hub.db.set_authorizer(lying) if fault is None else self.hub.db.set_authorizer(
+                    lambda op, arg, *rest, fault=fault: sqlite3.SQLITE_DENY if fault(op, arg) else sqlite3.SQLITE_OK)
+                try:
+                    with self.assertRaises(error):
+                        self.hub.revoke_attach_token(desk)
+                    with self.assertRaises(error):  # repeated while storage still fails: nothing of the first is undone
+                        self.hub.revoke_attach_token(desk)
+                finally:
+                    self.hub.db.set_authorizer(None)
+                self.assertIsNone(self.hub.agent_for_token(token))  # storage works again; the token does not
                 self.assertEqual(await self.status("room", token), 401)
                 with self.assertRaisesRegex(HubError, "not authorized"):
                     self.hub.caller(token)
-                self.assertEqual(self.hub._revoked, {desk})
+                self.assertEqual(self.stored(desk), ("attached", 1))  # not yet on record
                 self.hub.revoke_attach_token(desk)  # the human repeats it, as the error asked
-                self.assertEqual((self.hub._revoked, self.hub.agent(desk)["attach_token_hash"]), (set(), None))
+                self.assertEqual(self.stored(desk), ("stopped", 0))
 
     async def test_close_stores_a_revocation_or_does_not_finish(self):
         """Q15: with a revocation unstored, close() raises and keeps the home; once it can be stored, the token is dead for good."""
         desk, token = self.desk()
         with refuse(self.hub.db, updates("agents")), self.assertRaises(sqlite3.DatabaseError):
             self.hub.revoke_attach_token(desk)
-        with refuse(self.hub.db, updates("agents")), self.assertLogs("agent_room", "ERROR"):
-            with self.assertRaisesRegex(HubError, "revocation could not be stored"):
-                await self.hub.close()
-            self.assertIsNotNone(self.hub._db)  # still open, still owning its home
-            with self.assertRaisesRegex(HubError, "already owns"):
-                Hub(self.dir, self.factory)
+        for fault in (updates("agents"), reads("agents")):
+            with refuse(self.hub.db, fault), self.assertLogs("agent_room", "ERROR"):
+                with self.assertRaisesRegex(HubError, "could not be stored"):
+                    await self.hub.close()
+                self.assertIsNotNone(self.hub._db)  # still open, still owning its home
+                with self.assertRaisesRegex(HubError, "already owns"):
+                    Hub(self.dir, self.factory)
+        self.hub.db.execute("CREATE TEMP TRIGGER lost BEFORE UPDATE ON agents BEGIN SELECT RAISE(IGNORE); END")
+        with self.assertLogs("agent_room", "ERROR"), self.assertRaisesRegex(HubError, "could not be stored"):
+            await self.hub.close()  # a write that is lost without an error is not a stored revocation either
+        self.hub.db.execute("DROP TRIGGER lost")
         await self.reopen()  # storage works again: this close stores it
         self.assertIsNone(self.hub.agent_for_token(token))
         self.assertEqual(tuple(self.q("SELECT attach_token_hash, state, state_reason FROM agents WHERE name='desk'")[0]),
                          (None, "stopped", "attach token revoked by the human"))
+
+    async def test_a_revocation_is_stored_by_close_whatever_else_close_cannot_do(self):
+        """Review of this round: not forgotten when a commit fails, and not held back by a stop that is unconfirmed."""
+        desk, token = self.desk()
+        a = await self.agent("worker")
+        with refuse(self.hub.db, updates("agents")), self.assertRaises(sqlite3.DatabaseError):
+            self.hub.revoke_attach_token(desk)
+        self.fakes["worker"].fail.add("stop")
+        with refuse(self.hub.db, lambda op, arg: op == sqlite3.SQLITE_TRANSACTION and arg == "COMMIT"), \
+                self.assertLogs("agent_room", "ERROR"), self.assertRaises(HubError):
+            await self.hub.close()
+        with self.assertLogs("agent_room", "ERROR"), self.assertRaisesRegex(HubError, "worker did not confirm"):
+            await self.hub.close()
+        self.assertEqual(self.stored(desk), ("stopped", 0))  # the hub is still open for the stop, the revocation is on record
+        self.fakes["worker"].fail.clear()
+        await self.reopen()
+        self.assertIsNone(self.hub.agent_for_token(token))
+
+    async def test_a_hub_that_quarantined_itself_still_stores_a_revocation_when_storage_works_again(self):
+        """Review of this round: the transaction a quarantine left open is rolled back, not written into."""
+        desk, token = self.desk()
+        with refuse(self.hub.db, updates("agents")), self.assertRaises(sqlite3.DatabaseError):
+            self.hub.revoke_attach_token(desk)
+        stuck = lambda op, arg: op == sqlite3.SQLITE_TRANSACTION and arg in ("COMMIT", "ROLLBACK")
+        with refuse(self.hub.db, stuck), self.assertLogs("agent_room", "CRITICAL"):
+            with self.assertRaises(sqlite3.DatabaseError):
+                await self.hub.post(self.room, None, "desk", "a write that cannot even be rolled back")
+            with self.assertRaisesRegex(HubError, "could not be stored"):
+                await self.hub.close()  # still stuck: nothing is released on a guess
+        self.assertTrue(self.hub.db.in_transaction)
+        await self.reopen()
+        self.assertIsNone(self.hub.agent_for_token(token))
+        self.assertEqual(self.stored(desk), ("stopped", 0))
 
     async def test_a_replacement_that_cannot_be_stored_leaves_no_token_working(self):
         """Q02 class: replacing is revoking first. A failed replacement returns no token and keeps the old one dead."""
@@ -646,43 +732,58 @@ class Revocation(ServerCase):
                 self.hub.issue_attach_token(desk)
             self.assertIsNone(self.hub.agent_for_token(old))
         new = self.hub.issue_attach_token(desk)  # the human repeats it
-        self.assertEqual((self.hub.caller(new)["id"], self.hub.agent_for_token(old), self.hub._revoked), (desk, None, set()))
+        self.assertEqual((self.hub.caller(new)["id"], self.hub.agent_for_token(old)), (desk, None))
         with refuse(self.hub.db, updates("agents")), self.assertRaises(sqlite3.DatabaseError):
             self.hub.issue_attach_token(desk)
         await self.reopen()
-        self.assertEqual((self.hub.agent_for_token(old), self.hub.agent_for_token(new)), (None, None))
+        self.assertEqual((self.hub.agent_for_token(old), self.hub.agent_for_token(new), self.stored(desk)), (None, None, ("stopped", 0)))
 
     async def test_a_token_that_cannot_be_checked_is_refused_not_an_error(self):
         """Q02 class: an authorization that storage cannot confirm is not one, on the endpoint as in the hub."""
-        a = await self.agent("a")
+        a = await self.agent("a", "claude")
         desk, token = self.desk()
         launch = self.fakes["a"].token
+        lying = lambda op, arg, *rest: sqlite3.SQLITE_IGNORE if op == sqlite3.SQLITE_READ and arg == "agents" else sqlite3.SQLITE_OK
         for table in ("agents", "provider_locks"):
             with self.subTest(unreadable=table), refuse(self.hub.db, reads(table)), self.assertLogs("agent_room", "ERROR"):
                 self.assertEqual((self.hub.agent_for_token(token), self.hub.agent_for_token(launch)), (None, None))
                 self.assertEqual((await self.status("room", token), await self.status("gate", launch)), (401, 401))
+        self.hub.db.set_authorizer(lying)  # a read that answers "no such agent"
+        try:
+            with self.assertLogs("agent_room", "ERROR"):
+                self.assertEqual((self.hub.agent_for_token(token), self.hub.agent_for_token(launch)), (None, None))
+                self.assertEqual((await self.status("room", token), await self.status("gate", launch)), (401, 401))
+        finally:
+            self.hub.db.set_authorizer(None)
         self.assertEqual((self.hub.caller(token)["id"], self.hub.caller(launch)["id"]), (desk, a))  # nothing was revoked by it
         for not_a_token in (token + "\ud800", "aroom_\ud800", token + "é", "", None, 7, token.encode()):
             self.assertIsNone(self.hub.agent_for_token(not_a_token))  # refused, never an error of its own
             with self.assertRaisesRegex(HubError, "not authorized"):
                 self.hub.caller(not_a_token)
 
-    async def test_only_an_attached_agent_that_exists_is_fenced(self):
-        """Q02 class: a refused revocation leaves nothing behind that a later close would have to store."""
-        a = await self.agent("a", start=False)
-        for bad in (a, 99, "1", None, [1], True):
-            with self.subTest(agent=bad), self.assertRaises(HubError):
-                self.hub.revoke_attach_token(bad)
-            with self.subTest(agent=bad), self.assertRaises(HubError):
-                self.hub.issue_attach_token(bad)
-        self.assertEqual(self.hub._revoked, set())
+    async def test_nothing_is_kept_about_a_revocation_that_was_refused(self):
+        """Review of this round: no reference that is not an attached agent can leak into a later close or a later agent."""
+        a = await self.agent("spawned", start=False)
+        desk, token = self.desk()
+        for bad in (a, 99, 2 ** 63, -2 ** 70, "1", None, [1], True, 1.0):
+            for call in (self.hub.revoke_attach_token, self.hub.issue_attach_token):
+                with self.subTest(agent=bad, call=call.__name__), self.assertRaises(HubError):
+                    call(bad)
+        with refuse(self.hub.db, reads("agents")):
+            for call in (self.hub.revoke_attach_token, self.hub.issue_attach_token):
+                with self.assertRaises(sqlite3.DatabaseError):
+                    call(a)  # storage cannot say what `a` is
+        self.assertEqual(self.hub.caller(token)["id"], desk)  # none of that touched the one token in force
         self.hub.db.execute(f"CREATE TEMP TRIGGER no_agent BEFORE INSERT ON agents {ABORT}")
         with self.assertRaises(sqlite3.IntegrityError):
-            self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
+            self.hub.create_agent(self.room, "late", "codex", "main", kind="attached")
         self.hub.db.execute("DROP TRIGGER no_agent")
-        self.assertEqual((self.q("SELECT COUNT(*) FROM agents WHERE name='desk'")[0][0], self.hub._revoked), (0, set()))
-        desk, token = self.desk()  # an attached agent and its first token are one row: together or not at all
-        self.assertEqual(tuple(self.q("SELECT state, attach_token_hash IS NOT NULL FROM agents WHERE id=?", desk)[0]), ("attached", 1))
+        late, late_token = self.desk("late")  # takes the id the failed creation would have had; its first token works
+        self.assertEqual(self.stored(late), ("attached", 1))  # an attached agent and its first token are one row
+        before = [tuple(r) for r in self.q("SELECT id, state, state_reason, attach_token_hash FROM agents ORDER BY id")]
+        await self.reopen()  # and the close had nothing to store: no row was rewritten
+        self.assertEqual([tuple(r) for r in self.q("SELECT id, state, state_reason, attach_token_hash FROM agents ORDER BY id")], before)
+        self.assertEqual((self.hub.caller(token)["id"], self.hub.caller(late_token)["id"]), (desk, late))
 
 
 class Redaction(ServerCase):

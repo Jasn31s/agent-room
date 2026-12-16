@@ -9,7 +9,7 @@ file is rewritten) and runs one suite. A fragment of the schema is replaced in w
 Every case is run against each of the seven suites. A suite that hangs under a mutation counts as
 having noticed it and is reported as "hung". The run fails if a fragment no longer matches exactly
 once, or if no suite notices a case. A test that cannot pass any more (tests/superseded.py) never
-counts as noticing. Run it one case at a time for a result to rely on: under load a
+counts as noticing, and the run begins with a control: with nothing changed, no suite may fail. Run it one case at a time for a result to rely on: under load a
 timing-sensitive test can fail for no other reason.
 """
 import importlib
@@ -114,12 +114,11 @@ CASES = [
         self.db.execute("COMMIT")"""),
     ("R01b", "hub", "                if self.db.in_transaction:\n                    self._quarantine()",
      "                if False:\n                    self._quarantine()"),
-    ("R01c", "hub", "token and _hash(token))).lastrowid, token", "None)).lastrowid, token"),
+    ("R01c", "hub", "token and _hash(token))).lastrowid", "None)).lastrowid"),
     ("R01d", "hub", "with self._tx():  # the event and what it changes", "if True:  # the event and what it changes"),
     ("R01e", "hub", "with self._tx():  # the credit and the turn it pays for", "if True:  # the credit and the turn it pays for"),
     ("R01f", "hub", "with self._tx():  # what is handed over", "if True:  # what is handed over"),
-    ("R17a", "hub", "if not self._record(rid, allowed, reason, by) and allowed:",
-     "if self._record(rid, allowed, reason, by) and False:"),
+    ("R17a", "hub", "if not recorded and allowed:", "if False:"),
     ("R17b", "hub", "if cursor.rowcount != rows:", "if False:"),
     ("R02a", "hub", 'log.error("storage: could not record %s (%s)", what, type(e).__name__)',
      'log.error("storage: could not record %s (%s)", what, type(e).__name__); raise'),
@@ -127,7 +126,6 @@ CASES = [
     ("R02c", "hub", 'self._end(current, "stopped", f"storage failure ({type(e).__name__})")', "pass"),
     ("R02d", "hub", 'if launch.halted:\n            return f"agent {launch.final}"', 'if False:\n            return f"agent {launch.final}"'),
     ("R02e", "hub", "if fut and fut.done() and not fut.cancelled() and fut.result()[0] and not granted:", "if False:"),
-    ("R02f", "hub", "if not row or row[0] in self._revoked:", "if not row:"),
     ("R02g", "sanitize", '"[\\ud800-\\udfff]+",', '"(?!)",'),
     ("R14a", "hub", """        try:  # one cleanup scope from registration on: whatever fails in it ends the launch through _end()
             self._set_state(agent_id, "starting", exit_confirmed=0)  # the account is reserved before a process exists
@@ -168,8 +166,8 @@ CASES = [
     ("R13c", "hub", 'a = self._permit(self.agent(agent_id), "read_messages", {"include_reasoning": include_reasoning})',
      "a = self.agent(agent_id)"),
     ("R13d", "hub", "tool_input = _room_call(tool, tool_input)", "pass"),
-    ("R13f", "hub", 'if scope != "global" and (type(scope_id) is not int or not self.db.execute(',
-     'if False and (type(scope_id) is not int or not self.db.execute('),
+    ("R13f", "hub", 'if scope != "global" and (not _ref(scope_id) or not self.db.execute(',
+     'if False and (not _ref(scope_id) or not self.db.execute('),
     ("R13e", "server", 'auth = sent[0].decode("latin-1") if len(sent) == 1 else ""', 'auth = sent[-1].decode("latin-1") if sent else ""'),
     ("H02f", "hub", '_SLASHES = re.compile(r"/(?:\\.?/)+")', '_SLASHES = re.compile(r"(?!)")'),
     ("H02g", "hub", 'spellings.append("~" + pwd.getpwuid(os.getuid()).pw_name)', "pass"),
@@ -223,9 +221,9 @@ CASES = [
     ("V04b", "hub", "wanted = self._queued(agent_id) + ([REASONING] if any(reasoning.values()) else [])",
      "wanted, shown = self._queued(agent_id), True"),
     # --- second verification: references, the scrubber, what a migration may call
-    ("V05a", "hub", "row = type(agent_id) is int and self.db.execute(", "row = self.db.execute("),
+    ("V05a", "hub", "row = _ref(agent_id) and self.db.execute(", "row = self.db.execute("),
     ("V05b", "hub", "if type(agent_id) is not int:  # as in agent()", "if False:  # as in agent()"),
-    ("V05c", "hub", "if type(room_id) is not int or not self.db.execute(", "if not self.db.execute("),
+    ("V05c", "hub", "if not _ref(room_id) or not self.db.execute(", "if not self.db.execute("),
     ("V05d", "hub", "fut = self.pending.get(rid) if type(rid) is int else None", "fut = self.pending.get(rid)"),
     ("V05e", "hub", 'prof = isinstance(provider, str) and isinstance(profile_name, str) and self.db.execute(\n            "SELECT id',
      'prof = self.db.execute(\n            "SELECT id'),
@@ -246,11 +244,12 @@ CASES = [
     ("D07", "hub", "FROM sqlite_master ORDER BY type, name", "FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"),
     ("D07b", "hub", "FROM sqlite_master ORDER BY type, name", "FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name"),
     ("D11", "hub", "if found != ours:  # an empty file's switch", "if False:  # an empty file's switch"),
-    ("D08", "hub", "orphaned = bool(unfinished) and not path.stat().st_size", "orphaned = False"),
-    ("D09", "hub", "if (home / DB_NAME).is_symlink():", "if False:"),
+    ("D08", "hub", "found = None if unfinished else (0, [])", "found = (0, [])"),
+    ("D09", "hub", "if path.is_symlink():", "if False:"),
+    ("D12", "hub", "        home.chmod(0o700)\n\n\ndef _own", "        home.chmod(0o700)\n    os.close(os.open(home / DB_NAME, os.O_RDWR | os.O_CREAT, 0o600))\n\n\ndef _own"),
     ("D10", "hub", 'f"{path.as_uri()}?', 'f"file:{path}?'),
     ("D05", "hub", 'db.executescript(f"BEGIN;\\n{schema}\\nCOMMIT;")', "db.executescript(schema)"),
-    ("D06", "hub", "        except sqlite3.DatabaseError:\n            pass  # not a database", "        except ZeroDivisionError:\n            pass  # not a database"),
+    ("D06", "hub", "        except sqlite3.DatabaseError:\n            found = None  # not a database", "        except ZeroDivisionError:\n            found = None  # not a database"),
     ("S01", SCHEMA, "  CHECK (typeof(auto_turn_budget) = 'integer' AND auto_turn_budget BETWEEN 1 AND 1000),\n", ""),
     ("S02", SCHEMA, "  CHECK (typeof(auto_turns_left) = 'integer' AND auto_turns_left BETWEEN 0 AND auto_turn_budget),\n", ""),
     ("S03", SCHEMA, "CHECK (paused IN (0, 1) AND NOT (paused = 1 AND auto_turns_left > 0))", "CHECK (paused IN (0, 1))"),
@@ -269,7 +268,8 @@ CASES = [
     ("Q04c", "hub", "self._best_effort(f\"request {rid}\", self._settle)  # on record as not given", "pass  # on record as not given"),
     ("Q02c", "hub", "or not token.isascii():", "or False:"),
     ("Q06b", "hub", "AND id IN ({withheld})\")}", "AND 0 AND id IN ({withheld})\")}"),
-    ("Q04d", "hub", "            self._settle()\n            for agent_id in sorted(self._revoked):", "            for agent_id in sorted(self._revoked):"),
+    ("Q04e", "hub", "with self._tx():  # so that a record that fails half way", "if True:  # so that a record that fails half way"),
+    ("Q04f", "hub", "except (ValueError, RecursionError):\n            raise HubError(\"a rule for this tool", "except ValueError:\n            raise HubError(\"a rule for this tool"),
     # --- what a stop, or the lack of one, reports
     ("X01", "hub", "            if not a[\"exit_confirmed\"]:\n                raise HubError(f\"agent {a['name']} was left unconfirmed",
      "            if False:\n                raise HubError(f\"agent {a['name']} was left unconfirmed"),
@@ -277,13 +277,35 @@ CASES = [
     ("X03", "hub", "self._closed.cancel()     # run later", "pass                      # run later"),
     ("X04", "hub", 'f"stop failed ({type(e).__name__}), the process may still be running; {launch.reason}")',
      'f"{launch.reason}; stop failed ({type(e).__name__}), the process may still be running")'),
-    # --- revocation of an attached session's token
-    ("Q02a", "hub", "        self._revoked.add(agent_id)\n        try:", "        self.agent(agent_id), self._revoked.add(agent_id)\n        try:"),
-    ("Q02b", "hub", "except sqlite3.Error as e:  # an authorization that cannot be checked", "except ZeroDivisionError as e:  # an authorization that cannot be checked"),
-    ("Q15a", "hub", "            for agent_id in sorted(self._revoked):\n                with self._tx():", "            for agent_id in ():\n                with self._tx():"),
-    ("Q15b", "hub", "self._revoked.discard(agent_id)  # stored: the new token", "pass  # stored: the new token"),
-    ("Q15c", "hub", """raise HubError("an attach token's revocation could not be stored, so its old token would work again "
-                           "after a restart; the hub stays open. Close it again to retry.") from None""", "pass"),
+    # --- revocation of an attached session's token: a registry in memory, reconciled with the table at close
+    ('Q02a', 'hub', '        for h in [h for h, held_by in self._attached.items() if held_by == agent_id]:\n            del self._attached[h]\n        if self.agent(agent_id)["kind"] != "attached":\n            raise HubError("only attached agents have attach tokens")',
+     '        if self.agent(agent_id)["kind"] != "attached":\n            raise HubError("only attached agents have attach tokens")\n        for h in [h for h, held_by in self._attached.items() if held_by == agent_id]:\n            del self._attached[h]'),
+    ('Q02b', 'hub', 'except (sqlite3.Error, HubError) as e:  # storage does not answer',
+     'except ZeroDivisionError as e:  # storage does not answer'),
+    ('Q02d', 'hub', 'agent_id = self.tokens.get(h, self._attached.get(h))',
+     'agent_id = self.tokens.get(h)'),
+    ('Q02e', 'hub', 'if not _ref(agent_id):\n            raise HubError(f"no agent {agent_id!r}")\n        for h in',
+     'if False:\n            raise HubError(f"no agent {agent_id!r}")\n        for h in'),
+    ('Q02f', 'hub', 'return type(value) is int and -2 ** 63 <= value < 2 ** 63',
+     'return type(value) is int'),
+    ('Q15a', 'hub', 'if self._withheld or self.db.execute(f"SELECT 1 FROM agents WHERE {unstored}").fetchone():\n                if self.db.in_transaction:',
+     'if False:\n                if self.db.in_transaction:'),
+    ('Q15b', 'hub', '        self._attached[_hash(token)] = agent_id  # in force only once it is stored\n        return token',
+     '        return token'),
+    ('Q15c', 'hub', '                    raise sqlite3.IntegrityError("a write changed nothing")',
+     '                    pass'),
+    ('Q15d', 'hub', '                if self.db.in_transaction:  # left open by a quarantine: nothing written inside it would be kept\n                    self.db.execute("ROLLBACK")\n',
+     ''),
+    ('Q15e', 'hub', '        if self.db.in_transaction:  # left open by a quarantine: what was written in it would be thrown away\n            return\n',
+     ''),
+    ('Q15f', 'hub', 'self._attached = {row[0]: row[1] for row in self.db.execute(f"SELECT attach_token_hash, id FROM agents WHERE {IN_FORCE}")}',
+     'pass'),
+    ('Q15g', 'hub', "{IN_FORCE} AND id NOT IN ({','.join(map(str, sorted(set(self._attached.values()))))})",
+     '0'),
+    ('Q15h', 'hub', '        unstored = ',
+     "        if self.launches:\n            raise HubError('agent(s) did not confirm they stopped')\n        unstored = "),
+    ('Q04d', 'hub', '                self._settle()\n                self.db.execute("UPDATE agents SET attach_token_hash=NULL',
+     '                self.db.execute("UPDATE agents SET attach_token_hash=NULL'),
     # --- cancellation, and the credit of a turn that could not be recorded
     ("Q05", "hub", "if not launch.halted:  # else a stop", "if not launch.halted and not launch.verified:  # else a stop"),
     ("Q13", "hub", "                if not recorded:\n                    if reservation", "                if not accepted:\n                    if reservation"),
@@ -308,6 +330,7 @@ CASES = [
     ("Q14d", "sanitize", "    if type(o) in (int, float) and not counts:\n        return REDACTED\n", ""),
     ("Q14e", "sanitize", 'counts and (not secret or ("_" in name and _counter(key)))', "counts and (not secret or _counter(key))"),
 ]
+UNMUTATED = ("-", "hub", "import asyncio", "import asyncio")  # the control: nothing changed, so nothing may fail
 SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.remediation_m1",
           "reverification": "tests.reverification_m1", "remediation2": "tests.remediation2_m1",
           "audit2": "tests.audit_m1_round2", "remediation3": "tests.remediation3_m1"}
@@ -315,7 +338,7 @@ SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.rem
 
 def run_suite(label, suite):
     """In a subprocess: apply one mutation, run one suite, print where it was applied and what failed."""
-    _, short, old, new = next(case for case in CASES if case[0] == label)
+    _, short, old, new = next(case for case in [*CASES, UNMUTATED] if case[0] == label)
     sql = short.endswith(".sql")
     path = Path(__file__).parent.parent / "agent_room" / short if sql else Path(importlib.import_module("agent_room." + short).__file__)
     source = path.read_text()
@@ -362,6 +385,10 @@ if __name__ == "__main__":
         run_suite(sys.argv[2], sys.argv[3])
         sys.exit(0)
     labels = sys.argv[1:] or [case[0] for case in CASES]
+    where, clean = run_case(UNMUTATED[0])  # first: a suite that fails by itself would "notice" every case
+    print(f"{'-':5} {'unmutated':15} {'control':9} " + "  ".join(f"{s} {o}" for s, o in clean.items()), flush=True)
+    if not all(outcome.startswith("0/") for outcome in clean.values()):
+        sys.exit("the unmutated suites do not pass: no case can be judged")
     survived = broken = 0
     with ThreadPoolExecutor(int(os.environ.get("MUTATION_JOBS", "1"))) as pool:
         for label, (where, seen) in zip(labels, pool.map(run_case, labels)):

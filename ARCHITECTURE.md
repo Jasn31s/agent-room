@@ -595,9 +595,12 @@ would be opened":
 - A symbolic link in the place of the database file is refused: its log would lie beside
   another file, where the hub does not look.
 
-The only thing the hub may change in a refused home is its permissions, which are made private
-as for any home, and it may create the empty database file if there was none. To go on, the
-human moves the old directory aside (the whole directory, so that a database and its log stay
+Nothing is created in a refused home either, not even an empty database file. The only thing
+the hub may change there is the directory's permissions, which are made private as for any home.
+The database file itself is first touched after the home's lock is held and the database has
+been accepted: a start that is going to be refused never opens it. (In a process that already
+runs a hub on that home, opening and closing the file would drop the locks SQLite holds on it.)
+To go on, the human moves the old directory aside (the whole directory, so that a database and its log stay
 together), or points `AGENT_ROOM_HOME` at a new one, and starts with an empty database: the hub
 never deletes data to make room for itself. There is no `DELETE`, `DROP` or `VACUUM` anywhere in
 the hub.
