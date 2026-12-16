@@ -706,6 +706,13 @@ whether a refused agent's stop was confirmed. A room that was paused stays pause
 old hub had left it is dropped, not used to continue without the human. A
 migration is one transaction: one that fails changes nothing and releases the home.
 
+That SQL no longer shows a value does not mean the file no longer holds it: SQLite leaves deleted
+and overwritten content in a file's free space. So the hub's connection overwrites what it frees
+(`secure_delete`), an existing database is rebuilt (`VACUUM`) before it is migrated, which drops
+what earlier versions had deleted, and the write-ahead log is folded into the file and emptied
+once the migration is done. `shortcut: this covers the database file and its log; a backup or a
+filesystem snapshot taken before the upgrade is outside the hub's reach.`
+
 **Restart behaviour (V1).** On startup the hub marks every `pending` permission request
 `expired` (the CLI call that was waiting on it is gone, so the safe answer is "not approved") and
 marks every spawned agent `stopped`. It relaunches nothing: automatic crash recovery is a V2

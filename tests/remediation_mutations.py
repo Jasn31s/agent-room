@@ -248,6 +248,9 @@ CASES = [
     ("V07a", "hub", '"clean_subject": (1, clean_subject)', '"clean_subject": (1, lambda text: text if text is None else scrub(str(text)))'),
     ("V07b", "hub", 'except (TypeError, ValueError, RecursionError):\n            return "null"', 'except (TypeError, ValueError):\n            return "null"'),
     ("V07c", "hub", "        except RecursionError:\n            return REDACTED\n", "        except RecursionError:\n            return text\n"),
+    ("V08a", "hub", 'db.execute("PRAGMA secure_delete=ON")', "pass"),
+    ("V08b", "hub", 'db.execute("VACUUM")', "pass"),
+    ("V08c", "hub", 'db.execute("PRAGMA wal_checkpoint(TRUNCATE)")', "pass"),
     # --- migration 003, statement by statement
     ("U01", M3, "UPDATE agents SET exit_confirmed = 0\n WHERE kind", "UPDATE agents SET exit_confirmed = 0\n WHERE 0 AND kind"),
     ("U02", M3, "DELETE FROM events;", "DELETE FROM events WHERE 0;"),

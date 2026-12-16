@@ -374,12 +374,17 @@ def connect(path: Path) -> sqlite3.Connection:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA synchronous=NORMAL")
+        db.execute("PRAGMA secure_delete=ON")  # what is deleted or scrubbed is overwritten, not left in the file (§7)
         for name, (arity, function) in _upgrade_functions(path.parent).items():
             db.create_function(name, arity, function, deterministic=True)
         files = sorted((Path(__file__).parent / "migrations").glob("*.sql"))
         version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version and files[version:]:
+            db.execute("VACUUM")  # first, so that no crash can skip it: what earlier versions deleted is still in free pages
         for n, f in enumerate(files[version:], version + 1):
             db.executescript(f"BEGIN;\n{f.read_text()}\nPRAGMA user_version={n};\nCOMMIT;")
+        if files[version:]:
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # the file itself now holds the upgraded pages, and no older ones
     except BaseException:
         db.close()  # a migration that failed half way is rolled back with its connection
         raise

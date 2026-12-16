@@ -1266,6 +1266,32 @@ class Upgrade(IsolatedAsyncioTestCase):
                 taken = hub.add_rule("global", None, "Read", "/etc/passwd", "deny")
                 self.assertEqual(q(f"SELECT COUNT(*) FROM permission_requests WHERE decided_by = 'rule:{taken}'"), [(0,)])
 
+    async def test_what_an_upgrade_scrubs_or_deletes_is_gone_from_the_file_too(self):
+        """R15 class: that SQL no longer shows a value does not mean the file no longer holds it."""
+        marks = {name: "aroom_" + letter * 43 for name, letter in
+                 (("deleted long ago", "O"), ("event", "E"), ("state reason", "R"), ("message body", "B"))}
+        rows = "".join(f"""
+            INSERT INTO events(agent_id, type, payload_json) VALUES (1, 'usage', '{{"{marks["event"]}": {n}, "pad": "{"x" * 300}"}}');
+            INSERT INTO messages(room_id, sender_kind, kind, body) VALUES (1, 'human', 'chat', 'message {n} {marks["message body"]}');
+            INSERT INTO messages(room_id, sender_kind, kind, body) VALUES (1, 'hub', 'system', '{marks["deleted long ago"]} {"y" * 300}');
+        """ for n in range(40))  # enough that whole pages are freed, as in a hub that has run for a while
+        old_database(self.home, 2, f"""
+            PRAGMA secure_delete=OFF;  -- as the earlier versions ran, whatever this platform's default is
+            INSERT INTO profiles(provider, name) VALUES ('claude', 'main');
+            INSERT INTO rooms(name, project_path) VALUES ('demo', '/p');
+            INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state, state_reason)
+              VALUES (1, 1, 'a', 'spawned', 'strict', 'stopped', 'stopped: {marks["state reason"]}');
+            {rows}
+            DELETE FROM messages WHERE kind = 'system';
+        """)
+        held = lambda: [name for name, mark in marks.items()
+                        if any(mark.encode() in f.read_bytes() for f in Path(self.home).glob("agent-room.db*"))]
+        self.assertEqual(held(), list(marks))  # control: all four are in the file, one of them only in its free pages
+        hub, q = self.open()
+        self.assertEqual((held(), q("SELECT COUNT(*) FROM messages")), ([], [(40,)]))  # already while the hub runs
+        await hub.close()
+        self.assertEqual(held(), [])
+
     async def test_a_profile_path_is_absolute_and_never_silently_rebound(self):
         """R11: `~` has one meaning; a relative path has none, so its profile must be confirmed again."""
         old_database(self.home, 2, """
