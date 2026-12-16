@@ -573,20 +573,34 @@ exactly one of three things:
 - The database file is empty: it creates the schema in one transaction. A crash before the commit
   leaves the file empty, so there is no half-made database.
 - The database is this version's: it is opened. "This version's" means the number *and* every
-  table and index exactly as `schema.sql` writes them, so a schema that was changed without
-  changing its number is not mistaken for the current one.
+  table, index, view and trigger in the file, exactly as `schema.sql` writes them, so a schema
+  that was changed without changing its number is not mistaken for the current one, and nothing
+  that was added to a database (a trigger that writes a rule, say) is opened along with it.
 - Anything else is refused with an error that says why and what to do: an experimental schema
   (1 to 3), a later one, another program's database, a file that is not a database. Nothing is
   migrated, repaired, scrubbed or deleted, and the refusal releases the home.
 
 **A refused database is left as it was.** The hub examines it read-only, so not even its
-write-ahead log is folded into it, and where that log holds nothing it reads the file without
-SQLite's bookkeeping files, so nothing appears beside it. No byte of the database or of its log
-changes. (The one thing SQLite may rewrite is the `-shm` index of a log that still holds pages;
-it contains no data.) The only thing the hub may change in such a home is its permissions, which
-are made private as for any home. To go on, the human moves the old directory aside, or points
-`AGENT_ROOM_HOME` at a new one, and starts with an empty database: the hub never deletes data to
-make room for itself. There is no `DELETE`, `DROP` or `VACUUM` anywhere in the hub.
+write-ahead log is folded into it, and where no log or journal holds anything it reads the file
+without SQLite's bookkeeping files, so nothing appears beside it. No byte of the database, of its
+log or of its journal changes. (The one thing SQLite may rewrite is the `-shm` index of a log
+that still holds pages; it contains no data.) Three cases follow from "what is examined is what
+would be opened":
+
+- A database whose rollback journal still has to be applied cannot be read that way, and is
+  refused as unreadable: the hub neither ignores the journal nor carries it out.
+- An *empty* database file with a non-empty `-wal` or `-journal` beside it is refused without
+  being opened at all. Those files belong to a database that is no longer there (someone moved
+  only the database file aside), and SQLite would delete or overwrite them on the first open.
+- A symbolic link in the place of the database file is refused: its log would lie beside
+  another file, where the hub does not look.
+
+The only thing the hub may change in a refused home is its permissions, which are made private
+as for any home, and it may create the empty database file if there was none. To go on, the
+human moves the old directory aside (the whole directory, so that a database and its log stay
+together), or points `AGENT_ROOM_HOME` at a new one, and starts with an empty database: the hub
+never deletes data to make room for itself. There is no `DELETE`, `DROP` or `VACUUM` anywhere in
+the hub.
 
 This replaces the migrations 002 and 003 of the earlier corrections, and with them the
 conversion of old rules, the scrubbing of old rows and the cleaning of the file after an upgrade.
@@ -754,7 +768,11 @@ only then closes the database. Concurrent `close()` calls are one close. If a st
 not return in time, `close()` raises and the hub stays as it is, closing and still holding its
 home, so that the stop can be retried by closing again; nothing is released on a guess. The same
 holds for a revocation of an attach token that could not be stored when it was made: `close()`
-stores it, and if it still cannot, raises and stays open. Every
+stores it, and if it still cannot, raises and stays open. A stop says what it did: stopping an
+agent that is stopped and confirmed is no error, but one that does not exist, or one that an
+earlier hub left unconfirmed and this hub has no launch of, is refused, so that "stopped" is
+never reported for a process nobody stopped (the human confirms that one, §6). The note that a
+stop failed is written at the start of the agent's reason, where a long reason cannot cut it off. Every
 wait in it is bounded. A delivery call that ignores its cancellation is abandoned once its agent
 is confirmed stopped. A closed
 hub refuses every operation with its own error. If the MCP server is stopped first, it denies

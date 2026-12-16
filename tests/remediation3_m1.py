@@ -240,6 +240,14 @@ class Incompatible(IsolatedAsyncioTestCase):
                                                         "its tables are not that schema's"),
             "this schema with an index named sqlite...": (lambda db: db.executescript(
                 ours + "CREATE UNIQUE INDEX sqlitei ON agents(profile_id);"), "its tables are not that schema's"),
+            # and the reserved prefix itself is no hiding place: any tool can store a name under it
+            "this schema with a trigger under a reserved name": (lambda db: db.executescript(
+                ours + "PRAGMA writable_schema=ON; CREATE TRIGGER sqlite_allow AFTER INSERT ON rooms BEGIN INSERT INTO "
+                       "permission_rules(scope, tool, subject, decision) VALUES ('global', 'Bash', '{\"command\": \"make\"}', 'allow'); END;"),
+                "its tables are not that schema's"),
+            "this schema with a table under a reserved name": (lambda db: db.executescript(
+                ours + "PRAGMA writable_schema=ON; CREATE TABLE sqlite_extra(x);"), "its tables are not that schema's"),
+            "this schema after ANALYZE": (lambda db: db.executescript(ours + "ANALYZE;"), "its tables are not that schema's"),
         }
         for name, (make, said) in makers.items():
             with self.subTest(database=name):
@@ -352,6 +360,23 @@ class Incompatible(IsolatedAsyncioTestCase):
         self.assertGreater((other / (DB_NAME + "-wal")).stat().st_size, 0)  # schema and row are in the log only
         hub = Hub(other, FakeAdapter)
         self.assertEqual(hub.db.execute("SELECT name FROM profiles").fetchall()[0][0], "main")
+        await hub.close()
+
+    async def test_a_first_start_never_leaves_a_journal_for_a_crash_to_strand(self):
+        """A hub killed in its very first statement must not leave what the next start takes for another database's."""
+        connect, journal, seen = sqlite3.connect, self.home / (DB_NAME + "-journal"), []
+
+        def watched(database, *args, **kwargs):  # look for the journal file at every step SQLite takes
+            db = connect(database, *args, **kwargs)
+            if database != ":memory:" and not kwargs.get("uri"):
+                db.set_progress_handler(lambda: seen.append(journal.exists()) or 0, 1)
+            return db
+
+        with patch.object(sqlite3, "connect", watched):
+            hub = Hub(self.home, FakeAdapter)
+        hub.db.set_progress_handler(None, 1)
+        self.assertTrue(seen)
+        self.assertFalse(any(seen))
         await hub.close()
 
     async def test_a_schema_that_cannot_be_created_whole_is_not_created_at_all(self):
@@ -516,6 +541,25 @@ class StaleApprovals(HubCase):
         self.assertEqual(self.requests(), [("expired", "human", "allowed by the human, but the agent was gone before it was told"),
                                            ("allowed", f"rule:{rule}", "remembered rule")])
         self.assertEqual(self.hub._withheld, set())
+
+    async def test_an_owed_record_is_stored_by_close_and_the_debt_ends_when_the_table_shows_it(self):
+        """Review of this round: no later request may come, so close() settles; and a debt paid in two parts is paid."""
+        a = await self.agent("a")
+        waiters = [await self.ask(a, command=f"make {n}") for n in (1, 2)]
+        for _, rid in waiters:
+            self.hub.decide(rid, True)
+        await self.fakes["a"].emit({"type": "violation", "detail": "fixture"})
+        first = waiters[0][1]
+        self.hub.db.execute(f"CREATE TEMP TRIGGER lost BEFORE UPDATE ON permission_requests WHEN old.id={first} "
+                            "BEGIN SELECT RAISE(IGNORE); END")
+        self.assertEqual([await asyncio.wait_for(w, 2) for w, _ in waiters], [(False, "agent refused")] * 2)
+        self.assertEqual(([r[0] for r in self.requests()], self.hub._withheld), (["allowed", "expired"], {first}))
+        self.hub.db.execute("DROP TRIGGER lost")
+        await until(lambda: a not in self.hub.launches)
+        await self.hub.close()  # the agent is gone and asks nothing more: the close is what settles it
+        self.assertEqual(self.hub._withheld, set())
+        self.hub = Hub(self.dir, self.factory)  # teardown closes this one
+        self.assertEqual([r[0] for r in self.requests()], ["expired", "expired"])
 
     async def test_an_owed_record_stays_owed_when_its_write_is_lost_without_an_error(self):
         """Q06 class: the rewrite of an undelivered allow is retried until the table shows it."""

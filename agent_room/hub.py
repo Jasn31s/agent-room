@@ -315,9 +315,13 @@ def _own(home: Path) -> int:
 
 
 def _layout(db):
-    """What makes a database this version's: its schema number and every table and index, exactly as written."""
-    return (db.execute("PRAGMA user_version").fetchone()[0], sorted(map(tuple, db.execute(
-        "SELECT type, name, sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"))))  # GLOB: in LIKE, `_` is any character
+    """What makes a database this version's: its schema number and everything in it, exactly as written.
+
+    Everything: no name is left out. A name beginning with `sqlite_` is reserved, not impossible, and
+    a trigger stored under one would be opened with the database.
+    """
+    return (db.execute("PRAGMA user_version").fetchone()[0],
+            list(map(tuple, db.execute("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"))))
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -363,6 +367,8 @@ def connect(path: Path) -> sqlite3.Connection:
     db = sqlite3.connect(path, isolation_level=None)
     try:
         db.row_factory = sqlite3.Row
+        if found != ours:  # an empty file's switch to WAL goes through a journal file, which a crash would leave behind
+            db.execute("PRAGMA journal_mode=MEMORY")
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA synchronous=NORMAL")
@@ -496,10 +502,10 @@ class Hub:
             "UPDATE permission_requests SET status='denied', decided_by='builtin', reason='denied; it could not be "
             f"recorded at the time', decided_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') "
             f"WHERE status='pending' AND id NOT IN ({waiting})")
-        if self.db.execute("UPDATE permission_requests SET status='expired', reason='allowed by the human, but the agent "
-                           f"was gone before it was told' WHERE status='allowed' AND id IN ({withheld})"
-                           ).rowcount == len(self._withheld):  # else a write was lost without an error: still owed
-            self._withheld.clear()
+        self.db.execute("UPDATE permission_requests SET status='expired', reason='allowed by the human, but the agent "
+                        f"was gone before it was told' WHERE status='allowed' AND id IN ({withheld})")
+        self._withheld = {row[0] for row in self.db.execute(  # owed until the table shows it, not until a write returned
+            f"SELECT id FROM permission_requests WHERE status='allowed' AND id IN ({withheld})")}
 
     def _open(self):
         if self.closing:
@@ -1378,7 +1384,8 @@ class Hub:
                            "and the hub stays open. Close it again to retry.")
         if any(not task.done() for task in self._bg):  # its agent is confirmed gone; only the adapter's call is stuck
             log.error("a delivery to a stopped agent ignored its cancellation and was abandoned")
-        try:  # a revocation that could not be stored when it was made: now, or the hub does not finish closing
+        try:  # what could not be stored when it happened: now, or the hub does not finish closing
+            self._settle()
             for agent_id in sorted(self._revoked):
                 with self._tx():
                     self._store_revocation(agent_id)
