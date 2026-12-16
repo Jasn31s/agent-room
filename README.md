@@ -6,10 +6,18 @@ Local multi-provider coding agent collaboration hub with native CLI adapters, MC
 - What was corrected and how it was checked: [M1_REMEDIATION.md](M1_REMEDIATION.md)
 - Independent re-verification of that correction: [M1_REVERIFICATION.md](M1_REVERIFICATION.md)
 - The second correction: [M1_REMEDIATION_2.md](M1_REMEDIATION_2.md)
+- Independent re-verification of the second correction: [M1_REVERIFICATION_2.md](M1_REVERIFICATION_2.md)
+- The third correction: [M1_REMEDIATION_3.md](M1_REMEDIATION_3.md)
 
 **Status.** Milestone M1 (hub core, MCP endpoints, fake agents) is implemented and has been corrected
-twice, after the audit and after its re-verification. It is not accepted until the auditor re-verifies
-it. There are no real CLI adapters and no UI yet.
+three times, after the audit and after each of its two re-verifications. It is not accepted until the
+auditor re-verifies it. There are no real CLI adapters and no UI yet.
+
+**Databases.** Agent Room has not been deployed, and V1 has one schema and no migrations. The hub
+creates its database in an empty directory and opens only a database with exactly that schema. A
+database written by an earlier, experimental revision of this repository is refused with an error
+that says so, and is left as it was: nothing is migrated, scrubbed or deleted. To go on, move the
+old directory aside or point `AGENT_ROOM_HOME` at a new one (ARCHITECTURE §7).
 
 ## Tests
 
@@ -36,6 +44,18 @@ uv run --locked python -m unittest -v tests.remediation2_m1
 ```
 
 ```bash
+uv run --locked python -m unittest -v tests.audit_m1_round2
+```
+
+```bash
+uv run --locked python -m unittest -v tests.remediation3_m1
+```
+
+```bash
+uv run --locked python -m tests.superseded
+```
+
+```bash
 uv run --locked python -m tests.audit_mutations
 ```
 
@@ -43,7 +63,15 @@ uv run --locked python -m tests.audit_mutations
 uv run --locked python -m tests.remediation_mutations
 ```
 
-The first is the baseline suite. The second is the independent audit's suite and the fourth the
-re-verification's 23 checks, both kept exactly as they were written. The third and fifth cover what
-the two corrections changed beyond those. The last two commands change one fragment of the source in
-memory at a time and report which suite notices; the final one takes about three quarters of an hour.
+The first is the baseline suite. The second, fourth and sixth are the independent auditor's suites,
+kept exactly as they were written. The third, fifth and seventh cover what the three corrections
+changed beyond those.
+
+Ten of the auditor's tests build a database of an experimental schema and expect it to be upgraded.
+V1 now refuses such a database, so those ten cannot pass: `tests.reverification_m1` reports 2 errors
+and `tests.audit_m1_round2` reports 8, by design. `tests.superseded` names each of the ten with the
+test that replaces it, runs the three independent suites, and exits 0 only if exactly those ten do
+not pass.
+
+The last two commands change one fragment of the source in memory at a time and report which suite
+notices; the final one takes about an hour and a half on four cores with `MUTATION_JOBS=2`.

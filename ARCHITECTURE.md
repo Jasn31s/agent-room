@@ -1,10 +1,12 @@
 # Agent Room V1 — Architecture
 
-Status: 2026-12-15. M1 is implemented. It failed an independent audit ([AUDIT_M1.md](AUDIT_M1.md)),
+Status: 2026-12-16. M1 is implemented. It failed an independent audit ([AUDIT_M1.md](AUDIT_M1.md)),
 was corrected ([M1_REMEDIATION.md](M1_REMEDIATION.md)), failed re-verification
-([M1_REVERIFICATION.md](M1_REVERIFICATION.md)) and has been corrected again
-([M1_REMEDIATION_2.md](M1_REMEDIATION_2.md)). It awaits independent re-verification and is not
-accepted yet. M2–M5 are design only. Nothing here has been run against
+([M1_REVERIFICATION.md](M1_REVERIFICATION.md)), was corrected again
+([M1_REMEDIATION_2.md](M1_REMEDIATION_2.md)), failed re-verification a second time
+([M1_REVERIFICATION_2.md](M1_REVERIFICATION_2.md)) and has been corrected a third time
+([M1_REMEDIATION_3.md](M1_REMEDIATION_3.md)), which also removed the migration of experimental
+databases (§7). It awaits independent re-verification and is not accepted yet. M2–M5 are design only. Nothing here has been run against
 a logged-in CLI or a model. [Appendix A](#appendix-a--what-was-verified-and-how) sorts every vendor
 claim into three groups: checked against the real binary in the cloud, read in vendor docs
 only, or still to be confirmed on the Mac once Remote Control is connected.
@@ -392,7 +394,10 @@ that ends in a cancellation the hub did not ask for counts as not accepted. The 
 offered again at the next opportunity: a new message, a resume, a returned credit, or the agent
 going idle after being busy. A turn sent to a launch
 that is being stopped is not counted as delivered; the next start receives it. One rule covers
-every case: a credit is spent only by a turn that is recorded as delivered. The credit, the
+every case: a credit is spent only by a turn that is recorded as delivered. That includes a turn
+the CLI accepted but whose delivery the hub then could not record: its credit is returned like
+any other, and because the launch is ended at the same time (below), only a human start offers
+the turn again, so the returned credit cannot become a loop. The credit, the
 `running` state and, for a pull, the hand-over itself are one transaction. Every write to the
 budget must change its row: one that stored nothing is a failed write, not a reset, a resume or
 an empty budget. If what became of a delivery cannot be recorded, at any step, the hub ends that
@@ -426,7 +431,7 @@ instructions; nothing in a message changes what needs approval.
 ### Loop guard
 
 Two agents can answer each other forever. Each room has an `auto_turn_budget`: a whole number
-from 1 to 1,000 (default 10), enforced by the hub and again by a database trigger. Handing an
+from 1 to 1,000 (default 10), enforced by the hub and again by the database (`CHECK`). Handing an
 agent messages written by other agents costs one credit, whether they are pushed as a turn or
 pulled with `read_messages`: one policy for both. Peers' reasoning is written by other agents
 too, so a pull that returns any of it costs a credit like a pull that returns their messages
@@ -554,18 +559,46 @@ single-user, no credential handling, no account rotation.
 ## 7. Persistence
 
 One SQLite file with exactly one owner. The hub takes an exclusive lock on its home directory
-before it migrates or recovers anything, and a second hub on the same home is refused; the lock
+before it opens or recovers anything, and a second hub on the same home is refused; the lock
 is released by `close()` or by the process dying. The home must belong to the user and is kept at
 mode `0700`, the database and its sidecar files at `0600`. An existing directory that is open to
 others is repaired if it is Agent Room's own and refused otherwise. `journal_mode=WAL`, `foreign_keys=ON`,
-`synchronous=NORMAL`. Schema version in `PRAGMA user_version`; migrations are numbered `.sql`
-files applied in order at startup.
+`synchronous=NORMAL`.
+
+**One schema, no migrations (V1).** Agent Room has not been deployed, so V1 does not carry
+databases forward. The schema is one file, `agent_room/schema.sql`, and its number is in
+`PRAGMA user_version` (4; the numbers 1 to 3 were experimental schemas). At startup the hub does
+exactly one of three things:
+
+- The database file is empty: it creates the schema in one transaction. A crash before the commit
+  leaves the file empty, so there is no half-made database.
+- The database is this version's: it is opened. "This version's" means the number *and* every
+  table and index exactly as `schema.sql` writes them, so a schema that was changed without
+  changing its number is not mistaken for the current one.
+- Anything else is refused with an error that says why and what to do: an experimental schema
+  (1 to 3), a later one, another program's database, a file that is not a database. Nothing is
+  migrated, repaired, scrubbed or deleted, and the refusal releases the home.
+
+**A refused database is left as it was.** The hub examines it read-only, so not even its
+write-ahead log is folded into it, and where that log holds nothing it reads the file without
+SQLite's bookkeeping files, so nothing appears beside it. No byte of the database or of its log
+changes. (The one thing SQLite may rewrite is the `-shm` index of a log that still holds pages;
+it contains no data.) The only thing the hub may change in such a home is its permissions, which
+are made private as for any home. To go on, the human moves the old directory aside, or points
+`AGENT_ROOM_HOME` at a new one, and starts with an empty database: the hub never deletes data to
+make room for itself. There is no `DELETE`, `DROP` or `VACUUM` anywhere in the hub.
+
+This replaces the migrations 002 and 003 of the earlier corrections, and with them the
+conversion of old rules, the scrubbing of old rows and the cleaning of the file after an upgrade.
+A later version that must keep data will need migrations again; that is a decision for after V1.
+`shortcut: no upgrade path, by decision, while nothing is deployed. Add versioned migrations
+when the first database that must survive exists.`
 
 ```sql
 profiles(id, provider, name, config_dir, binary_path, created_at,  UNIQUE(provider, name))
 provider_locks(provider PRIMARY KEY, profile_id, locked_at)   -- the one authorized account
 rooms(id, name, project_path, test_command, setup_command,
-      auto_turn_budget, auto_turns_left, paused, created_at)   -- budget 1..1000, by trigger
+      auto_turn_budget, auto_turns_left, paused, created_at)   -- budget 1..1000, by CHECK
 agents(id, room_id, profile_id, name, kind,      -- spawned | attached
        permission_mode,                          -- read-only | strict | workspace
        attach_token_hash,                        -- attached only; SHA-256, never the token
@@ -581,7 +614,7 @@ messages(id, room_id, sender_agent_id,           -- NULL = human or hub
          body, created_at)
 deliveries(message_id, agent_id, state, delivered_at,  PRIMARY KEY(message_id, agent_id))
 permission_requests(id, agent_id, tool, subject, input_json, status,   -- pending|allowed|denied|expired
-                    decided_by,                  -- human | rule:<id> | builtin | rule:<id> (retired), set by an upgrade
+                    decided_by,                  -- human | rule:<id> | builtin
                     reason, created_at, decided_at)
 permission_rules(id, scope, scope_id,            -- global | room | agent
                  tool, subject, decision, created_at)
@@ -605,9 +638,16 @@ before either is asked.
 - *Revoke before write.* Whatever removes authority (a fence, a deny, an expiry, a shutdown)
   happens in memory first and cannot be stopped by a failed write. Recording it is best effort and
   is completed when storage works again: a stop is retried, a deny that could not be recorded is
-  recorded at the next request, and a restart settles the rest. Revoking an attached session's
-  token follows the same rule: the token stops working in the running hub at once, and the
-  human is told if that could not be stored.
+  recorded at the next request, and a restart settles the rest. That settling goes by what the
+  table holds, not by whether a failure was noticed: a request that is still `pending` without
+  anyone waiting for it is recorded as denied at the next request, whatever lost its record.
+  Revoking an attached session's token follows the same rule, and so does replacing one: the
+  agent is fenced in memory before anything is read or written, so neither a failed read nor a
+  failed write can keep the old token alive in the running hub. If the revocation could not be
+  stored, the human is told, and `close()` stores it or does not finish (below): a hub that
+  closed normally never brings a revoked token back. `shortcut: a process that dies between a
+  revocation that could not be stored and its next close loses it; the stored token works again
+  after the restart. Closing that gap needs a second place to store it.`
 
 A transaction includes its commit: if anything in it fails, nothing of it stays visible. If even
 the rollback fails, the connection may show what was never stored, so the hub refuses all work
@@ -645,21 +685,34 @@ whatever its shape. A count is kept only if a database and a JSON reader can hol
 requests (input and subject), human notes on decisions, rule text, failure reasons, and whatever
 is returned to an agent as an error. The redaction works:
 
-- **By key.** A value under a key that names a secret (`token`, `secret`, `password`, `api_key`,
-  `authorization`, `cookie`, `credential`, `private_key`, `session_key`, …, in any spelling)
-  becomes `[REDACTED]`. "Any spelling" means: the key is cut into words at separators, at
-  camelCase and acronym borders and at digits, and judged by its words and by its words run
-  together, so `apiKeys`, `DBPassword`, `ACCESSTOKEN`, `auth.token` and `password2` are all
-  caught. A word that is also part of ordinary words (`auth` in `author`) must stand alone.
-  Numbers are kept, so usage counts such as `input_tokens` survive. A secret used as a mapping
-  key is redacted too.
+- **By key.** A value under a key that names a secret (`token`, `secret`, `password`,
+  `passphrase`, `passcode`, `api_key`, `authorization`, `cookie`, `credential`, `private_key`,
+  `session_key`, …, in any spelling) becomes `[REDACTED]`. "Any spelling" means: the key is cut
+  into words at separators, at camelCase and acronym borders and at digits, and judged by its
+  words and by its words run together, so `apiKeys`, `DBPassword`, `ACCESSTOKEN`, `auth.token`,
+  `password2` and `authorizationheader` are all caught. A word that is also part of ordinary
+  words must stand alone: `auth` (not `author`), and the short forms `pwd` and `pass` (not
+  `bypass`). Those two are ambiguous, and the choice is deliberate: read as "password", which
+  costs a redacted value now and then, rather than as a path or a result. A number under such a
+  key is redacted like text, because a PIN or a one-time code is a number; the exception is a
+  usage count, recognized by a label of two or more counter words (`input_tokens`,
+  `max_tokens`), so those survive. A secret used as a mapping key is redacted too.
 - **By shape**, in every string: `Bearer …` in any letter case, Anthropic/OpenAI-style `sk-…`
   keys, GitHub tokens, AWS access keys, Google API keys, Slack tokens, JWTs, PEM private keys, and
   the hub's own tokens. A shape is recognized where it begins after anything but a letter or a
   digit (so also after `_`, as in `mcp__srv__sk-…`), and after an escape: the `repr()` of a text
-  and JSON write a newline as `\n`, and its `n` must not hide a key at the start of a line. A
-  private key is redacted up to its END line, or, if it is cut off, up
-  to the next key or the end of the text. Half a character (a lone surrogate) is redacted the
+  and JSON write a newline as `\n`, and its `n` must not hide a key at the start of a line; a URL
+  writes a space as `%20`. A private key is redacted up to its END line, or, if it is cut off, up
+  to the next key or the end of the text.
+- **One shape cannot hide another.** Two secrets written side by side, in either order and with
+  any separator or none, are both removed, and neither loses only its beginning. That follows
+  from how the patterns are applied, one kind after another, each to what the ones before it
+  left: the hub's own tokens first, exactly and without asking for a boundary, so that nothing
+  standing around one can hide it; then private keys and `Bearer` values, the two shapes with a
+  space in them; then JWTs; then the one-word keys. What a pass removes ends in `]`, so what
+  stood right behind it begins at a boundary for the next pass. And what is written together
+  with a secret is redacted with it, to the end of the run of characters a key or token can
+  consist of: a redaction never ends in the middle of the next secret. Half a character (a lone surrogate) is redacted the
   same way, because SQLite cannot store it and one in a provider's text must not stop a stop or
   a shutdown. Every pattern costs time in proportion to the text: a single call must not hold
   the hub's one event loop. Every token the hub issues starts with `aroom_`, so it is recognized
@@ -677,42 +730,6 @@ whoever supplied the text. Text the hub stores as written (a name, a profile or 
 tool name) is refused if it reads like a credential. `shortcut: the shape list is a known-pattern list; an unknown secret format in free
 text is not caught. Upgrade by adding patterns found in live fixtures.`
 
-Migration 002 applies all of this to a database written before it: it deletes stored events,
-failure reasons and human notes, revokes attach tokens issued in the old unrecognizable format,
-and removes remembered allows whose subject had been redacted.
-
-Migration 003 brings every row an earlier version stored to the rules above, using the hub's own
-functions, and retires what cannot be made exact. It scrubs every column that was written from
-text a caller or a provider supplied, deletes stored events again, and deletes a reasoning record
-that the old scrubber had cut into something that is no longer JSON or no longer has its fields.
-A request's subject may be the JSON of a tool's input, so it is cleaned by key as well as by
-shape, like the input stored beside it; so is a rule's. A name that reads like a key is replaced by one with an underscore
-(`room_3`), which no name given through the hub can contain, so the replacement is never taken. It rewrites remembered
-rules in the one form requests are now compared in (§9). Earlier versions stored a subject either
-as the identifying text or as the JSON of the whole input, depending on the tool and the version,
-so a stored subject that is JSON can be read two ways: such an allow is deleted, such a deny is
-kept in both readings, and a rule that can no longer name an action is removed. That includes
-every remembered allow for a tool whose subject is its whole input (MCP tools, `Glob`, `Grep`):
-schema 1 may have stored only one field of it, so the human decides those again. A rule scoped
-to a room or an agent that does not exist is removed (earlier versions stored whatever scope
-they were given). Rules were never deleted before, and SQLite hands the highest id out again, so
-a decision on record that names a rule this upgrade removed is marked `rule:<id> (retired)`: it
-never comes to point at whichever rule takes that number next. It makes
-profile directories absolute; a profile whose directory was relative, named a user that does not
-exist (`~nobody/…`), or had to be altered,
-stops being the authorized account until the human locks it again. And it marks agents that an
-earlier hub left active, or `refused`, as not confirmed stopped (§6): the old schema cannot say
-whether a refused agent's stop was confirmed. A room that was paused stays paused: a credit the
-old hub had left it is dropped, not used to continue without the human. A
-migration is one transaction: one that fails changes nothing and releases the home.
-
-That SQL no longer shows a value does not mean the file no longer holds it: SQLite leaves deleted
-and overwritten content in a file's free space. So the hub's connection overwrites what it frees
-(`secure_delete`), an existing database is rebuilt (`VACUUM`) before it is migrated, which drops
-what earlier versions had deleted, and the write-ahead log is folded into the file and emptied
-once the migration is done. `shortcut: this covers the database file and its log; a backup or a
-filesystem snapshot taken before the upgrade is outside the hub's reach.`
-
 **Restart behaviour (V1).** On startup the hub marks every `pending` permission request
 `expired` (the CLI call that was waiting on it is gone, so the safe answer is "not approved") and
 marks every spawned agent `stopped`. It relaunches nothing: automatic crash recovery is a V2
@@ -726,15 +743,17 @@ directory.
 approval with a deny, fences and stops every launch, waits for its own background tasks, and
 only then closes the database. Concurrent `close()` calls are one close. If a stop fails or does
 not return in time, `close()` raises and the hub stays as it is, closing and still holding its
-home, so that the stop can be retried by closing again; nothing is released on a guess. Every
+home, so that the stop can be retried by closing again; nothing is released on a guess. The same
+holds for a revocation of an attach token that could not be stored when it was made: `close()`
+stores it, and if it still cannot, raises and stays open. Every
 wait in it is bounded. A delivery call that ignores its cancellation is abandoned once its agent
 is confirmed stopped. A closed
 hub refuses every operation with its own error. If the MCP server is stopped first, it denies
 the waiting approvals before it waits for its connections, and keeps denying while it waits, so
 neither a blocked approval nor a request that was still in flight can hold it open.
 
-The home's lock is taken on the directory itself as well as on `hub.lock`, so deleting the lock
-file under a running hub does not admit a second one.
+The home's lock is taken on the directory itself. There is no lock file, so there is none to
+delete and make again under a running hub.
 
 ## 8. MCP integration
 
@@ -762,7 +781,9 @@ cannot each read a different one.
 starting, so a launch's token admits the connection and tool discovery at once. Running a tool
 is authorized separately, at every call: the launch must have passed verification (§9), must not
 have been stopped or refused since, and its account must still be the locked one. An attached
-session's token must be current and unrevoked. The call itself is then judged by the broker's
+session's token must be current and unrevoked. A token that cannot be checked, because storage
+does not answer, is refused like an unknown one (`401`, `not authorized`): an authorization that
+cannot be confirmed is not one. The call itself is then judged by the broker's
 policy (§9), whoever makes it. An agent is told why a call was refused in the hub's own words; an
 unexpected failure is reported to it only as `internal error`.
 
@@ -874,7 +895,8 @@ behalf: the task that starts it, the task that delivers to it and the approvals 
 stop, a refusal, a violation, an exit event, a cancelled start, a failed start and a shutdown
 all take the same two steps: fence the launch at once, then confirm its exit. Fencing is done in
 memory and cannot fail (§7). A start is one cleanup scope: whatever fails between registering
-the launch and recording it as verified ends it the same way. A fenced launch can never
+the launch and the start's return ends it the same way, a cancellation at its last await
+included. So a start either returns with a live launch or leaves none. A fenced launch can never
 register, receive a turn or overwrite a later one, however late its startup completes.
 
 **Rules.**
@@ -882,9 +904,20 @@ register, receive a turn or overwrite a later one, however late its startup comp
 - Fail closed. A request the broker cannot classify, a broker error, a decision that cannot be
   stored, a cancelled request, an agent without a verified launch and a hub shutdown all resolve
   to deny, and none of them leaves a request marked pending. An allow, by a rule or by the human,
-  is answered only if its record changed exactly that request's row. An allow that was decided
-  but not yet handed over when its launch was fenced is not handed over. There is no timeout that turns
+  is answered only if its record changed exactly that request's row. There is no timeout that turns
   into an allow; a request waits for the human as long as the hub runs.
+- **An allow is judged when it takes effect, not when it was asked for.** A request can wait for
+  the human, and the answer then waits a moment for the agent's call to pick it up. The same
+  policy function that judged the request is asked again at both points. When the human allows:
+  if the policy as it is now denies the call (a profile directory was added, a deny rule was
+  written or remembered from another decision), the request is recorded as denied by that rule,
+  nothing is remembered, the agent is told no, and the human is told why. When the answer is
+  handed over: if the launch was fenced meanwhile, the hub began to close, or the policy now
+  denies the call, the allow is not handed over and the request is recorded as `expired`. The
+  call is judged on the input the agent sent, kept in memory while the request waits; nothing of
+  it is read back from storage to decide. A rule the human chose to remember is their standing
+  decision: it is stored with the decision and stays, also when that one answer could not be
+  handed over. A deny that was added later still overrides it, like any allow rule.
 - **Only classified actions are considered.** The broker knows a small set of action types and
   the field that identifies each:
 
@@ -1002,7 +1035,7 @@ hub-run result.
 
 | Tier | What | Runs |
 |---|---|---|
-| 0. Unit | Store and migrations, router (inbox, steer-or-queue, loop guard), broker (rule order, fail-closed paths), envelope escaping. | Cloud / CI |
+| 0. Unit | Store and schema, router (inbox, steer-or-queue, loop guard), broker (rule order, fail-closed paths), envelope escaping. | Cloud / CI |
 | 1. Adapter contract | Each real adapter driven against a **fake CLI**: a small script that speaks that vendor's wire protocol from a scripted scenario (fake `claude` stream-json, fake Codex app-server, fake ACP agent). Covers launch arguments, parsing, approvals, interrupt, resume. | Cloud / CI |
 | 2. Hub end-to-end | The whole hub with two or more fake agents over the real MCP HTTP transport: a conversation, a permission that blocks until a test "human" answers, a restart that leaves state consistent, an attached session, a verification run (M4). UI flows with Playwright (M3). | Cloud / CI |
 | 3. Live | Real CLIs, real logins, on the Mac. | Deferred until Remote Control is connected |
@@ -1010,17 +1043,25 @@ hub-run result.
 Fake CLIs are selected through the profile's `binary_path`, the same field production uses, so
 tiers 1 and 2 exercise production code only.
 
-**What runs today.** Five suites and two mutation runners, none needing a vendor CLI or a credential:
+**What runs today.** Seven suites, a check of the superseded tests and two mutation runners, none needing a vendor CLI or a credential:
 
 | Command (after `uv run --locked python -m`) | What it is |
 |---|---|
 | `unittest discover -s tests -t .` | the baseline: tiers 0 and 2 |
 | `unittest tests.audit_m1` | the independent audit's 42 invariants, kept exactly as written |
 | `unittest tests.remediation_m1` | regressions for the corrections the audit suite does not reach |
-| `unittest tests.reverification_m1` | the re-verification's 23 checks, kept exactly as written |
+| `unittest tests.reverification_m1` | the re-verification's 23 checks, kept exactly as written; 2 are superseded (below) |
 | `unittest tests.remediation2_m1` | regressions for the second remediation: the rest of each class of defect |
+| `unittest tests.audit_m1_round2` | the second re-verification's 26 checks, kept exactly as written; 8 are superseded |
+| `unittest tests.remediation3_m1` | regressions for the third remediation, and the refusal of incompatible databases |
+| `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |
-| `tests.remediation_mutations` | one mutation per correction, against all five suites |
+| `tests.remediation_mutations` | one mutation per correction, against all seven suites |
+
+Ten independent tests build a database of an experimental schema and expect it to be upgraded.
+Since V1 refuses such a database (§7) they cannot pass, and the auditor's files are not edited.
+`tests/superseded.py` names each of them with the test that covers the same database under the
+new contract, and the mutation runner never counts one of them as having noticed a mutation.
 
 Crash recovery is tested with a real process that dies without cleanup and a fresh server on the
 recovered hub, because one process cannot own a home twice.

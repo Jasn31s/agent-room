@@ -16,7 +16,8 @@ import sys
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
 
 from agent_room.fake import FakeAdapter
 from agent_room.hub import DB_NAME, Hub, HubError
@@ -43,6 +44,7 @@ SHAPES = {
     "google": ("AIza" + "G" * 35, ["G" * 20]),
     "slack": ("xoxb-SLACKTOKEN-slacktoken", ["SLACKTOKEN", "slacktoken"]),
     "jwt": ("eyJHEADERhdr.PAYLOADpayload.SIGNATUREsig", ["HEADERhdr", "PAYLOADpayload", "SIGNATUREsig"]),
+    "jwe": ("eyJJWEHEADER.JWEKEYJWEKEY.JWEIVJWEIV.JWECIPHERTEXT.JWETAGJWETAG", ["JWEKEYJWEKEY", "JWEIVJWEIV", "JWECIPHERTEXT", "JWETAGJWETAG"]),
     "pem": ("-----BEGIN RSA PRIVATE KEY-----\nMIIPEMBODY+/=\n-----END RSA PRIVATE KEY-----", ["MIIPEMBODY"]),
 }
 # What may stand between two secrets, or before the first: nothing, punctuation, white space, and the ways
@@ -279,6 +281,26 @@ class Incompatible(IsolatedAsyncioTestCase):
         self.assertEqual(hub.db.execute("SELECT name FROM profiles").fetchall()[0][0], "main")
         await hub.close()
 
+    async def test_a_schema_that_cannot_be_created_whole_is_not_created_at_all(self):
+        """All of it or none: a creation that fails at the schema's last statement leaves the file as empty as it found it."""
+        connect = sqlite3.connect
+
+        def failing(database, *args, **kwargs):  # the home's database refuses the index the schema ends with
+            db = connect(database, *args, **kwargs)
+            if database != ":memory:":
+                db.set_authorizer(lambda op, name, *rest: sqlite3.SQLITE_DENY if name == "permission_requests_pending" else sqlite3.SQLITE_OK)
+            return db
+
+        with patch.object(sqlite3, "connect", failing), self.assertRaises(sqlite3.DatabaseError):
+            Hub(self.home, FakeAdapter)
+        look = connect(self.home / DB_NAME)
+        self.assertEqual((look.execute("PRAGMA user_version").fetchone()[0], look.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()[0]),
+                         (0, 0))
+        look.close()
+        hub = Hub(self.home, FakeAdapter)  # the failed attempt released the home, and the next one starts from nothing
+        self.assertEqual(hub.db.execute("PRAGMA user_version").fetchone()[0], SCHEMA)
+        await hub.close()
+
     def test_the_hub_has_no_statement_that_deletes_stored_data(self):
         """Never silently delete: there is no DELETE, DROP, VACUUM or REPLACE of a row's content to run by mistake."""
         source = "".join((ROOT / "agent_room" / name).read_text() for name in ("hub.py", "server.py", "sanitize.py", "schema.sql"))
@@ -311,6 +333,7 @@ class StaleApprovals(HubCase):
                 waiting, rid = await self.ask(a, "Read", file_path=path)
                 self.assertIsNotNone(rid)
                 change()
+                rules = self.q("SELECT COUNT(*) FROM permission_rules")[0][0]
                 with self.assertRaisesRegex(HubError, f"request {rid} can no longer be allowed and was denied"):
                     self.hub.decide(rid, True, remember=remember)
                 allowed, reason = await asyncio.wait_for(waiting, 2)
@@ -318,6 +341,7 @@ class StaleApprovals(HubCase):
                 self.assertEqual((allowed, status, reason), (False, "denied", recorded))
                 self.assertTrue(by == "builtin" if "profile" in name else by.startswith("rule:"), by)
                 self.assertEqual((self.allows(), rid in self.hub.pending, rid in self.hub._asked), (0, False, False))
+                self.assertEqual(self.q("SELECT COUNT(*) FROM permission_rules")[0][0], rules)  # nothing remembered of it
                 self.assertFalse((await self.answer(a, "Read", {"file_path": path}))[0])  # and a new request is denied too
         unaffected, rid = await self.ask(other, "Read", file_path="/example/r3-rule/agent")  # that rule is another agent's
         self.assertIsNone(self.hub.decide(rid, True))
@@ -392,6 +416,23 @@ class StaleApprovals(HubCase):
         self.assertTrue((await self.answer(a, "mcp__room__read_messages", {}))[0])  # the next request settles what was left
         self.assertEqual(self.q("SELECT COUNT(*) FROM permission_requests WHERE status='pending'")[0][0], 0)
 
+    async def test_an_allow_that_was_not_handed_over_does_not_stay_on_record_as_one(self):
+        """Q04 class: the record follows the answer, also when the write that says so fails once. The rule the
+        human chose to remember is their standing decision and stays; only the one answer was not given."""
+        a = await self.agent("a")
+        waiting, rid = await self.ask(a, command="make")
+        rule = self.hub.decide(rid, True, remember="agent")  # stored as allowed, with its rule
+        await self.fakes["a"].emit({"type": "violation", "detail": "fixture"})  # fenced before the waiter ran
+        with refuse(self.hub.db, updates("permission_requests")), self.assertLogs("agent_room", "ERROR"):
+            self.assertEqual(await asyncio.wait_for(waiting, 2), (False, "agent refused"))
+        self.assertEqual((self.requests()[0][0], self.hub._withheld), ("allowed", {rid}))  # storage refused; it is owed
+        await until(lambda: a not in self.hub.launches)
+        await self.hub.start_agent(a)
+        self.assertEqual(await self.answer(a, "Bash", {"command": "make"}), (True, "remembered rule"))  # the next request settles it
+        self.assertEqual(self.requests(), [("expired", "human", "allowed by the human, but the agent was gone before it was told"),
+                                           ("allowed", f"rule:{rule}", "remembered rule")])
+        self.assertEqual(self.hub._withheld, set())
+
     async def test_a_request_without_a_waiter_never_stays_pending(self):
         """Q06: settled by what the table holds, so a write that was lost without an error is settled too."""
         a = await self.agent("a")
@@ -459,9 +500,10 @@ class Revocation(ServerCase):
     async def test_a_replacement_that_cannot_be_stored_leaves_no_token_working(self):
         """Q02 class: replacing is revoking first. A failed replacement returns no token and keeps the old one dead."""
         desk, old = self.desk()
-        with refuse(self.hub.db, updates("agents")), self.assertRaises(sqlite3.DatabaseError):
-            self.hub.issue_attach_token(desk)
-        self.assertIsNone(self.hub.agent_for_token(old))
+        for fault in (reads("agents"), updates("agents")):
+            with refuse(self.hub.db, fault), self.assertRaises(sqlite3.DatabaseError):
+                self.hub.issue_attach_token(desk)
+            self.assertIsNone(self.hub.agent_for_token(old))
         new = self.hub.issue_attach_token(desk)  # the human repeats it
         self.assertEqual((self.hub.caller(new)["id"], self.hub.agent_for_token(old), self.hub._revoked), (desk, None, set()))
         with refuse(self.hub.db, updates("agents")), self.assertRaises(sqlite3.DatabaseError):
@@ -479,6 +521,10 @@ class Revocation(ServerCase):
                 self.assertEqual((self.hub.agent_for_token(token), self.hub.agent_for_token(launch)), (None, None))
                 self.assertEqual((await self.status("room", token), await self.status("gate", launch)), (401, 401))
         self.assertEqual((self.hub.caller(token)["id"], self.hub.caller(launch)["id"]), (desk, a))  # nothing was revoked by it
+        for not_a_token in (token + "\ud800", "aroom_\ud800", token + "é", "", None, 7, token.encode()):
+            self.assertIsNone(self.hub.agent_for_token(not_a_token))  # refused, never an error of its own
+            with self.assertRaisesRegex(HubError, "not authorized"):
+                self.hub.caller(not_a_token)
 
     async def test_only_an_attached_agent_that_exists_is_fenced(self):
         """Q02 class: a refused revocation leaves nothing behind that a later close would have to store."""

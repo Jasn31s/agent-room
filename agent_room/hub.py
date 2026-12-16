@@ -329,9 +329,11 @@ def connect(path: Path) -> sqlite3.Connection:
     """
     schema = (Path(__file__).parent / "schema.sql").read_text()
     blank = sqlite3.connect(":memory:")
-    blank.executescript(schema)
-    ours = _layout(blank)
-    blank.close()
+    try:
+        blank.executescript(schema)
+        ours = _layout(blank)
+    finally:
+        blank.close()
     found = None
     log_file = Path(f"{path}-wal")
     how = "mode=ro" if log_file.exists() and log_file.stat().st_size else "immutable=1"
@@ -388,6 +390,7 @@ class Hub:
         self.tokens = {}              # sha256(launch token) -> agent_id, for launches that are not fenced
         self.pending = {}             # permission request id -> Future[(allowed, reason)]
         self._asked = {}              # the same ids -> the call as it was judged, to judge it again when it is decided
+        self._withheld = set()        # requests the human allowed but that were not answered so, until that is on record
         self._bg = set()              # tasks the hub owns: deliveries and exit confirmations
         self._delivering = {}         # Launch -> "look again" flag of its one delivery task
         self._resets = defaultdict(int)  # room_id -> number of human budget resets, to void stale refunds
@@ -473,13 +476,20 @@ class Hub:
             log.error("storage: could not record %s (%s)", what, type(e).__name__)
 
     def _settle(self):
-        """A request without a waiter never stays pending: a deny that could not be recorded when it was given
-        is recorded now. Judged by what the table holds, so it does not depend on the failure having been seen."""
-        waiting = ",".join(map(str, self.pending))  # the hub's own row ids
+        """Bring the record of requests in line with what was answered, now that storage may work again.
+
+        A request without a waiter never stays pending: a deny that could not be recorded when it was
+        given is recorded now, judged by what the table holds, so it does not depend on the failure
+        having been seen. And an allow that was never handed over does not stay on record as one.
+        """
+        waiting, withheld = (",".join(map(str, sorted(ids))) for ids in (self.pending, self._withheld))  # the hub's own row ids
         self.db.execute(
             "UPDATE permission_requests SET status='denied', decided_by='builtin', reason='denied; it could not be "
             f"recorded at the time', decided_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') "
             f"WHERE status='pending' AND id NOT IN ({waiting})")
+        self.db.execute("UPDATE permission_requests SET status='expired', reason='allowed by the human, but the agent "
+                        f"was gone before it was told' WHERE status='allowed' AND id IN ({withheld})")
+        self._withheld.clear()
 
     def _open(self):
         if self.closing:
@@ -516,7 +526,7 @@ class Hub:
 
         A fenced launch has no token, and a binding whose provider lock has moved is void.
         """
-        if self.closing or not isinstance(token, str):
+        if self.closing or not isinstance(token, str) or not token.isascii():  # every token the hub issues is ASCII
             return None
         h = _hash(token)
         agent_id = self.tokens.get(h)
@@ -1221,10 +1231,8 @@ class Hub:
                 elif not self.closing:  # no row may stay pending; a no-op when it was decided and stored
                     self._best_effort(f"request {rid}", self._record, rid, False, unfinished, "builtin")
                 if fut and fut.done() and not fut.cancelled() and fut.result()[0] and not granted:
-                    # the human allowed it, but the answer was never handed over: on record as not given
-                    self._best_effort(f"request {rid}", self.db.execute, "UPDATE permission_requests SET status='expired', "
-                                      "reason='allowed by the human, but the agent was gone before it was told' "
-                                      "WHERE id=? AND status='allowed'", (rid,))
+                    self._withheld.add(rid)  # the human allowed it, but the answer was never handed over
+                    self._best_effort(f"request {rid}", self._settle)  # on record as not given; else at the next request
 
     def _stale(self, launch, call):
         """Why an allow the human gave must not take effect any more, or None.
