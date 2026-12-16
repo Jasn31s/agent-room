@@ -3,8 +3,9 @@
 **Disposition: corrected, awaiting independent re-verification. M1 is not accepted.** All 17 failing
 checks of [M1_REVERIFICATION.md](M1_REVERIFICATION.md) were reproduced before any change and now pass,
 with its six controls. They were not patched one by one: they come from five shared causes, and each
-cause was replaced by one mechanism (§3). Looking for the other members of each class found 30 more
-failure paths, which are corrected too (§5). The audit's own files are untouched. No M2 work was
+cause was replaced by one mechanism (§3). Looking for the other members of each class, with
+independent analysts and verifiers and with mutation, found @@EXTRA@@ more failure paths, which are
+corrected too (§5). The audit's own files are untouched. No M2 work was
 started and nothing was merged into `main`.
 
 | | |
@@ -240,10 +241,12 @@ Guarded by `test_r16_restart_while_old_delivery_waits`;
 
 **The partial findings T1 and X3, and the regression X4**, are R10, R11 and R06.
 
-## 5. Beyond the report: 30 more failure paths
+## 5. Beyond the report: @@EXTRA@@ more failure paths
 
-Found by the independent analysis (§6, ids T and L), by running the mechanisms against their own
-classes, and by mutation. All were present at `f8ca474`. All are corrected and tested.
+Found by the independent analysis of `f8ca474` (§6, ids T and L), by running each mechanism against
+its own class, by mutation, and by the independent verification of the corrected code (ids SL, PI
+and later). Rows T4 to 30 were present at `f8ca474`. The verification rows say where a defect was in
+my own correction. All are corrected and tested, except where a row says otherwise.
 
 | # | Class | What failed | Now |
 |---|---|---|---|
@@ -253,7 +256,7 @@ classes, and by mutation. All were present at `f8ca474`. All are corrected and t
 | T3, L2 | R02 | One failed state write in `_end()` aborted `close()` before any adapter was stopped, and the failed close was remembered, so it could never be retried. | `_end()` cannot raise; a failed close is retried by the next call. |
 | T2 | R02 | After a confirmed stop whose final write failed, the agent stayed `stopping` with no launch: it could not be started, and stopping did nothing. A deny that could not be recorded stayed `pending`. | The launch is kept until its exit is recorded, so stopping again completes it. `_settle_unrecorded()` records missed denies at the next request. |
 | T5, L7 | R07 | A credit reserved for a turn was returned on one exit only. A stop or a shutdown in mid-send, or a failed state write, kept it. | One rule: `_pump()` settles in a `finally`. |
-| T6 | R07 | A pull that failed half way lost the message it had already marked, and its credit. A push whose mark could not be stored was sent again at every idle, without bound. | A pull is one transaction. A launch remembers what its CLI accepted and never sends it twice. |
+| T6 | R07 | A pull that failed half way lost the message it had already marked, and its credit. A push whose mark could not be stored was sent again at every idle, without bound. | A pull is one transaction. A turn whose outcome cannot be recorded ends its launch (SL-6). |
 | T10 | R01 | A migration that failed left the connection open inside its transaction while the home lock was released. | `connect()` closes it. |
 | L1 | R03 | After a crash, an agent the hub had already recorded as unconfirmed could be started and its lock moved. | `exit_confirmed`. |
 | L3 | R14 | An adapter whose `start()` failed at call time left a launch and a token that could never be stopped. | Same cleanup scope. |
@@ -277,7 +280,19 @@ classes, and by mutation. All were present at `f8ca474`. All are corrected and t
 | 28 | R01 | An attached agent could be stored without its token, an event without the message it produced, a credit without its turn. | Each pair is one transaction. |
 | 29 | H01 | **In my own first-remediation suite:** the test that plants an ambiguous allow still planted it in the old subject form, so after R08 it passed whatever the code did. Found because mutation H01a survived. | The fixture uses the current form. |
 | 30 | H09 | **Also by mutation:** once reasons were scrubbed, no test noticed an exception's text in a failure reason. | Asserted exactly. |
-
+| SL-1 | R02 | **In my correction:** text SQLite cannot encode (a lone surrogate, which valid provider JSON can carry) made the "best effort" writes raise. `emit` raised into the adapter, and a launch with such a reason could never be confirmed stopped, nor the hub closed. | The scrubber redacts it; `_best_effort()` and `emit()` catch any exception. |
+| SL-2 | R03 | **In my correction:** `close()` bounded its first wait but not its second, so a stop retried during shutdown, or a send that ignored cancellation, could hold it for ever. | One bounded wait. A stuck call of an agent that is confirmed stopped is abandoned. |
+| SL-3 | R03 | **In my correction:** migration 003 took an agent that `f8ca474` had left `refused` with a failed stop for confirmed. | Every `refused` agent of the old schema is unconfirmed; the human confirms once. |
+| SL-4 | R02 | **In my correction:** revoking an attached session's token was only a write, so a failed write left the session authorized, against my own rule. | Revoked in memory first (`Hub._revoke`); the human is told when it is not on record. |
+| SL-5 | R16 | An adapter of a launch that had been stopped and replaced could still ask for a permission and was answered for its successor. Present at `f8ca474`. | Adapters get `ask`, bound to their launch as `emit` is. |
+| SL-6 | R07 | **In my correction:** a refused turn whose refund or state could not be stored left the agent `running` for good, deaf to its peers. | A delivery whose outcome cannot be recorded ends the launch; the next start gets the messages. |
+| SL-7 | H04 | An allow whose waiting call was cancelled just after the decision stayed on record as `allowed`. Present at `f8ca474`. | Recorded as expired, like an allow that was fenced before it was handed over. |
+| PI-01 | H02 | `~user/.codex` and a directory named through a symlinked home were not recognized, so a remembered allow could grant a request that names credential storage. Present at `f8ca474`. | Both spellings are generated. |
+| PI-02 | R08 | `add_rule` accepted a scope that names nothing: a deny for room `'demo'` (a name where an id belongs) bound nothing while the human believed in it, and an allow for an agent id that did not exist yet was inherited by the next agent created. Present at `f8ca474`. | The scope must be an existing room or agent. |
+| PI-03 | H02 | The hard deny matched by prefix: `~/.codex-notes` and `<home>-other` were refused as credential storage. **Now also at the room endpoint, through my R13 change.** | A longer name is another path; `.claude.json.backup` stays covered. The second half of this finding is not fixed: see limit 2 in §10. |
+| PI-04 | R08 | **In my correction:** migration 003 read schema-1 rules for `WebFetch`, `WebSearch` and `NotebookEdit` as plain text, although schema 1 stored those as the JSON of the input, so a remembered deny stopped denying. | Both readings for every tool whose subject is a field; an allow is retired, not widened. |
+| PI-05 | R13 | **In my correction:** the claim that the broker and the endpoint "cannot disagree" was false in the letter: the MCP layer drops unknown arguments and reads JSON text for a list before the endpoint judges, the broker judged the raw request. No unsafe direction was found. | `_room_call()` reads a room request as the tool receives it, and ARCHITECTURE §9 now says which side binds. |
+@@MORE_ROWS@@
 ## 6. Independent analysis and verification
 
 One implementation owner: every change to the code and the tests was made in the main session.
@@ -298,7 +313,7 @@ old behaviour. Those cases, all of them:
 | Probe test | Why it still fails | Decision |
 |---|---|---|
 | `t2`, `t2b`, `t2c` (a confirmed stop whose final write failed) | The probe expects the launch to be released at once and the state repaired later. I keep the launch until its exit is recorded. | Kept: the reservation and the record cannot diverge. Stopping again completes it (limit 3 in §10). |
-| `t6b` (a delivery mark that cannot be stored) | The resend is bounded now (one turn, where it was one per idle). The probe also waits for the mark to appear without any further event. | Kept: the mark is stored at that launch's next delivery opportunity (limit 4). |
+| `t6b` (a delivery mark that cannot be stored) | The resend is bounded now (one turn, where it was one per idle). The probe then waits for the same launch to be marked; the launch has been ended instead. | The next start receives the message once more: the documented at-least-once case. |
 | `s09` (a session id that cannot be stored during start) | It expected `start_agent` to raise. Now the hub ends that launch itself, and `start_agent` raises "halted while starting". The probe had the event raise into the adapter. | Same outcome by another path. |
 | `t3`, `t3b`, `s08`, `s01`, `c1`, `t8`, `factory` | The probe reads the old subject form, expects schema version 2, touches the connection after a close that now succeeds, or expects the raw exception a `HubError` now replaces. | Not defects. |
 | `n1`, `n2`, `n3` (adapters that break the contract; the analyst did not report these) | Corrected anyway (row 24), since `close()` had to decide how long to wait. | Fixed. |
@@ -315,7 +330,8 @@ The first audit's files and the re-verification's block are byte-identical (§1)
 | `tests/remediation_m1.py` | The upgrade test expects the current schema version instead of the literal 2, and stored rule subjects in the current form. | Migration 003 exists; R08 changed the stored form. |
 | `tests/remediation_m1.py` | The planted ambiguous allow is written in the current subject form. | Row 29: it had become vacuous. |
 | `tests/util.py` | Teardown stops the server even when `close()` raises. | `close()` can now raise (R03). |
-| `tests/remediation_mutations.py` | Cases XCMD and H07b have new fragments, because the lines they mutated no longer exist; they undo the same corrections. Five suites instead of three. The suite timeout is 60 seconds instead of 30. `MUTATION_JOBS` runs cases in parallel. 51 new cases. | The new suite takes about nine seconds, and a shorter timeout would report real failures as "hung". |
+| `tests/remediation_mutations.py` | Cases XCMD and H07b have new fragments, because the lines they mutated no longer exist; they undo the same corrections. Five suites instead of three. The suite timeout is 60 seconds instead of 30. `MUTATION_JOBS` runs cases in parallel. @@NEWCASES@@ new cases. | The new suite takes about nine seconds, and a shorter timeout would report real failures as "hung". |
+| `agent_room/fake.py` | `start()` takes `ask` beside `emit`. | SL-5: the adapter contract binds approvals to the launch. Adapters in the tests pass their arguments through, so none changed. |
 
 No assertion was weakened. The other 52 first-round mutation fragments match unchanged.
 
@@ -340,6 +356,11 @@ Each is written into `ARCHITECTURE.md`.
 | One lock, on `hub.lock` | Also on the home directory | Row 23 |
 | A request could carry several `Authorization` headers | Exactly one | Row 21 |
 | Duplicate names raised `sqlite3.IntegrityError` | `HubError` | R12 |
+| Adapter `start(mode, resume_id, token, base_url, emit)` | plus `ask`, bound to the launch | SL-5 |
+| A rule could be scoped to any id | Only to a room or an agent that exists | PI-02 |
+| A protected directory matched as a prefix of any longer name | A longer name is another path; `~user` and a symlinked home are recognized | PI-01, PI-03 |
+| A delivery whose outcome could not be stored left the launch as it was | It ends the launch | SL-6 |
+| Revoking an attach token was a write | It takes effect in memory first | SL-4 |
 
 New human action: `confirm_stopped(agent_id)`. New column: `agents.exit_confirmed`. The adapter
 contract (ARCHITECTURE §3) now says that `stop` must be safe to call twice and on an adapter that
@@ -349,8 +370,8 @@ never started, and that `emit` does not raise storage failures.
 
 **The first audit's ten mutations**, with its unmodified runner: @@AUDITMUT_LINE@@
 
-**One mutation per correction**, 105 cases: the 54 of the first remediation and 51 new ones, each
-run against all five suites. @@REMMUT_LINE@@
+**One mutation per correction**, @@CASES@@ cases: the 54 of the first remediation and @@NEWCASES@@ new
+ones, each run against all five suites. @@REMMUT_LINE@@
 
 Two cases survived my first pass, and both pointed at a real gap in the tests, not in the code:
 H01a (row 29) and H09b (row 30). Both are fixed and detected. Two of the new cases, R03g and R16b,
@@ -374,18 +395,28 @@ How to read it, and its limits:
 
 1. **No native CLI was involved.** As before: event shapes, approval mappings, vendor sandboxes, the
    account inside Codex Desktop and macOS behaviour are for M2 and M5.
-2. **Confirming a stop after a crash is the human's word.** The hub cannot check that a process is
+2. **The hard deny covers the whole home, and the design puts agent worktrees inside it.** As
+   written (ARCHITECTURE §2 and §9), no agent could be allowed to touch or name a file in its own
+   worktree by its absolute path, and since R13 that also holds for room messages. M1 has no
+   worktrees, so I exempted nothing: an exemption for `worktrees/` that cannot be used to reach the
+   hub's own database (`worktrees/../agent-room.db`) needs the worktree code to exist. It is
+   recorded as an open point for M4 in ARCHITECTURE §9. (Verifier finding PI-03, second half.)
+3. **Confirming a stop after a crash is the human's word.** The hub cannot check that a process is
    gone. A real adapter could (a recorded process id), which is M2 work. Until then every agent that
-   was running when the hub crashed needs one confirmation before it can start or its lock can move.
-3. **A stop whose result cannot be recorded keeps its launch.** The agent shows as `stopping` and
+   was running, or `refused`, when the hub crashed or was upgraded needs one confirmation before it
+   can start or its lock can move.
+4. **A stop whose result cannot be recorded keeps its launch.** The agent shows as `stopping` and
    the human stops it again once storage works. Nothing retries by itself.
-4. **A delivery whose mark could not be stored is marked at that launch's next delivery
-   opportunity.** If the hub restarts first, the message is sent once more; that is the documented
-   at-least-once case.
-5. **A storage failure while recording an adapter event ends that launch.** That is the fail-closed
-   choice. A lock on the database held by another program for longer than SQLite's five-second
-   wait would stop the agents that report during it; that wait also blocks the event loop, as
-   before.
+5. **A storage failure while recording an adapter event or the outcome of a delivery ends that
+   launch.** That is the fail-closed choice, and it costs availability: a lock on the database held
+   by another program for longer than SQLite's five-second wait would stop the agents that report
+   during it. That wait also blocks the event loop, as before. A message whose delivery could not
+   be recorded is sent once more to the next launch, which is the documented at-least-once case.
+5a. **A revocation of an attach token that could not be stored holds for the running hub only.**
+   The human is told with an exception and must repeat it; after a restart the stored token would
+   work again.
+5b. **An attached session cannot ask the broker.** Its room calls are judged at the endpoint; a
+   permission request in its name is denied, because it has no verified launch.
 6. **The quarantine path is tested only with an authorizer that refuses `ROLLBACK`.** I know no way
    to make a real rollback fail on demand.
 7. **Denies that could not be recorded are recorded at the next permission request or decision**,

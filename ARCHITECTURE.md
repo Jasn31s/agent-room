@@ -125,10 +125,11 @@ An adapter turns one vendor CLI into the same small interface:
 ```python
 class Adapter(Protocol):
     def expected_config(self, mode: str) -> dict            # what the CLI must report for this mode
-    async def start(self, *, mode, resume_id, token, base_url, emit) -> dict | None
+    async def start(self, *, mode, resume_id, token, base_url, emit, ask) -> dict | None
         # spawn, handshake, resume if given; return the permission settings the CLI itself
         # reported, or None if it reported nothing (§9: the hub then refuses the agent).
-        # `emit(event)` reports events; it is bound to this launch.
+        # `emit(event)` reports events and `ask(tool, input)` requests a permission (§9).
+        # Both are bound to this launch.
     async def send(self, text: str, steer: bool = False) -> None  # new turn, or join the running one
     async def interrupt(self) -> None
     async def stop(self) -> None                             # returns once the CLI has exited
@@ -152,6 +153,9 @@ What the hub relies on, and every adapter must honour:
   refused or replaced are ignored, so a process that outlives its stop cannot affect the next one.
   It never raises a storage failure into the adapter: the hub ends a launch it cannot keep a
   record of.
+- **`ask`** is how an adapter whose CLI sends approvals over its own protocol (Codex,
+  Antigravity) reaches the broker. Like `emit` it is bound to the launch: a launch that has been
+  stopped or replaced is answered with a deny, never on its successor's behalf.
 - The hub does not depend on an adapter honouring these rules. A `start` or `send` that ignores
   its cancellation is waited for only briefly before `stop` is called, and a start that swallowed
   its caller's cancellation never goes live.
@@ -387,7 +391,9 @@ the turn credit is returned, unless a human reset the budget in the meantime. Th
 again at the next opportunity: a new message, the next idle, or a resume. A turn sent to a launch
 that is being stopped is not counted as delivered; the next start receives it. One rule covers
 every case: a credit is spent only by a turn that is recorded as delivered. The credit, the
-`running` state and, for a pull, the hand-over itself are one transaction.
+`running` state and, for a pull, the hand-over itself are one transaction. If what became of a
+turn cannot be recorded at all, the hub ends that launch; the next start is offered the messages
+again, which is the at-least-once case below.
 
 An agent can also pull early with `read_messages`, which marks those deliveries delivered.
 Attached sessions (§3.4) are never pushed to; they only pull.
@@ -583,7 +589,9 @@ events(id, agent_id, type, payload_json, created_at)   -- sanitized adapter even
 - *Revoke before write.* Whatever removes authority (a fence, a deny, an expiry, a shutdown)
   happens in memory first and cannot be stopped by a failed write. Recording it is best effort and
   is completed when storage works again: a stop is retried, a deny that could not be recorded is
-  recorded at the next request, and a restart settles the rest.
+  recorded at the next request, and a restart settles the rest. Revoking an attached session's
+  token follows the same rule: the token stops working in the running hub at once, and the
+  human is told if that could not be stored.
 
 A transaction includes its commit: if anything in it fails, nothing of it stays visible. If even
 the rollback fails, the connection may show what was never stored, so the hub refuses all work
@@ -626,7 +634,8 @@ is returned to an agent as an error. The redaction works:
   secret used as a mapping key is redacted too.
 - **By shape**, in every string: `Bearer …` in any letter case, Anthropic/OpenAI-style `sk-…`
   keys, GitHub tokens, AWS access keys, Google API keys, Slack tokens, JWTs, PEM private keys, and
-  the hub's own tokens. Every token the hub issues starts with `aroom_`, so it is recognized
+  the hub's own tokens. Half a character (a lone surrogate) is redacted the same way, because
+  SQLite cannot store it and one in a provider's text must not stop a stop or a shutdown. Every token the hub issues starts with `aroom_`, so it is recognized
   anywhere without the hub keeping the plaintext.
 - **Visibly.** Whatever is removed leaves `[REDACTED]` in its place, so it is always evident that
   a value no longer says exactly what was sent. The broker relies on this (§9).
@@ -645,11 +654,14 @@ and removes remembered allows whose subject had been redacted.
 Migration 003 brings every row an earlier version stored to the rules above, using the hub's own
 functions, and retires what cannot be made exact. It scrubs every column that was written from
 text a caller or a provider supplied and deletes stored events again. It rewrites remembered
-rules in the one form requests are now compared in (§9): an allow whose stored subject could be
-read two ways is deleted, a deny is kept in both readings, and a rule that can no longer name an
-action is removed. It makes profile directories absolute; a profile whose directory was
-relative, or had to be altered, stops being the authorized account until the human locks it
-again. And it marks agents that an earlier hub left active as not confirmed stopped (§6). A
+rules in the one form requests are now compared in (§9). Earlier versions stored a subject either
+as the identifying text or as the JSON of the whole input, depending on the tool and the version,
+so a stored subject that is JSON can be read two ways: such an allow is deleted, such a deny is
+kept in both readings, and a rule that can no longer name an action is removed. It makes
+profile directories absolute; a profile whose directory was relative, or had to be altered,
+stops being the authorized account until the human locks it again. And it marks agents that an
+earlier hub left active, or `refused`, as not confirmed stopped (§6): the old schema cannot say
+whether a refused agent's stop was confirmed. A
 migration is one transaction: one that fails changes nothing and releases the home.
 
 **Restart behaviour (V1).** On startup the hub marks every `pending` permission request
@@ -665,7 +677,9 @@ directory.
 approval with a deny, fences and stops every launch, waits for its own background tasks, and
 only then closes the database. Concurrent `close()` calls are one close. If a stop fails or does
 not return in time, `close()` raises and the hub stays as it is, closing and still holding its
-home, so that the stop can be retried by closing again; nothing is released on a guess. A closed
+home, so that the stop can be retried by closing again; nothing is released on a guess. Every
+wait in it is bounded. A delivery call that ignores its cancellation is abandoned once its agent
+is confirmed stopped. A closed
 hub refuses every operation with its own error. If the MCP server is stopped first, it denies
 the waiting approvals before it waits for its connections, and keeps denying while it waits, so
 neither a blocked approval nor a request that was still in flight can hold it open.
@@ -844,16 +858,26 @@ register, receive a turn or overwrite a later one, however late its startup comp
   then the human. No rule overrides a hard deny. There are two: a file change by a `read-only`
   agent, and any request that names Agent Room's home or a provider's credential storage. That
   comparison walks every string in the request and ignores letter case, Unicode composition and
-  how the home directory is written (`~`, `$HOME`, an absolute path); a path assembled at run
-  time is left to the provider's sandbox. Because the comparison is on text, the hub's home and
+  how the home directory is written (`~`, `~user`, `$HOME`, an absolute path on either side of a
+  symlink, repeated slashes); a path assembled at run time is left to the provider's sandbox. A
+  name that only begins like a protected one (`~/.codex-notes`) is not it. Because the comparison is on text, the hub's home and
   every profile directory are stored as absolute paths. Room messages are not exempt: a message that names
   such a path is refused, and the agent can rephrase.
+  **Open for M4:** the hard deny covers the whole home, and §2 places agent worktrees inside it.
+  As written, no agent could ever be allowed to touch, or even name, a file in its own worktree
+  by its absolute path. M4 must either move worktrees out of the home or define an exemption that
+  cannot be used to reach the hub's own state (`worktrees/../agent-room.db`). M1 has no worktrees,
+  so nothing is exempted yet.
 - **The room's own tools are judged where they act.** A call to `send_message`, `read_messages`
-  or `share_reasoning` passes through the same policy function as a permission request for it,
-  with the same subject, before it does anything: the hard denies and every remembered deny
-  bind the call itself, for spawned agents and attached sessions alike. So asking whether a room
-  call may run, and making it, cannot give different answers. A refused call is recorded as a
-  denied request. This check never waits for the human, so no room tool blocks.
+  or `share_reasoning` passes through the same policy function as a permission request for it
+  before it does anything: the hard denies and every remembered deny bind the call itself, for
+  spawned agents and attached sessions alike. The endpoint is what binds: it judges the
+  arguments the tool actually receives. A permission request for a room tool is read the same
+  way (an argument the tool does not have is ignored, a list given as JSON text is that list, an
+  option at its default is not part of the call), so that asking and acting agree; where they
+  could still differ, the call is what counts, and it is never more permissive than the policy.
+  An attached session has no way to ask: its calls are judged, and that is all. A refused call
+  is recorded as a denied request. This check never waits for the human, so no room tool blocks.
 - "Allow and remember" creates a rule that matches the **exact** subject only, scoped to an
   agent, a room, or globally.
   `shortcut: exact match only; upgrade to provider-native pattern grants (Claude updatedPermissions, Codex execpolicy amendments) if prompts become the bottleneck.`
@@ -867,7 +891,8 @@ register, receive a turn or overwrite a later one, however late its startup comp
   that happens to spell the JSON of another command is a different subject. A rule for `npm test`
   therefore does not cover `npm test` with the sandbox disabled or with extra network hosts. A
   rule the human writes names its action the way a request does (the command line, path, URL or
-  query, or the tool's whole input) and is stored in the same form. And once redaction has changed a request's subject, the
+  query, or the tool's whole input) and is stored in the same form. Its scope must be a room or
+  an agent that exists, so that no rule waits for a future id. And once redaction has changed a request's subject, the
   subject no longer identifies one action: such a request can be allowed once, but it is never
   remembered as an allow, by a decision or by a manually added rule, and no stored allow applies
   to it. A deny may be remembered; it then covers everything that redacts to the same text,
