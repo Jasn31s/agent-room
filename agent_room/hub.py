@@ -671,7 +671,8 @@ class Hub:
             self._set_state(agent_id, "starting", exit_confirmed=0)  # the account is reserved before a process exists
             launch.starter = asyncio.create_task(launch.adapter.start(
                 mode=a["permission_mode"], resume_id=a["provider_session_id"], token=token, base_url=self.base_url,
-                emit=partial(self.emit, agent_id, launch=launch)))
+                emit=partial(self.emit, agent_id, launch=launch),
+                ask=partial(self.request_permission, agent_id, asking=launch)))
             reported = await launch.starter
             if asyncio.current_task().cancelling():  # our caller was cancelled and the adapter swallowed it
                 raise asyncio.CancelledError
@@ -1122,8 +1123,9 @@ class Hub:
     async def request_permission(self, agent_id, tool, tool_input, asking=None) -> tuple[bool, str]:
         """Block until the request is decided. Whatever cannot be classified, stored or decided is denied.
 
-        An adapter that asks on its CLI's behalf passes the launch it belongs to as `asking`, as it
-        does with emit(): a launch that has been replaced is not answered for its successor.
+        An adapter that asks on its CLI's behalf uses the `ask` it was given at start, which is
+        bound to its launch as `emit` is: a launch that has been replaced is not answered for its
+        successor. The gate needs no such binding, because a fenced launch has no token.
         """
         rid = launch = fut = None
         granted = False
@@ -1272,14 +1274,15 @@ class Hub:
         exits = [self._end(launch, "stopped", "hub shutting down") for launch in list(self.launches.values())]
         for task in self._bg - set(exits):  # deliveries whose launch has already gone
             task.cancel()
-        if self._bg:  # one bounded wait for everything the hub owns, whatever an adapter does with a cancellation
-            await asyncio.wait(set(self._bg), timeout=STOP_TIMEOUT)
-        if self.launches or any(not task.done() for task in self._bg):
-            # A stop failed or something is still running: nothing is released, and close() can be called again.
-            names = ", ".join(sorted(self.agent(agent_id)["name"] for agent_id in self.launches)) or "a delivery"
-            log.error("%s did not end within %ss", names, STOP_TIMEOUT)
+        if self._bg:  # one bounded wait for all the hub owns: an exit may first wait as long for its launch's own tasks
+            await asyncio.wait(set(self._bg), timeout=2 * STOP_TIMEOUT)
+        if self.launches:  # a stop failed or is still running: nothing is released, and close() can be called again
+            names = ", ".join(sorted(self.agent(agent_id)["name"] for agent_id in self.launches))
+            log.error("agent(s) %s did not confirm they stopped within %ss", names, STOP_TIMEOUT)
             raise HubError(f"agent(s) {names} did not confirm they stopped; their accounts stay reserved "
                            "and the hub stays open. Close it again to retry.")
+        if any(not task.done() for task in self._bg):  # its agent is confirmed gone; only the adapter's call is stuck
+            log.error("a delivery to a stopped agent ignored its cancellation and was abandoned")
         db, self._db = self._db, None
         db.close()
         for fd in self._locks:

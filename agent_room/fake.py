@@ -38,9 +38,9 @@ class FakeAdapter:
     def expected_config(self, mode):
         return {"version": "fake-1", "mode": mode}
 
-    async def start(self, *, mode, resume_id, token, base_url, emit):
-        """`emit` is bound to this launch: once the launch ends, the hub ignores what it reports."""
-        self.token, self.base_url, self.resumed_from, self.emit = token, base_url, resume_id, emit
+    async def start(self, *, mode, resume_id, token, base_url, emit, ask):
+        """`emit` and `ask` are bound to this launch: once it ends, the hub ignores the one and denies the other."""
+        self.token, self.base_url, self.resumed_from, self.emit, self.ask = token, base_url, resume_id, emit, ask
         await emit({"type": "session", "session_id": resume_id or f"fake-{uuid.uuid4()}"})
         return self.report(mode)
 

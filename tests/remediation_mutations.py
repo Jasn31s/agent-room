@@ -121,6 +121,9 @@ CASES = [
     ("R02b", "hub", "            self._settle_unrecorded()\n            a = self.agent(agent_id)", "            a = self.agent(agent_id)"),
     ("R02c", "hub", 'self._end(current, "stopped", f"storage failure ({type(e).__name__})")', "pass"),
     ("R02d", "hub", "if allowed and launch.halted:", "if False:"),
+    ("R02e", "hub", "if fut and fut.done() and not fut.cancelled() and fut.result()[0] and not granted:", "if False:"),
+    ("R02f", "hub", "        if h in self._revoked:\n            return None", "        if False:\n            return None"),
+    ("R02g", "sanitize", '"[\\ud800-\\udfff]+",', '"(?!)",'),
     ("R14a", "hub", """        try:  # one cleanup scope from registration on: whatever fails in it ends the launch through _end()
             self._set_state(agent_id, "starting", exit_confirmed=0)  # the account is reserved before a process exists
 """, """        self._set_state(agent_id, "starting", exit_confirmed=0)
@@ -139,9 +142,11 @@ CASES = [
     ("R03f", "hub", 'for path, flags in ((home, os.O_RDONLY), (home / "hub.lock", os.O_RDWR)):',
      'for path, flags in ((home / "hub.lock", os.O_RDWR),):'),
     ("R03g", "hub", "await asyncio.wait(owned, timeout=STOP_TIMEOUT)", "await asyncio.gather(*owned, return_exceptions=True)"),
+    ("R03h", "hub", "await asyncio.wait(set(self._bg), timeout=2 * STOP_TIMEOUT)", "await asyncio.gather(*self._bg, return_exceptions=True)"),
     ("R16a", "hub", "owned = [t for t in (launch.starter, launch.delivery) if t]", "owned = [t for t in (launch.starter,) if t]"),
     ("R16b", "hub", "del self._delivering[launch]  # at once", "pass  # at once"),
-    ("R16c", "hub", 'launch.accepted.update(r["id"] for r in rows)', "pass"),
+    ("R16c", "hub", 'self._end(launch, "stopped", f"storage failure ({type(e).__name__})")', "pass"),
+    ("R16d", "hub", "if asking not in (None, launch):", "if False:"),
     ("M01c", "server", "        async def deny():  # again and again: a request that was in flight may only now begin to wait\n            while True:",
      "        async def deny():  # again and again: a request that was in flight may only now begin to wait\n            for _ in range(1):"),
     # --- one policy, one classification, one identity
@@ -159,9 +164,14 @@ CASES = [
     ("R13b", "hub", "if ruled and ruled[0] is True:", "if True:"),
     ("R13c", "hub", 'a = self._permit(self.agent(agent_id), "read_messages", {"include_reasoning": include_reasoning})',
      "a = self.agent(agent_id)"),
-    ("R13d", "hub", "tool_input = {k: v for k, v in tool_input.items() if v is not None and v is not False}", "pass"),
+    ("R13d", "hub", "tool_input = _room_call(tool, tool_input)", "pass"),
+    ("R13f", "hub", 'if scope != "global" and (type(scope_id) is not int or not self.db.execute(',
+     'if False and (type(scope_id) is not int or not self.db.execute('),
     ("R13e", "server", 'auth = sent[0].decode("latin-1") if len(sent) == 1 else ""', 'auth = sent[-1].decode("latin-1") if sent else ""'),
     ("H02f", "hub", '_SLASHES = re.compile(r"/(?:\\.?/)+")', '_SLASHES = re.compile(r"(?!)")'),
+    ("H02g", "hub", 'spellings.append("~" + pwd.getpwuid(os.getuid()).pw_name)', "pass"),
+    ("H02h", "hub", "homes = {home, os.path.realpath(home)}", "homes = {home}"),
+    ("H02i", "hub", 'r")(?![\\w-])")', 'r")")'),
     # --- the storage boundary
     ("R04a", "sanitize", "if _counter(k)}", "if isinstance(k, str)}"),
     ("R04b", "hub", "(state, _reason(reason), exit_confirmed, agent_id)", "(state, reason, exit_confirmed, agent_id)"),
@@ -176,6 +186,7 @@ CASES = [
     ("R12", "hub", 'if self._db is None:\n            raise HubError("the hub is closed")',
      'if False:\n            raise HubError("the hub is closed")'),
     ("R15", "hub", '"scrub": (1, lambda text: text if text is None else scrub(str(text)))', '"scrub": (1, lambda text: text)'),
+    ("R08c", "hub", "return _rule_subject(tool, given) if isinstance(given, dict) else None", "return None"),
     # --- one account for the budget
     ("R07a", "hub", '"UPDATE rooms SET auto_turns_left=MIN(auto_turns_left+1, auto_turn_budget), paused=0 "',
      '"UPDATE rooms SET auto_turns_left=MIN(auto_turns_left+1, auto_turn_budget) "'),

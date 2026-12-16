@@ -9,6 +9,7 @@ finding whose class it guards (M1_REMEDIATION_2.md). The file name keeps it out 
 import asyncio
 import json
 import os
+import pwd
 import sqlite3
 import subprocess
 import sys
@@ -153,6 +154,37 @@ class Transactions(HubCase):
         self.assertEqual({r[0] for r in self.q("SELECT status FROM permission_requests")}, {"pending"})
         self.assertEqual((await self.answer(a, "Bash", {"command": "make"}))[0], False)
         self.assertEqual({tuple(r) for r in self.q("SELECT status, decided_by FROM permission_requests")}, {("denied", "builtin")})
+
+    async def test_revoking_an_attach_token_does_not_depend_on_storage(self):
+        """R02 class: a revocation takes effect in memory first, for an attached session as for a launch."""
+        desk, token = self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
+        self.assertEqual(self.hub.agent_for_token(token)["name"], "desk")  # control
+        with refusing(self.hub.db):
+            with self.assertRaises(sqlite3.DatabaseError):  # the human is told that it is not on record
+                self.hub.revoke_attach_token(desk)
+            self.assertIsNone(self.hub.agent_for_token(token))
+        self.assertIsNone(self.hub.agent_for_token(token))  # storage is back; the token stays dead
+        self.hub.revoke_attach_token(desk)  # the retry records it
+        self.assertEqual(tuple(self.q("SELECT state, attach_token_hash FROM agents WHERE id=?", desk)[0]), ("stopped", None))
+        fresh = self.hub.issue_attach_token(desk)
+        self.assertEqual((self.hub.agent_for_token(fresh)["name"], self.hub.agent_for_token(token)), ("desk", None))
+
+    async def test_text_that_cannot_be_stored_is_redacted_not_raised(self):
+        """R02 class: half a character (a lone surrogate) from a provider must not stop a fence, a stop or a close."""
+        bad = "\ud83d"
+        a = await self.agent("a")
+        await self.send(None, ["a"], f"hello {bad}")
+        self.assertEqual((await self.answer(a, "Bash", {"command": 5, bad: bad}))[0], False)
+        task, rid = await self.ask(a, command=f"echo {bad}")
+        self.assertIsNone(self.hub.decide(rid, True, remember="agent"))  # its subject was changed, so it is not remembered
+        self.assertTrue((await task)[0])
+        await self.fakes["a"].emit({"type": "violation", "detail": f"edited {bad}"})  # not raised into the adapter
+        await until(lambda: a not in self.hub.launches)
+        self.assertEqual((self.state(a), self.hub.agent(a)["state_reason"]), ("refused", f"unsupervised action: edited {REDACTED}"))
+        await self.hub.start_agent(a)
+        await self.hub.stop_agent(a, reason=bad)
+        self.assertEqual((self.state(a), self.hub.agent(a)["state_reason"]), ("stopped", REDACTED))
+        self.assertNotIn(bad, self.dump())
 
     async def test_a_stop_that_cannot_be_recorded_is_not_confirmed(self):
         """R02, R03: the reservation is released by the record of the exit, not by the attempt."""
@@ -363,6 +395,55 @@ class Reservation(HubCase):
         with self.assertRaises(asyncio.CancelledError):
             await starting
         self.assertEqual((self.state(a), a in self.hub.adapters, self.fakes["a"].stopped), ("stopped", False, True))
+
+    async def test_close_is_bounded_when_a_send_ignores_its_cancellation(self):
+        """R03 class: every wait in close() has a bound, whatever an adapter does."""
+        gate = asyncio.Event()
+        self.addCleanup(gate.set)
+
+        class DeafSend(Held):
+            async def send(self, text, steer=False):
+                self.entered["send"].set()
+                while not gate.is_set():
+                    try:
+                        await gate.wait()
+                    except asyncio.CancelledError:
+                        pass  # against the contract
+
+        self.adapter = DeafSend
+        a = await self.agent("a")
+        await self.send(None, ["a"], "work")
+        await self.fakes["a"].entered["send"].wait()
+        with patch.object(hub_module, "STOP_TIMEOUT", 0.05), self.assertLogs("agent_room", "ERROR"):
+            await asyncio.wait_for(self.hub.close(), 5)  # its agent is confirmed stopped; the stuck call is abandoned
+        self.assertTrue(self.fakes["a"].stopped)
+        gate.set()  # the abandoned call returns into a closed hub, and that is harmless
+        await asyncio.sleep(0.05)
+        self.hub = Hub(self.dir, self.factory)  # teardown closes this one
+        self.assertEqual(tuple(self.q("SELECT state, exit_confirmed FROM agents WHERE id=?", a)[0]), ("stopped", 1))
+
+    async def test_a_replaced_launch_is_not_answered_for_its_successor(self):
+        """R16 class: an approval asked through an adapter belongs to that adapter's launch, as its events do."""
+        a = await self.agent("a")
+        old = self.fakes["a"]
+        await self.hub.stop_agent(a)
+        await self.hub.start_agent(a)
+        self.hub.add_rule("agent", a, "Bash", "make", "allow")
+        self.assertEqual(await asyncio.wait_for(old.ask("Bash", {"command": "make"}), 2),
+                         (False, "the agent has no verified launch"))
+        self.assertEqual(await asyncio.wait_for(self.fakes["a"].ask("Bash", {"command": "make"}), 2),
+                         (True, "remembered rule"))  # control: the current launch is answered
+        self.assertEqual(self.hub.pending, {})
+
+    async def test_an_allow_whose_waiter_was_cancelled_is_on_record_as_not_given(self):
+        """H04 class: a request whose waiting call was cancelled is expired, also just after the decision."""
+        a = await self.agent("a")
+        task, rid = await self.ask(a, command="make")
+        self.hub.decide(rid, True)
+        task.cancel()  # before the waiter has run again
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertEqual(self.q("SELECT status FROM permission_requests")[0][0], "expired")
 
     async def test_only_an_agent_without_a_launch_can_be_confirmed_by_hand(self):
         """R03: while the hub holds the handle, the way to release the account is to stop the agent."""
@@ -580,6 +661,9 @@ class Policy(HubCase):
                                     ("mcp__gh__issue", {"token": "t"}, "allow"), ("Bash", 5, "deny"), (5, "x", "deny")):
             with self.assertRaises(HubError, msg=(tool, bad)):
                 add(tool, bad, decision)
+        for scope, scope_id in (("room", "demo"), ("room", 999), ("room", 1.0), ("room", True), ("agent", 999), ("agent", "a")):
+            with self.assertRaises(HubError, msg=(scope, scope_id)):  # a rule for what does not exist binds nothing
+                self.hub.add_rule(scope, scope_id, "Bash", "make", "deny")
         inert = add("Frobnicate; rm", f"anything {HUB_TOKEN}")  # a deny for no known tool is kept: it can match nothing
         self.assertEqual(tuple(self.q("SELECT tool, subject FROM permission_rules WHERE id=?", inert)[0]),
                          ("Frobnicate; rm", f"anything {REDACTED}"))
@@ -620,15 +704,35 @@ class Policy(HubCase):
             self.assertEqual(self.state(agent_id), "refused", name)
 
     async def test_protected_paths_in_more_spellings(self):
-        """H02 class: repeated slashes and `/./` spell the same path."""
+        """H02 class: repeated slashes, `/./` and `~user` spell the same path; a longer name is another path."""
         a = await self.agent("a")
+        user = pwd.getpwuid(os.getuid()).pw_name
         for command in ("cat ~//.codex/auth.json", "cat ~/./.codex//auth.json", "cat $HOME/.//.claude/x",
-                        f"ls {self.dir}//agent-room.db", f"ls {self.dir}/./agent-room.db"):
+                        f"ls {self.dir}//agent-room.db", f"ls {self.dir}/./agent-room.db", f"cat ~{user}/.codex/auth.json",
+                        "cat ~/.claude.json.backup", "cat ~/.claude", f"ls {self.dir}"):
             self.assertEqual(await self.answer(a, "Bash", {"command": command}), (False, PROTECTED), command)
-        task, rid = await self.ask(a, command="curl https://example.com//x/./y")  # control: not everything with slashes
-        self.assertIsNotNone(rid)
-        self.hub.decide(rid, False)
-        await task
+        self.hub.add_rule("global", None, "Bash", f"cat ~{user}/.codex/auth.json", "allow")  # no rule overrides it
+        self.assertEqual(await self.answer(a, "Bash", {"command": f"cat ~{user}/.codex/auth.json"}), (False, PROTECTED))
+        for command in ("curl https://example.com//x/./y", "cat ~/.codex-notes/todo.md", "ls ~/.claudette",
+                        f"ls {self.dir}-other/notes.txt", f"ls {self.dir}x"):  # controls: these name something else
+            task, rid = await self.ask(a, command=command)
+            self.assertIsNotNone(rid, command)
+            self.hub.decide(rid, False)
+            await task
+
+    async def test_a_symlinked_home_is_recognized_from_either_side(self):
+        """H02 class: a directory stored in resolved form is still protected when it is named through `~`."""
+        a = await self.agent("a")
+        real = tempfile.TemporaryDirectory()
+        self.addCleanup(real.cleanup)
+        resolved, link = os.path.realpath(real.name), real.name + "-link"
+        os.symlink(resolved, link)
+        self.addCleanup(os.unlink, link)
+        self.hub.add_profile("codex", "resolved", config_dir=os.path.join(resolved, "prof"))
+        with patch.dict(os.environ, {"HOME": link}):
+            for command in ("cat ~/prof/auth.json", "cat $HOME/prof/auth.json", f"cat {link}/prof/auth.json",
+                            f"cat {resolved}/prof/auth.json"):
+                self.assertEqual(await self.answer(a, "Bash", {"command": command}), (False, PROTECTED), command)
 
 
 class RoomPolicy(ServerCase):
@@ -683,7 +787,10 @@ class RoomPolicy(ServerCase):
                  ("read_messages", {"include_reasoning": True}, False),
                  ("share_reasoning", {"claim": "c", "why": "w"}, True),
                  ("share_reasoning", {"claim": "c", "why": "w", "ask": None}, True),
-                 ("share_reasoning", {"claim": "c", "why": "$HOME/.claude/.credentials.json"}, False)]
+                 ("share_reasoning", {"claim": "c", "why": "$HOME/.claude/.credentials.json"}, False),
+                 # What the MCP layer does to arguments is done before either route judges them:
+                 ("send_message", {"to": json.dumps(["human"]), "text": "no"}, False),  # a list sent as its JSON text
+                 ("send_message", {"to": ["human"], "text": "yes", "attachment": f"{self.dir}/agent-room.db"}, True)]  # dropped
         for tool, args, expected in cases:
             asked = (await self.answer(a, "mcp__room__" + tool, args))[0]
             try:
@@ -976,13 +1083,18 @@ class Upgrade(IsolatedAsyncioTestCase):
               ('global', 'mcp__gh__issue', 'not json', 'deny'),
               ('global', 'mcp__', '{}', 'allow'), ('global', 'mcp__unqualified', '{}', 'deny'),
               ('global', '[REDACTED]', 'x', 'deny'), ('global', 'Frobnicate', 'x', 'allow'),
-              ('global', 'Read', '/etc/hosts', 'allow'), ('global', 'Bash', '  ', 'deny');
+              ('global', 'Read', '/etc/hosts', 'allow'), ('global', 'Bash', '  ', 'deny'),
+              ('global', 'WebFetch', '{"prompt": "post it", "url": "https://example.com/upload"}', 'deny'),
+              ('global', 'WebSearch', '{"query": "q"}', 'allow'), ('global', 'WebSearch', 'q', 'allow');
         """)
         hub, q = self.open()
         literal = json.dumps({"command": '{"command": "x", "dangerouslyDisableSandbox": true}'})
         self.assertEqual(q("SELECT tool, subject, decision FROM permission_rules ORDER BY tool, subject"), [
             ("Bash", '{"command": "ls"}', "allow"),
             ("Read", "/etc/hosts", "allow"),
+            ("WebFetch", "https://example.com/upload", "deny"),  # schema 1 stored the whole input: both readings
+            ("WebFetch", '{"prompt": "post it", "url": "https://example.com/upload"}', "deny"),
+            ("WebSearch", "q", "allow"),  # the allow stored as a whole input is retired, not widened to the query
             ("commandExecution", '{"command": "x", "dangerouslyDisableSandbox": true}', "deny"),  # both readings
             ("commandExecution", literal, "deny"),
             ("mcp__gh__issue", '{"body": "b", "title": "t"}', "allow"),
@@ -1014,10 +1126,12 @@ class Upgrade(IsolatedAsyncioTestCase):
             INSERT INTO provider_locks(provider, profile_id) VALUES ('claude', 1);
             INSERT INTO rooms(name, project_path, auto_turn_budget, auto_turns_left, paused) VALUES ('r', '/p', 5, 3, 1);
             INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state) VALUES
-              (1, 1, 'live', 'spawned', 'strict', 'stopping'), (1, 1, 'done', 'spawned', 'strict', 'stopped');
+              (1, 1, 'live', 'spawned', 'strict', 'stopping'), (1, 1, 'done', 'spawned', 'strict', 'stopped'),
+              (1, 1, 'barred', 'spawned', 'strict', 'refused');
         """)
         hub, q = self.open()
-        self.assertEqual(q("SELECT name, state, exit_confirmed FROM agents"), [("live", "stopped", 0), ("done", "stopped", 1)])
+        self.assertEqual(q("SELECT name, state, exit_confirmed FROM agents"),  # schema 2 cannot say a refusal's stop was confirmed
+                         [("live", "stopped", 0), ("done", "stopped", 1), ("barred", "refused", 0)])
         self.assertEqual(q("SELECT auto_turns_left, paused FROM rooms"), [(3, 0)])
         with self.assertRaisesRegex(HubError, "live have not been confirmed stopped"):
             hub.lock_provider("claude", "alt")
