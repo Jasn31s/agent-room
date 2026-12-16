@@ -620,9 +620,10 @@ fixture test first.
 An unclassified event is searched only where a provider is known to nest what matters (`event`,
 `payload`, `params`, `message`, `item`), a few levels deep. Nothing else in it is read, so a
 summary-shaped object inside a raw, secret or private branch is never picked up, and an event
-that is raw reasoning is not searched at all. A usage label is text the provider chose, so it is
-kept only if it is built from a fixed vocabulary of counter words (`input_tokens`,
-`cacheReadInputTokens`, …): a label cannot carry a credential, whatever its shape.
+that is raw reasoning is not searched at all, nor is anything inside a thought block. A usage
+label is text the provider chose, so it is kept only if it is built from a fixed vocabulary of
+counter words (`input_tokens`, `cacheReadInputTokens`, …): a label cannot carry a credential,
+whatever its shape. A count is kept only if a database and a JSON reader can hold it.
 
 *Data the human must be able to read is redacted, not discarded:* message bodies, permission
 requests (input and subject), human notes on decisions, rule text, failure reasons, and whatever
@@ -630,15 +631,25 @@ is returned to an agent as an error. The redaction works:
 
 - **By key.** A value under a key that names a secret (`token`, `secret`, `password`, `api_key`,
   `authorization`, `cookie`, `credential`, `private_key`, `session_key`, …, in any spelling)
-  becomes `[REDACTED]`. Numbers are kept, so usage counts such as `input_tokens` survive. A
-  secret used as a mapping key is redacted too.
+  becomes `[REDACTED]`. "Any spelling" means: the key is cut into words at separators, at
+  camelCase and acronym borders and at digits, and judged by its words and by its words run
+  together, so `apiKeys`, `DBPassword`, `ACCESSTOKEN`, `auth.token` and `password2` are all
+  caught. A word that is also part of ordinary words (`auth` in `author`) must stand alone.
+  Numbers are kept, so usage counts such as `input_tokens` survive. A secret used as a mapping
+  key is redacted too.
 - **By shape**, in every string: `Bearer …` in any letter case, Anthropic/OpenAI-style `sk-…`
   keys, GitHub tokens, AWS access keys, Google API keys, Slack tokens, JWTs, PEM private keys, and
-  the hub's own tokens. Half a character (a lone surrogate) is redacted the same way, because
-  SQLite cannot store it and one in a provider's text must not stop a stop or a shutdown. Every token the hub issues starts with `aroom_`, so it is recognized
+  the hub's own tokens. A private key is redacted up to its END line, or, if it is cut off, up
+  to the next key or the end of the text. Half a character (a lone surrogate) is redacted the
+  same way, because SQLite cannot store it and one in a provider's text must not stop a stop or
+  a shutdown. Every pattern costs time in proportion to the text: a single call must not hold
+  the hub's one event loop. Every token the hub issues starts with `aroom_`, so it is recognized
   anywhere without the hub keeping the plaintext.
 - **Visibly.** Whatever is removed leaves `[REDACTED]` in its place, so it is always evident that
   a value no longer says exactly what was sent. The broker relies on this (§9).
+- **Value by value.** A structured value (a permission request's input, a reasoning record) is
+  redacted one string at a time and then written as JSON. Its JSON text is never redacted as
+  text, because a pattern could then cut across its fields and leave something no reader can parse.
 
 Failure reasons name an error type, never an exception's message, and log lines are redacted the
 same way. Redaction happens where a column is written, not where a caller remembers to: an
@@ -653,15 +664,20 @@ and removes remembered allows whose subject had been redacted.
 
 Migration 003 brings every row an earlier version stored to the rules above, using the hub's own
 functions, and retires what cannot be made exact. It scrubs every column that was written from
-text a caller or a provider supplied and deletes stored events again. It rewrites remembered
+text a caller or a provider supplied, deletes stored events again, and deletes a reasoning record
+that is no longer JSON. A name that reads like a key is replaced by one with an underscore
+(`room_3`), which no name given through the hub can contain, so the replacement is never taken. It rewrites remembered
 rules in the one form requests are now compared in (§9). Earlier versions stored a subject either
 as the identifying text or as the JSON of the whole input, depending on the tool and the version,
 so a stored subject that is JSON can be read two ways: such an allow is deleted, such a deny is
-kept in both readings, and a rule that can no longer name an action is removed. It makes
+kept in both readings, and a rule that can no longer name an action is removed. That includes
+every remembered allow for a tool whose subject is its whole input (MCP tools, `Glob`, `Grep`):
+schema 1 may have stored only one field of it, so the human decides those again. It makes
 profile directories absolute; a profile whose directory was relative, or had to be altered,
 stops being the authorized account until the human locks it again. And it marks agents that an
 earlier hub left active, or `refused`, as not confirmed stopped (§6): the old schema cannot say
-whether a refused agent's stop was confirmed. A
+whether a refused agent's stop was confirmed. A room that was paused stays paused: a credit the
+old hub had left it is dropped, not used to continue without the human. A
 migration is one transaction: one that fails changes nothing and releases the home.
 
 **Restart behaviour (V1).** On startup the hub marks every `pending` permission request
