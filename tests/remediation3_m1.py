@@ -953,6 +953,23 @@ class Cancellation(HubCase):
         self.assertEqual(seen, {"never began", "cancelled before verification", "cancelled after verification", "returned"})
         self.hub.lock_provider("claude", "other")  # every exit was confirmed, so no account is still reserved
 
+    async def test_a_start_whose_launch_was_fenced_before_it_returned_says_so(self):
+        """Review of this round: a start either returns with a live launch or leaves none, and does not report the latter as the former."""
+        async def violates(adapter, text):
+            await adapter.emit({"type": "violation", "detail": "ran a command without asking"})
+
+        class AtOnce(FakeAdapter):  # its first turn runs, and breaks the rules, before the send returns
+            async def send(self, text, steer=False):
+                await violates(self, text)
+
+        self.adapter = AtOnce
+        a = await self.agent("a", start=False)
+        await self.send(None, ["a"], "go")
+        with self.assertRaisesRegex(HubError, "a was halted while starting"):
+            await self.hub.start_agent(a)
+        await until(lambda: a not in self.hub.launches)
+        self.assertEqual((self.state(a), self.fakes["a"].stopped, self.hub.agent(a)["exit_confirmed"]), ("refused", True, 1))
+
     async def test_a_cancelled_start_whose_stop_fails_keeps_its_account(self):
         """Q05 class: the cleanup of a cancelled start is a stop like any other; unconfirmed, it reserves the account."""
         self.hub.add_profile("claude", "other")
@@ -1044,15 +1061,34 @@ class Delivery(HubCase):
         self.assertEqual((len(first.turns), self.budget(), self.q("SELECT state FROM deliveries")[0][0]), (1, (0, 1), "queued"))
         await asyncio.sleep(0.05)
         self.assertEqual((len(first.turns), target in self.hub.launches), (1, False))  # nothing retries without the human
-        with self.assertLogs("agent_room", "ERROR"):
-            await self.hub.start_agent(target)  # the mark still fails: the same again, one human start per turn
-            await until(lambda: target not in self.hub.launches)
+        with self.assertLogs("agent_room", "ERROR"), self.assertRaisesRegex(HubError, "target was halted while starting"):
+            await self.hub.start_agent(target)  # the mark still fails: the same again, one human start per turn, and
+        await until(lambda: target not in self.hub.launches)  # the start says that its launch did not survive it
         self.assertEqual((len(self.fakes["target"].turns), self.budget()), (1, (0, 1)))
         self.hub.db.execute("DROP TRIGGER no_mark")
         await self.hub.start_agent(target)
         await until(lambda: not self.hub._delivering)
         self.assertEqual((len(self.fakes["target"].turns), self.q("SELECT state FROM deliveries")[0][0], self.budget()),
                          (1, "delivered", (0, 0)))
+
+    async def test_a_turn_is_on_record_as_delivered_whole_or_not_at_all(self):
+        """Review of this round: the mark of a turn's messages is one transaction. Half a turn on record would
+        never be offered again, although the launch that took it was stopped at once."""
+        target = await self.agent("target", start=False)
+        for text in ("first", "second"):
+            await self.send(None, ["target"], text)
+        second = self.q("SELECT MAX(id) FROM messages")[0][0]
+        self.hub.db.execute(f"CREATE TEMP TRIGGER no_mark BEFORE UPDATE ON deliveries WHEN old.message_id={second} {ABORT}")
+        with self.assertLogs("agent_room", "ERROR"), self.assertRaisesRegex(HubError, "halted while starting"):
+            await self.hub.start_agent(target)
+        self.hub.db.execute("DROP TRIGGER no_mark")
+        self.assertEqual([r[0] for r in self.q("SELECT state FROM deliveries ORDER BY message_id")], ["queued", "queued"])
+        await until(lambda: target not in self.hub.launches)
+        await self.hub.start_agent(target)
+        await until(lambda: not self.hub._delivering)
+        turn, = self.fakes["target"].turns
+        self.assertTrue("first" in turn and "second" in turn)
+        self.assertEqual([r[0] for r in self.q("SELECT state FROM deliveries ORDER BY message_id")], ["delivered", "delivered"])
 
     async def test_when_the_credit_cannot_be_returned_either_the_room_waits_for_the_human(self):
         """Q13, the stated limit: storage refuses the refund too. The credit is lost, never minted; the room pauses."""

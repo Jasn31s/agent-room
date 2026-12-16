@@ -303,6 +303,8 @@ CASES = [
      '                self.db.execute("UPDATE agents SET attach_token_hash=NULL'),
     # --- cancellation, and the credit of a turn that could not be recorded
     ("Q05", "hub", "if not launch.halted:  # else a stop", "if not launch.halted and not launch.verified:  # else a stop"),
+    ("Q05b", "hub", "if launch.halted:  # fenced during that await", "if False:  # fenced during that await"),
+    ("Q13b", "hub", "with self._tx():  # the whole turn or none of it", "if True:  # the whole turn or none of it"),
     ("Q13", "hub", "                if not recorded:\n                    if reservation", "                if not accepted:\n                    if reservation"),
     # --- redaction: shapes side by side, and names that name a secret
     ('H10b', 'sanitize', 'safe_key = key if scrub(key) == key and (not under_secret_key or _counter(key)) else REDACTED',

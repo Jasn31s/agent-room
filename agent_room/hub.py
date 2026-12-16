@@ -749,6 +749,8 @@ class Hub:
                 launch.verified = True
                 self.adapters[agent_id] = launch.adapter
                 await self._kick(agent_id)  # in the scope too: a start cancelled at its last await ends its launch
+                if launch.halted:  # fenced during that await (its first turn failed, a violation, a stop)
+                    raise halted
         except asyncio.CancelledError:
             if not launch.halted:  # else a stop, refusal or shutdown cancelled the start and confirms the exit
                 await asyncio.shield(self._end(launch, "stopped", "start cancelled"))
@@ -1075,7 +1077,8 @@ class Hub:
             recorded = False
             try:
                 if accepted:
-                    self._mark_delivered(agent_id, rows)
+                    with self._tx():  # the whole turn or none of it: a turn half on record would never be offered again
+                        self._mark_delivered(agent_id, rows)
                     recorded = True
             finally:  # a turn that is not on record as delivered returns its credit, whyever it is not
                 if not recorded:
