@@ -42,11 +42,17 @@ SHAPES = {
     "github": ("ghp_GITHUBTOKENgithubtoken12", ["GITHUBTOKEN"]),
     "github pat": ("github_pat_PATPATPAT_patpatpat_0123", ["PATPATPAT", "patpatpat"]),
     "aws": ("AKIAIOSFODNN7EXAMPLE", ["IOSFODNN7EXAMPLE"]),
+    "aws temporary": ("ASIAIOSFODNN7TEMPKEY", ["IOSFODNN7TEMPKEY"]),
     "google": ("AIza" + "G" * 35, ["G" * 20]),
     "slack": ("xoxb-SLACKTOKEN-slacktoken", ["SLACKTOKEN", "slacktoken"]),
+    "slack app": ("xapp-SLACKAPP-slackapp01", ["SLACKAPP", "slackapp01"]),
+    "bearer url-encoded": ("Bearer%20UrLeNc%2BoDeD%3D12345678", ["UrLeNc", "oDeD", "12345678"]),
     "jwt": ("eyJHEADERhdr.PAYLOADpayload.SIGNATUREsig", ["HEADERhdr", "PAYLOADpayload", "SIGNATUREsig"]),
     "jwe": ("eyJJWEHEADER.JWEKEYJWEKEY.JWEIVJWEIV.JWECIPHERTEXT.JWETAGJWETAG", ["JWEKEYJWEKEY", "JWEIVJWEIV", "JWECIPHERTEXT", "JWETAGJWETAG"]),
+    "jwe direct": ("eyJJWEDIRHDR..DIRIVDIRIV.DIRCIPHERTEXT.DIRTAGDIRTAG", ["DIRIVDIRIV", "DIRCIPHERTEXT", "DIRTAGDIRTAG"]),
     "pem": ("-----BEGIN RSA PRIVATE KEY-----\nMIIPEMBODY+/=\n-----END RSA PRIVATE KEY-----", ["MIIPEMBODY"]),
+    "pgp": ("-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQPGPBODY+/=\n-----END PGP PRIVATE KEY BLOCK-----", ["lQPGPBODY"]),
+    "pem ed25519": ("-----BEGIN ED25519 PRIVATE KEY-----\nMC4EDBODY\n-----END ED25519 PRIVATE KEY-----", ["MC4EDBODY"]),
 }
 # What may stand between two secrets, or before the first: nothing, punctuation, white space, and the ways
 # text spells a separator with letters and digits (an escape in JSON or repr(), a URL escape).
@@ -824,8 +830,12 @@ class Redaction(ServerCase):
         for before in ("", "x", "9", "_", "-", ".", "eyJ", "sk-", "Bearer ", "AKIA", "aroom_", "abc" * 30):
             for after in ("", "x", "9", "_", "-", ".eyJ", "Bearer", " ", "A" * 60):
                 self.assertNotIn(HUB_TOKEN, scrub(before + HUB_TOKEN + after), (before, after))
-        self.assertEqual(scrub(f"x_{HUB_TOKEN}_{SHAPES['jwt'][0]}"), f"x_{REDACTED}_{REDACTED}")  # the auditor's case
-        self.assertEqual(scrub(HUB_TOKEN + "_Bearer AbCdEfGh12345678"), f"{REDACTED}_{REDACTED}")  # and takes no more than itself
+        self.assertEqual(scrub(f"x_{HUB_TOKEN}_{SHAPES['jwt'][0]}"), f"x_{REDACTED}")  # the auditor's case: one redaction for both
+        self.assertEqual(scrub(HUB_TOKEN + "_Bearer AbCdEfGh12345678"), REDACTED + REDACTED)
+        real = "aroom_" + "S" * 43  # review of this round: `aroom_` and a few characters in front must not use the match up
+        for lead in range(0, 60):
+            for text in (f"aroom_{'k' * lead}{real}", f"aroom_{'k' * lead}_{real}", f"aroom_{'k' * lead}{real} and more"):
+                self.assertNotIn("S" * 10, scrub(text), text)
 
     def test_what_is_ordinary_text_stays(self):
         """The other direction: redaction that reaches further must not start eating prose, paths and names."""
@@ -836,6 +846,13 @@ class Redaction(ServerCase):
             self.assertEqual(scrub(text), text)
         self.assertEqual(scrub("key sk-ant-api03-ANTHRKEY_anthrkey-0123456789, then more"), f"key {REDACTED}, then more")
         self.assertEqual(scrub(f"{SHAPES['github'][0]}@github.com/owner/repo"), f"{REDACTED}@github.com/owner/repo")
+        # Review of this round: what the human must read to decide stays readable. A redaction ends at `/`, `=` and a space.
+        key = SHAPES["aws"][0]
+        for text, shown in ((f"cp ./notes.txt /tmp/{key}/../.ssh/authorized_keys", f"cp ./notes.txt /tmp/{REDACTED}/../.ssh/authorized_keys"),
+                            (f"curl https://h/keys/{key}/rotate/now.json?force=1", f"curl https://h/keys/{REDACTED}/rotate/now.json?force=1"),
+                            (f"Credential={key}/20130524/us-east-1/s3/aws4_request", f"Credential={REDACTED}/20130524/us-east-1/s3/aws4_request"),
+                            (f"export K={key}; rm -rf ~", f"export K={REDACTED}; rm -rf ~"), (f"The key is {key}.", f"The key is {REDACTED}.")):
+            self.assertEqual(scrub(text), shown)
 
     def test_a_key_that_names_a_secret_hides_text_and_numbers(self):
         """Q14: passphrases, authorization in any compound, the short forms that stand alone; only a usage count stays."""
@@ -853,10 +870,12 @@ class Redaction(ServerCase):
             sanitize({"password": 12345678, "pin_token": 4711, "token": 999999, "secret": 0.5, "api_key": [1, 2],
                       "auth": {"otp": 123456, "input_tokens": 3}, "enabled_secret": True, "passphrase": None}),
             {"password": REDACTED, "pin_token": REDACTED, "token": REDACTED, "secret": REDACTED,
-             "api_key": [REDACTED, REDACTED], "auth": {REDACTED: REDACTED},  # its keys too: see the next test
+             "api_key": [REDACTED, REDACTED], "auth": {REDACTED: REDACTED, "input_tokens": REDACTED},  # see the next test
              "enabled_secret": True, "passphrase": None})
         counts = {"usage": {"input_tokens": 12, "cacheReadInputTokens": 3, "total": 5}, "max_tokens": 4096, "token_count": 7.5}
         self.assertEqual(sanitize(counts), counts)
+        for label in ("api_token", "apiToken", "server_token", "web_token", "read_token", "tool_use_secret"):
+            self.assertEqual(sanitize({label: 918273645}), {label: REDACTED}, label)  # counter words, but no count
         self.assertEqual(sanitize({"input_tokens": "MARK-text"}), {"input_tokens": REDACTED})  # a count, never a text
 
     def test_a_secret_used_as_a_mapping_key_is_hidden_under_a_key_that_names_one(self):
@@ -867,6 +886,7 @@ class Redaction(ServerCase):
                           "api_keys": [{REDACTED: REDACTED}], "plain": {"OPAQUE": "kept", REDACTED: 1}})
         counts = {"token_usage": {"input": 5, "output": 7, "total": {"reasoningOutputTokens": 4}}}
         self.assertEqual(sanitize(counts), counts)
+        self.assertEqual(sanitize({"api_tokens": {"OPAQUE-MARK": 1}}), {"api_tokens": {REDACTED: 1}})  # a count of tokens, not their names
 
     async def test_adjacent_secrets_do_not_reach_the_database_or_a_recipient(self):
         """Q07: through the real room tool, in both orders and with both separators the audit used."""

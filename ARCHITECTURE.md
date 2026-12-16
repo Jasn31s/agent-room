@@ -570,12 +570,16 @@ databases forward. The schema is one file, `agent_room/schema.sql`, and its numb
 `PRAGMA user_version` (4; the numbers 1 to 3 were experimental schemas). At startup the hub does
 exactly one of three things:
 
-- The database file is empty: it creates the schema in one transaction. A crash before the commit
-  leaves the file empty, so there is no half-made database.
-- The database is this version's: it is opened. "This version's" means the number *and* every
-  table, index, view and trigger in the file, exactly as `schema.sql` writes them, so a schema
-  that was changed without changing its number is not mistaken for the current one, and nothing
-  that was added to a database (a trigger that writes a rule, say) is opened along with it.
+- There is no database file, or it is empty: it creates the schema in one transaction. A crash
+  before the commit leaves the file empty, so there is no half-made database; and the first
+  start writes no journal file that a crash could leave behind.
+- The database is this version's: it is opened. "This version's" means the number *and*
+  everything in the file's schema table, exactly as `schema.sql` writes it: every table, index,
+  view and trigger, under whatever name. So a schema that was changed without changing its
+  number is not mistaken for the current one, and nothing that was added to a database (a
+  trigger that writes a rule, say, stored under a reserved `sqlite_` name) is opened along with
+  it. What is compared is the schema, not the rows: a database that carries this schema and
+  other content is this version's.
 - Anything else is refused with an error that says why and what to do: an experimental schema
   (1 to 3), a later one, another program's database, a file that is not a database. Nothing is
   migrated, repaired, scrubbed or deleted, and the refusal releases the home.
@@ -658,13 +662,17 @@ before either is asked.
   recorded at the next request, and a restart settles the rest. That settling goes by what the
   table holds, not by whether a failure was noticed: a request that is still `pending` without
   anyone waiting for it is recorded as denied at the next request, whatever lost its record.
-  Revoking an attached session's token follows the same rule, and so does replacing one: the
-  agent is fenced in memory before anything is read or written, so neither a failed read nor a
-  failed write can keep the old token alive in the running hub. If the revocation could not be
-  stored, the human is told, and `close()` stores it or does not finish (below): a hub that
-  closed normally never brings a revoked token back. `shortcut: a process that dies between a
-  revocation that could not be stored and its next close loses it; the stored token works again
-  after the restart. Closing that gap needs a second place to store it.`
+  Revoking an attached session's token follows the same rule, and so does replacing one. The
+  attach tokens in force are a registry in memory, loaded at start, and a token is looked up
+  there and nowhere else. Revoking or replacing takes the token out of the registry before
+  anything is read or written, so neither a failed read nor a failed write can keep it alive in
+  the running hub; a replacement enters the registry only once it is stored. Nothing is kept
+  about a revocation that could not be stored: the human is told, and `close()` brings the table
+  in line with the registry (every stored token that is not in force is removed) or does not
+  finish (below). So a hub that closed normally never brings a revoked token back, and no
+  failed call leaves anything behind that a later call could trip over. `shortcut: a process
+  that dies between a revocation that could not be stored and its next close loses it; the
+  stored token works again after the restart. Closing that gap needs a second place to store it.`
 
 A transaction includes its commit: if anything in it fails, nothing of it stays visible. If even
 the rollback fails, the connection may show what was never stored, so the hub refuses all work
@@ -716,33 +724,36 @@ is returned to an agent as an error. The redaction works:
   because it is an ordinary name far more often: `pin`, `key`, `signature`, `dsn`; a value under
   one of those is judged by its shape only. A number under a secret-named key is redacted like
   text, because a PIN or a one-time code is a number; the exception is a usage count, recognized
-  by a label of two or more counter words (`input_tokens`, `max_tokens`), so those survive. A
-  secret used as a mapping key is redacted too: a key that has a known shape, and every key of a
-  mapping that sits under a secret-named key (`tokens: {<token>: …}`), unless that mapping holds
-  usage counts.
+  by a label built from counter words that ends in what is counted (`input_tokens`,
+  `max_tokens`, `token_count`, `token_usage`; not `api_token`), so those survive. A secret used
+  as a mapping key is redacted too: a key that has a known shape, and under a secret-named key
+  (`tokens: {<token>: …}`) every key that is not itself a usage label.
 - **By shape**, in every string: `Bearer …` in any letter case, Anthropic/OpenAI-style `sk-…`
   keys, GitHub tokens, AWS access keys, Google API keys, Slack tokens, JWTs, PEM private keys, and
-  the hub's own tokens. Every prefix but one is distinctive and is recognized wherever it stands,
-  also directly after a letter or a digit (`-p<key>`, a terminal colour code). The exception is
-  `sk-`, which must stay out of words like `task-ant-…`: it is recognized where it begins after
-  anything but a letter or a digit (so also after `_`, as in `mcp__srv__sk-…`), and after an
-  escape: the `repr()` of a text and JSON write a newline as `\n`, and its `n` must not hide a
-  key at the start of a line; a URL writes a space as `%20`. `shortcut: an sk- key written
-  directly after a letter or a digit is not recognized.` A private key is redacted up to its END
-  line, or, if it is cut off, up to the next key or the end of the text.
+  the hub's own tokens. Named exactly: `Bearer` followed by a space (also written `+` or as a
+  URL escape) and a value; `sk-`; `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`; `AKIA`
+  and `ASIA` key ids; `AIza`; `xoxa-`, `xoxb-`, `xoxe-`, `xoxp-`, `xoxr-`, `xoxs-`, `xapp-`; a
+  JWT or JWE (three or more segments beginning `eyJ`); `-----BEGIN … PRIVATE KEY-----` and
+  `… PRIVATE KEY BLOCK-----`; `aroom_` and 43 or more token characters. Every prefix but one is
+  distinctive and is recognized wherever it stands, also directly after a letter or a digit
+  (`-p<key>`, a terminal colour code). The exception is `sk-`, which must stay out of words like
+  `task-ant-…`: it is recognized where it begins after anything but a letter or a digit (so also
+  after `_`, as in `mcp__srv__sk-…`), and after an escape: the `repr()` of a text and JSON write
+  a newline as `\n`, and its `n` must not hide a key at the start of a line; a URL writes a
+  space as `%20`. `shortcut: an sk- key written directly after a letter or a digit is not
+  recognized.` A private key is redacted up to its END line, or, if it is cut off, up to the
+  next key or the end of the text.
 - **One shape cannot hide another.** Two secrets written side by side, in either order and with
   any separator or none, are both removed, and neither loses only its beginning. That follows
   from how the patterns are applied, one kind after another, each to what the ones before it
-  left: the hub's own tokens first, exactly and without asking for a boundary, so that nothing
-  standing around one can hide it; then private keys and `Bearer` values, the two shapes with a
-  space in them; then JWTs; then the one-word keys. What a pass removes ends in `]`, so what
-  stood right behind it begins at a boundary for the next pass. And what is written together
-  with a secret is redacted with it, to the end of the run of characters a key or token can
-  consist of: a redaction never ends in the middle of the next secret. Half a character (a lone surrogate) is redacted the
-  same way, because SQLite cannot store it and one in a provider's text must not stop a stop or
-  a shutdown. Every pattern costs time in proportion to the text: a single call must not hold
-  the hub's one event loop. Every token the hub issues starts with `aroom_`, so it is recognized
-  anywhere without the hub keeping the plaintext.
+  left: private keys and `Bearer` values first, the two shapes with a space in them; then the
+  hub's own tokens, for which no boundary is asked and of which the whole run of token
+  characters goes, so that nothing written in front of one can use the match up; then JWTs;
+  then the one-word keys. What a pass removes ends in `]`, so what stood right behind it begins
+  at a boundary for the next pass. And what is written together with a secret is redacted with
+  it, as far as letters and digits go on with only `_`, `-` or `.` between them: a redaction
+  never ends in the middle of the next secret. It does end at a `/`, a `=` or a space, so the
+  rest of a path, a URL or a command stays readable to whoever has to approve it.
 - **Visibly.** Whatever is removed leaves `[REDACTED]` in its place, so it is always evident that
   a value no longer says exactly what was sent. The broker relies on this (§9).
 - **Value by value.** A structured value (a permission request's input, a reasoning record) is
@@ -770,8 +781,10 @@ approval with a deny, fences and stops every launch, waits for its own backgroun
 only then closes the database. Concurrent `close()` calls are one close. If a stop fails or does
 not return in time, `close()` raises and the hub stays as it is, closing and still holding its
 home, so that the stop can be retried by closing again; nothing is released on a guess. The same
-holds for a revocation of an attach token that could not be stored when it was made: `close()`
-stores it, and if it still cannot, raises and stays open. A stop says what it did: stopping an
+holds for what could not be stored when it happened, a revocation of an attach token or the
+record that an allow was not handed over: `close()` stores it, before it looks at the launches,
+and if it cannot, raises and stays open. A transaction that a quarantine left open is rolled
+back first; nothing is written into it. A stop says what it did: stopping an
 agent that is stopped and confirmed is no error, but one that does not exist, or one that an
 earlier hub left unconfirmed and this hub has no launch of, is refused, so that "stopped" is
 never reported for a process nobody stopped (the human confirms that one, §6). The note that a

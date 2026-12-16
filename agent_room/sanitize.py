@@ -41,37 +41,39 @@ _B64 = "[A-Za-z0-9_-]"
 # never has to begin inside text that another one consumed, and none can leave half of another's secret:
 # - what a pass removes ends in `]`, so what stood right behind it begins at a boundary for the passes after it;
 # - what is written together with a secret is redacted with it, as far as letters and digits go on with only
-#   the punctuation of keys and tokens between them (_REST), so a second secret joined to the first
-#   (`<key>_<jwt>`, `<key><key>`) goes with it instead of losing only its beginning. Punctuation at the very
-#   end stays, so a sentence keeps its full stop;
-# - the two shapes with a space in them come before every pass that uses _REST, which could otherwise take
-#   their first word and leave the rest. For the same reason a value that itself ends in `Bearer` is followed
-#   by one more value.
+#   the punctuation a key or token can have inside it (_REST), so a second secret joined to the first
+#   (`<key>_<jwt>`, `<key><key>`) goes with it instead of losing only its beginning. A `/`, a `=` or a space ends
+#   it: the rest of a path, a URL or a command stays readable to whoever has to approve it;
+# - the two shapes with a space in them come first, before any pass could take their first word and leave the
+#   rest. For the same reason a value that itself ends in `Bearer` is followed by one more value.
 # Every pass costs time in proportion to the text: a failed attempt either reads a bounded number of characters
 # or can begin only once in each run of characters it reads (tests time them all).
-_REST = r"(?:[_.~+/=-]*[A-Za-z0-9]+)*+"
+_REST = r"(?:[_.-]*[A-Za-z0-9]+)*+"
 _SHAPES = [re.compile(pattern, re.S) for pattern in (
-    # This hub's own tokens, first and by themselves: no boundary is asked for and no other pattern has seen
-    # the text yet, so nothing that stands around a token can hide it. Exactly a token and no more, so that
-    # this pass cannot take the first word of a shape that follows.
-    TOKEN_PREFIX + r"[A-Za-z0-9_-]{43}",
     # A private key, up to its END line, else up to the next key or the end of the text. Written so that
     # many BEGIN lines without an END cost time in proportion to the text, not to its square.
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?!-----(?:BEGIN|END) ).)*(?:-----END [A-Z ]*PRIVATE KEY-----)?",
-    # `Bearer <value>` in any letter case, wherever it stands, the space written as one or as `%20`.
-    r"(?i:Bearer)(?:\s|%20)+[A-Za-z0-9_.~+/=-]{8,}+(?:(?<=(?i:Bearer))(?:\s|%20)+[A-Za-z0-9_.~+/=-]{8,}+)*+",
-    # A JWT. In a run like `eyJeyJeyJ...` every `eyJ` could be a start, and each would read the rest of the
-    # run. An attempt therefore begins only where such a run begins, takes the run's first `eyJ` for good, and
-    # keeps what stood before it, which the next pass reads like any other text.
-    rf"(?<!{_B64})(?>(?P<kept>{_B64}*?)eyJ){_B64}{{8,}}+\.{_B64}{{8,}}+\.{_B64}{{8,}}+" + _REST,
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:(?!-----(?:BEGIN|END) ).)*"
+    r"(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)?",
+    # `Bearer <value>` in any letter case, wherever it stands, the space written as one, as `+` or as a URL escape.
+    r"(?i:Bearer)(?:\s|\+|%[0-9A-Fa-f]{2})+[A-Za-z0-9_.~+/=%-]{8,}+"
+    r"(?:(?<=(?i:Bearer))(?:\s|\+|%[0-9A-Fa-f]{2})+[A-Za-z0-9_.~+/=%-]{8,}+)*+",
+    # This hub's own tokens, wherever they stand: no boundary is asked for, and the two passes before this one
+    # only remove text, so nothing that stands around a token can hide it. The whole run of token characters
+    # goes, not just 43 of them: `aroom_` and a few characters in front of a token would otherwise use the
+    # match up and leave the token's own characters behind.
+    TOKEN_PREFIX + r"[A-Za-z0-9_-]{43,}+" + _REST,
+    # A JWT or JWE. In a run like `eyJeyJeyJ...` every `eyJ` could be a start, and each would read the rest of
+    # the run. An attempt therefore begins only where such a run begins, takes the run's first `eyJ` for good,
+    # and keeps what stood before it, which the next pass reads like any other text.
+    rf"(?<!{_B64})(?>(?P<kept>{_B64}*?)eyJ){_B64}{{8,}}+\.{_B64}*+\.{_B64}{{8,}}+" + _REST,
     # The shapes that are one word: one test of the first letter for all of them.
     r"(?=[sgAx])(?:" + "|".join([
         rf"{_B}sk-[A-Za-z0-9_-]{{16,}}+",
         r"gh[pousr]_[A-Za-z0-9]{20,}+",
         r"github_pat_[A-Za-z0-9_]{20,}+",
-        r"AKIA[0-9A-Z]{16}",
+        r"A[KS]IA[0-9A-Z]{16}",
         r"AIza[0-9A-Za-z_-]{35}",
-        r"xox[abprs]-[A-Za-z0-9-]{10,}+",
+        r"x(?:ox[abeprs]|app)-[A-Za-z0-9-]{10,}+",
     ]) + ")" + _REST,
     "[\ud800-\udfff]+",  # half a character: not a secret, but SQLite cannot store it, so it must not stay
 )]
@@ -126,10 +128,15 @@ def _names_secret(key: str) -> bool:
     return bool(_SECRET_IN_KEY.search("".join(words)) or any(w in _SECRET_WORDS or w.endswith("auth") for w in words))
 
 
+def _usage(key: str) -> bool:
+    """A key that names a secret and is a usage label all the same: counter words that end in what is counted.
+    `input_tokens`, `token_count` and `token_usage` are; `token`, `pin_token` and `api_token` are not."""
+    return _counter(key) and _snake(key).rsplit("_", 1)[-1] in ("tokens", "count", "counts", "usage")
+
+
 def _clean(o, under_secret_key, counts):
-    """`counts`: a number here may stay. Under a key that names a secret only a usage count may, and a usage
-    label has more than one word: a number under `password`, `pin_token` or `token` is as secret as text
-    would be, one under `input_tokens` is a count."""
+    """`counts`: a number here may stay. Under a key that names a secret only a usage count may: a number
+    under `password`, `pin_token` or `api_token` is as secret as text would be, one under `input_tokens` is a count."""
     if isinstance(o, dict):
         if o.get("method") in _RAW_REASONING_METHODS or o.get("sessionUpdate") in _RAW_REASONING_UPDATES:
             raise _RawReasoning
@@ -145,12 +152,12 @@ def _clean(o, under_secret_key, counts):
         for k, v in o.items():
             key = str(k)
             name = _snake(key)  # aliases such as encryptedContent are judged by one spelling
-            # A secret used as a mapping key: one that has a known shape, and any key at all of a mapping that
-            # sits under a secret-named key (`tokens: {<token>: ...}`), unless that mapping holds usage counts.
-            safe_key = key if (counts or not under_secret_key) and scrub(key) == key else REDACTED
+            # A secret used as a mapping key: one that has a known shape, and under a secret-named key
+            # (`tokens: {<token>: ...}`) every key that is not itself a usage label.
+            safe_key = key if scrub(key) == key and (not under_secret_key or _counter(key)) else REDACTED
             secret = _names_secret(key)
             out[safe_key] = REDACTED if name in drop else _clean(
-                v, under_secret_key or secret, counts and (not secret or ("_" in name and _counter(key))))
+                v, under_secret_key or secret, counts and (not secret or _usage(key)))
         return out
     if isinstance(o, (list, tuple)):  # a tuple reaches here from Python callers and is stored as a list
         return [_clean(v, under_secret_key, counts) for v in o]
