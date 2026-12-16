@@ -219,7 +219,10 @@ class Transactions(HubCase):
         self.assertEqual(await first, (False, "denied: the decision could not be stored"))
         for name in ("permission_requests", "messages", "permission_rules", "provider_locks", "agents"):
             self.hub.db.execute("DROP TRIGGER skip_" + name)
-        self.assertEqual((self.hub.agent_for_token(token)["name"], self.fakes["b"].turns), ("desk", []))  # nothing was revoked or sent
+        self.assertEqual(self.fakes["b"].turns, [])  # nothing was sent
+        # The revocation could not be stored, and the human was told. The token is dead in this hub all the same.
+        self.assertEqual((self.hub.agent_for_token(token), self.q("SELECT attach_token_hash IS NULL FROM agents WHERE id=?", desk)[0][0]),
+                         (None, 0))
         self.assertEqual([self.q(f"SELECT COUNT(*) FROM {t}")[0][0] for t in ("permission_rules", "messages", "deliveries")], [0] * 3)
         self.assertEqual(self.q("SELECT COUNT(*) FROM provider_locks WHERE provider='antigravity'")[0][0], 0)
 
@@ -1085,18 +1088,31 @@ class Budget(HubCase):
         self.assertEqual([m["text"] for m in self.hub.read_messages(desk)["messages"]], ["from a peer"])
         self.assertEqual(self.budget(), (0, 0))
 
-    async def test_a_turn_whose_record_failed_is_not_sent_to_the_same_launch_again(self):
-        """R16 class: at-least-once allows a duplicate after a restart, not a resend at every idle."""
+    async def test_a_turn_whose_outcome_cannot_be_recorded_ends_its_launch(self):
+        """R16 class: neither resent at every idle, nor an agent left `running` for good. The next start gets it again."""
+        self.hub.db.execute("UPDATE rooms SET auto_turn_budget=2, auto_turns_left=2")
         a = await self.agent("a")
-        fake = self.fakes["a"]
+        s = await self.agent("s", start=False)
+        first = self.fakes["a"]
         self.hub.db.execute(f"CREATE TEMP TRIGGER no_mark BEFORE UPDATE ON deliveries {ABORT}")
         with self.assertLogs("agent_room", "ERROR"):
-            await self.send(None, ["a"], "once")
-            await asyncio.sleep(0.2)  # the turn runs and the agent goes idle, more than once if it is sent again
+            await self.send(None, ["a"], "accepted, but that cannot be recorded")
+            await until(lambda: a not in self.hub.launches)
         self.hub.db.execute("DROP TRIGGER no_mark")
-        self.assertEqual((len(fake.turns), self.q("SELECT state FROM deliveries")[0][0]), (1, "queued"))
-        await fake.emit({"type": "state", "state": "idle"})  # the next opportunity records it, and sends nothing
-        self.assertEqual((len(fake.turns), self.q("SELECT state FROM deliveries")[0][0]), (1, "delivered"))
+        self.assertEqual((len(first.turns), self.state(a), self.hub.agent(a)["state_reason"]),
+                         (1, "stopped", "storage failure (IntegrityError)"))
+        await self.hub.start_agent(a)  # at-least-once: the same message once more, to the next launch
+        second = self.fakes["a"]
+        self.assertEqual((len(second.turns), self.q("SELECT state FROM deliveries")[0][0]), (1, "delivered"))
+        await second.emit({"type": "state", "state": "idle"})
+        second.fail.add("send")  # now a turn that is refused while its refund cannot be stored
+        self.hub.db.execute("CREATE TEMP TRIGGER no_refund BEFORE UPDATE ON rooms "
+                            f"WHEN NEW.auto_turns_left > OLD.auto_turns_left {ABORT}")  # the debit passes, the refund does not
+        with self.assertLogs("agent_room", "ERROR"):
+            await self.send(s, ["a"], "from a peer")
+            await until(lambda: a not in self.hub.launches)
+        self.hub.db.execute("DROP TRIGGER no_refund")
+        self.assertEqual((self.state(a), second.turns[1:]), ("stopped", []))  # not left `running`, deaf to its peers
 
     async def test_a_room_is_never_paused_while_it_has_credit(self):
         """R07: the invariant itself, in the hub's paths and in the database."""

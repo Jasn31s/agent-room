@@ -3,10 +3,11 @@
 -- scrub(), clean_json(), rule_subject() and absolute() are the hub's own functions (hub.py, _upgrade_functions).
 
 -- R03: a launch reserves its account until its exit is confirmed, and the reservation outlives the hub.
--- An agent that an earlier hub left active was never confirmed stopped.
+-- An agent that an earlier hub left active was never confirmed stopped. Nor can a `refused` one be told from
+-- one whose stop had failed, so the human confirms those once.
 ALTER TABLE agents ADD COLUMN exit_confirmed INTEGER NOT NULL DEFAULT 1 CHECK (exit_confirmed IN (0, 1));
 UPDATE agents SET exit_confirmed = 0
- WHERE kind = 'spawned' AND state IN ('starting', 'idle', 'running', 'stopping');
+ WHERE kind = 'spawned' AND state IN ('starting', 'idle', 'running', 'stopping', 'refused');
 
 -- R04, R05: events were stored before usage labels and the places a summary may come from were restricted.
 DELETE FROM events;
@@ -41,22 +42,25 @@ DELETE FROM permission_rules WHERE scrub(tool) != tool;
 UPDATE permission_rules SET subject = scrub(subject) WHERE scrub(subject) != subject;
 DELETE FROM permission_rules WHERE decision = 'allow' AND instr(subject, '[REDACTED]') > 0;
 
--- R08: a command's identity is now always the same typed form. Before, it was the bare command line, or
--- JSON when the command had options, so a stored subject that starts with '{' can be read both ways.
--- Such an allow is retired. Such a deny is kept in both readings.
+-- R08, R09, R13: rules are rewritten in the one form requests are now compared in. For a tool whose subject is
+-- one field of its input (a command line, a path, a URL, a query), a stored subject that is JSON can be read two
+-- ways: as that text itself, or as the whole input, which is how schema 1 stored some tools and schema 2 stored a
+-- command with options. An allow that can be read two ways is retired. A deny is kept in both readings. A rule
+-- that can no longer name an action (an unknown tool, an incomplete MCP name, input that is not JSON) is removed.
+CREATE TEMP TABLE rule_readings AS
+SELECT id, rule_subject(tool, subject) AS as_text, rule_reading(tool, subject) AS as_input FROM permission_rules;
 DELETE FROM permission_rules
- WHERE tool IN ('Bash', 'commandExecution') AND decision = 'allow' AND substr(subject, 1, 1) = '{';
+ WHERE id IN (SELECT id FROM rule_readings WHERE as_text IS NULL AND as_input IS NULL);
+DELETE FROM permission_rules
+ WHERE decision = 'allow' AND id IN (SELECT id FROM rule_readings WHERE as_input IS NOT NULL);
+UPDATE permission_rules
+   SET subject = (SELECT COALESCE(as_text, as_input) FROM rule_readings r WHERE r.id = permission_rules.id);
+-- Last, because a new row may take the id of one that was just deleted.
 INSERT INTO permission_rules(scope, scope_id, tool, subject, decision, created_at)
-SELECT scope, scope_id, tool, rule_subject(tool, subject), decision, created_at FROM permission_rules
- WHERE tool IN ('Bash', 'commandExecution') AND substr(subject, 1, 1) = '{'
-   AND rule_subject(tool, subject) IS NOT NULL;
--- R08, R09, R13: every other rule is rewritten in the form requests are compared in. One that can no longer
--- name an action (an unknown tool, an incomplete MCP name, input that is not JSON) is removed.
-DELETE FROM permission_rules
- WHERE NOT (tool IN ('Bash', 'commandExecution') AND substr(subject, 1, 1) = '{')
-   AND rule_subject(tool, subject) IS NULL;
-UPDATE permission_rules SET subject = rule_subject(tool, subject)
- WHERE NOT (tool IN ('Bash', 'commandExecution') AND substr(subject, 1, 1) = '{');
+SELECT p.scope, p.scope_id, p.tool, r.as_input, p.decision, p.created_at
+  FROM permission_rules p JOIN rule_readings r ON r.id = p.id
+ WHERE r.as_input IS NOT NULL AND r.as_text IS NOT NULL AND r.as_input != r.as_text;
+DROP TABLE rule_readings;
 
 -- R07: a paused room has no credit left, so a credit that comes back ends the pause. Enforced here too.
 UPDATE rooms SET paused = 0 WHERE paused = 1 AND auto_turns_left > 0;

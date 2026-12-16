@@ -33,6 +33,7 @@ _SECRET_SHAPE = re.compile(
         r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
         r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
         r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+        "[\ud800-\udfff]+",  # half a character: not a secret, but SQLite cannot store it, so it must not stay
     ]),
     re.S,
 )
