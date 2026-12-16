@@ -21,18 +21,27 @@ TOKEN_PREFIX = "aroom_"
 _KEY_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 _SECRET_IN_KEY = re.compile(r"token|secret|password|passwd|credential|cookie|(?:api|private|session|access)keys?")
 _SECRET_WORDS = frozenset(("auth", "authorization", "authorisation"))
+# Where a secret may begin: at a word boundary, or right after an escape. In the repr() of a text and in
+# JSON, a newline before a key is written `\n`, and its `n` would otherwise hide the boundary.
+_B = r"(?:\b|(?<=\\[abfnrtv])|(?<=\\x[0-9a-fA-F]{2})|(?<=\\u[0-9a-fA-F]{4})|(?<=\\U[0-9a-fA-F]{8}))"
+_B64 = "[A-Za-z0-9_-]"
 # shortcut: known secret shapes only; an unknown format in free text is not caught. Add patterns found in live fixtures.
+# Every alternative costs time in proportion to the text: a failed attempt either reads a bounded number of
+# characters or can begin only once in each run of characters it reads (tests time them all).
 _SECRET_SHAPE = re.compile(
     "|".join([
         TOKEN_PREFIX + r"[A-Za-z0-9_-]{43}",
-        r"(?i:\bBearer)\s+[A-Za-z0-9._~+/=-]{8,}",
-        r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}",
-        r"\bgh[pousr]_[A-Za-z0-9]{20,}",
-        r"\bgithub_pat_[A-Za-z0-9_]{20,}",
-        r"\bAKIA[0-9A-Z]{16}\b",
-        r"\bAIza[0-9A-Za-z_-]{35}",
-        r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
-        r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+        rf"(?i:{_B}Bearer)\s+[A-Za-z0-9._~+/=-]{{8,}}",
+        rf"{_B}sk-(?:ant-|proj-)?[A-Za-z0-9_-]{{16,}}",
+        rf"{_B}gh[pousr]_[A-Za-z0-9]{{20,}}",
+        rf"{_B}github_pat_[A-Za-z0-9_]{{20,}}",
+        rf"{_B}AKIA[0-9A-Z]{{16}}\b",
+        rf"{_B}AIza[0-9A-Za-z_-]{{35}}",
+        rf"{_B}xox[abprs]-[A-Za-z0-9-]{{10,}}",
+        # A JWT. `-` is part of a segment and also a word boundary, so `eyJ-eyJ-eyJ-...` offers a start every
+        # four characters. An attempt therefore begins only where such a run begins, takes the run's first
+        # `eyJ` for good, and keeps what stood before it.
+        rf"(?<!{_B64})(?>(?P<kept>{_B64}*?){_B}eyJ){_B64}{{8,}}+\.{_B64}{{8,}}+\.{_B64}{{8,}}",
         # Up to its END line, else up to the next key or the end of the text. Written so that many BEGIN
         # lines without an END cost time in proportion to the text, not to its square.
         r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?!-----(?:BEGIN|END) ).)*(?:-----END [A-Z ]*PRIVATE KEY-----)?",
@@ -65,7 +74,7 @@ class _RawReasoning(Exception):
 
 def scrub(text: str) -> str:
     """Redact credential-shaped substrings, including this hub's own tokens."""
-    return _SECRET_SHAPE.sub(REDACTED, text)
+    return _SECRET_SHAPE.sub(lambda m: (m["kept"] or "") + REDACTED, text)
 
 
 def sanitize(obj):

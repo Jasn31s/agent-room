@@ -76,6 +76,7 @@ ACTIONS = {
 COMMAND_LABELS = ("description", "timeout")
 COMMAND_FLAGS = ("run_in_background", "dangerouslyDisableSandbox")
 _SLASHES = re.compile(r"/(?:\.?/)+")  # `//` and `/./` spell the same path as `/`
+REASONING = {"sender_kind": "agent"}  # stands for peers' reasoning where the pause policy decides a hand-over (§4)
 
 
 class HubError(Exception):
@@ -103,6 +104,16 @@ class Launch:
         self.delivery = None    # its one delivery task, while there is something to deliver
         self.ending = None      # task confirming exit; None again after a failed stop so it can be retried
         self.requests = set()   # ids of its pending permission requests
+        self.offering = False   # a new turn is being sent to it right now
+
+
+def _failed(e) -> bool:
+    """Whether an exception out of an adapter's call means that the call failed.
+
+    Any Exception does, and so does a CancelledError the adapter let escape. But if this task is
+    itself being cancelled, or the interpreter is exiting, the exception is not the adapter's.
+    """
+    return isinstance(e, Exception) or (isinstance(e, asyncio.CancelledError) and not asyncio.current_task().cancelling())
 
 
 def _hash(token: str) -> str:
@@ -312,8 +323,20 @@ def _upgrade_functions(home: Path):
     def clean_json(text):
         try:
             return json.dumps(sanitize(json.loads(text)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, RecursionError):
             return "null"
+
+    def clean_subject(text):
+        """scrub(), and by key as well where the text is the JSON of a tool's input. Unchanged if nothing is secret."""
+        text = scrub(str(text))
+        try:
+            value = json.loads(text)
+        except ValueError:
+            return text
+        except RecursionError:
+            return REDACTED
+        clean = sanitize(value)
+        return text if clean == value else json.dumps(clean)
 
     def rule_subject(tool, subject):
         try:
@@ -340,6 +363,7 @@ def _upgrade_functions(home: Path):
         return os.path.abspath(os.path.join(home, os.path.expanduser(path)))
 
     return {"scrub": (1, lambda text: text if text is None else scrub(str(text))), "clean_json": (1, clean_json),
+            "clean_subject": (1, clean_subject), "expanduser": (1, os.path.expanduser),
             "rule_subject": (2, rule_subject), "rule_reading": (2, rule_reading), "absolute": (1, absolute)}
 
 
@@ -492,12 +516,18 @@ class Hub:
     # ---- lookups -------------------------------------------------------------------------
 
     def agent(self, agent_id):
-        row = self.db.execute(
+        """The agent a number refers to. SQLite would take the text '1' for agent 1 where this process's own
+        registries would not, and cannot bind a list at all: a reference that is not a whole number is to nothing."""
+        row = type(agent_id) is int and self.db.execute(
             "SELECT a.*, p.provider, p.name AS profile_name FROM agents a JOIN profiles p ON p.id=a.profile_id "
             "WHERE a.id=?", (agent_id,)).fetchone()
         if not row:
-            raise HubError(f"no agent {agent_id}")
+            raise HubError(f"no agent {agent_id!r}")
         return row
+
+    def _room(self, room_id):
+        if type(room_id) is not int or not self.db.execute("SELECT 1 FROM rooms WHERE id=?", (room_id,)).fetchone():
+            raise HubError(f"no room {room_id!r}")
 
     def _locked_profile_id(self, provider):
         row = self.db.execute("SELECT profile_id FROM provider_locks WHERE provider=?", (provider,)).fetchone()
@@ -543,7 +573,10 @@ class Hub:
     def add_profile(self, provider, name, config_dir="", binary_path=""):
         self._open()
         if config_dir and isinstance(config_dir, str):  # absolute, because requests are compared with it as text (§9)
-            config_dir = os.path.abspath(os.path.expanduser(config_dir))
+            config_dir = os.path.expanduser(config_dir)
+            if config_dir.startswith("~"):  # it would be taken for a directory of that name under where the hub runs
+                raise HubError(f"bad profile {provider}/{name}: its directory names a user that does not exist")
+            config_dir = os.path.abspath(config_dir)
         if (provider not in PROVIDERS or not isinstance(name, str) or not NAME.fullmatch(name)
                 or not (_plain(name) and _plain(config_dir) and _plain(binary_path))):  # judged in the form that is stored
             raise HubError(f"bad profile {provider}/{name}")
@@ -558,7 +591,8 @@ class Hub:
     def lock_provider(self, provider, profile_name):
         """Human action: authorize exactly one account for a provider."""
         self._open()
-        prof = self.db.execute("SELECT id FROM profiles WHERE provider=? AND name=?", (provider, profile_name)).fetchone()
+        prof = isinstance(provider, str) and isinstance(profile_name, str) and self.db.execute(
+            "SELECT id FROM profiles WHERE provider=? AND name=?", (provider, profile_name)).fetchone()
         if not prof:
             raise HubError(f"no profile {provider}/{profile_name}")
         running = self._unconfirmed(provider)
@@ -609,15 +643,14 @@ class Hub:
         if (not isinstance(name, str) or not NAME.fullmatch(name) or name in ("all", "human", "hub")
                 or not _plain(name) or mode not in MODES or kind not in ("spawned", "attached")):
             raise HubError(f"bad agent {name!r} / mode {mode!r} / kind {kind!r}")
-        prof = self.db.execute(
+        prof = isinstance(provider, str) and isinstance(profile_name, str) and self.db.execute(
             "SELECT p.id FROM profiles p JOIN provider_locks l ON l.profile_id=p.id WHERE p.provider=? AND p.name=?",
             (provider, profile_name)).fetchone()
         if not prof:
             raise HubError(f"profile {provider}/{profile_name} is not the authorized account for {provider}")
         if kind == "attached" and provider != "codex":
             raise HubError("only Codex Desktop sessions can attach in V1")
-        if not self.db.execute("SELECT 1 FROM rooms WHERE id=?", (room_id,)).fetchone():
-            raise HubError(f"no room {room_id}")
+        self._room(room_id)
         if self.db.execute("SELECT 1 FROM agents WHERE room_id=? AND name=?", (room_id, name)).fetchone():
             raise HubError(f"agent {name} already exists in that room")
         with self._tx():  # an attached agent and its first token exist together or not at all
@@ -711,6 +744,8 @@ class Hub:
 
     async def stop_agent(self, agent_id, reason="stopped by the human"):
         """Human action. Returns once the adapter has confirmed the stop; raises if it did not."""
+        if type(agent_id) is not int:  # as in agent(): the text '1' is not the key of launch 1
+            raise HubError(f"no agent {agent_id!r}")
         launch = self.launches.get(agent_id)
         if launch and not await asyncio.shield(self._end(launch, "stopped", reason)):
             raise HubError(f"agent {self.agent(agent_id)['name']} did not confirm it stopped; "
@@ -755,8 +790,8 @@ class Hub:
             self._set_state(launch.agent_id, launch.final, launch.reason, exit_confirmed=1)
         except BaseException as e:
             launch.ending = None  # the handle is kept so the stop can be retried
-            if not isinstance(e, (Exception, asyncio.CancelledError)) or asyncio.current_task().cancelling():
-                raise  # this task itself is being cancelled, or the interpreter is exiting
+            if not _failed(e):
+                raise
             log.error("agent %s was not confirmed stopped (%s); its account stays reserved",
                       launch.agent_id, scrub(repr(e)))
             self._best_effort("a failed stop", self._set_state, launch.agent_id,
@@ -788,7 +823,7 @@ class Hub:
         clean = persistable(event)
         if clean is None:
             return
-        kind = clean["type"]
+        kind, news = clean["type"], False
         if kind == "violation":
             self._end(current, "refused", ("unsupervised action: " + clean["detail"]).rstrip(": "))
         elif kind == "exit":
@@ -804,6 +839,7 @@ class Hub:
                 elif not current.verified:
                     return  # an unverified launch has no effect on the room
                 elif kind == "state":
+                    news = self.agent(agent_id)["state"] != clean["state"]
                     self._set_state(agent_id, clean["state"])
                 elif kind == "text":
                     self._insert_message(self.agent(agent_id)["room_id"], agent_id, "agent", "chat", None, clean["text"])
@@ -814,7 +850,9 @@ class Hub:
             log.error("storage: could not record a %s event of agent %s (%s)", kind, agent_id, type(e).__name__)
             self._end(current, "stopped", f"storage failure ({type(e).__name__})")
             return
-        if kind == "state" and clean["state"] == "idle":
+        # Going idle offers the inbox again, if that is news: not while a turn is being offered, and not when the
+        # hub itself put the agent back to idle after a refused turn. Else refusing would be a loop without a human.
+        if kind == "state" and clean["state"] == "idle" and news and not current.offering:
             await self._kick(agent_id)
 
     # ---- messages and routing (§4) -----------------------------------------------------------
@@ -845,8 +883,7 @@ class Hub:
         to = [to] if isinstance(to, str) else to
         if not isinstance(to, (list, tuple)) or not to or not all(isinstance(n, str) for n in to):
             raise HubError("recipients must be agent names, \"all\" or \"human\"")
-        if not self.db.execute("SELECT 1 FROM rooms WHERE id=?", (room_id,)).fetchone():
-            raise HubError(f"no room {room_id}")
+        self._room(room_id)
         if sender_id is not None and self.agent(sender_id)["room_id"] != room_id:
             raise HubError("the sender is not a member of that room")
         if sender_id is not None:  # an agent's message is a room tool call, and is judged as one
@@ -861,7 +898,7 @@ class Hub:
             mid = self._insert_message(room_id, sender_id, "agent" if sender_id else "human", "chat", None, text)
             self._write("INSERT INTO deliveries(message_id, agent_id) VALUES (?,?)", [(mid, t) for t in targets], len(targets))
             if sender_id is None:  # a human message resets the loop guard
-                self.db.execute("UPDATE rooms SET auto_turns_left=auto_turn_budget, paused=0 WHERE id=?", (room_id,))
+                self._write("UPDATE rooms SET auto_turns_left=auto_turn_budget, paused=0 WHERE id=?", (room_id,))
         if sender_id is None:
             self._reset(room_id)
             targets = self._members(room_id)  # the reset also releases what the pause was holding
@@ -882,7 +919,8 @@ class Hub:
     async def resume_room(self, room_id):
         """Human action: continue a room the loop guard paused."""
         self._open()
-        self.db.execute("UPDATE rooms SET auto_turns_left=auto_turn_budget, paused=0 WHERE id=?", (room_id,))
+        self._room(room_id)
+        self._write("UPDATE rooms SET auto_turns_left=auto_turn_budget, paused=0 WHERE id=?", (room_id,))
         self._reset(room_id)
         await self._kick(*self._members(room_id))
 
@@ -900,10 +938,12 @@ class Hub:
         """
         if not any(r["sender_kind"] == "agent" for r in rows):
             return rows, None
-        if self.db.execute("UPDATE rooms SET auto_turns_left=auto_turns_left-1 "
-                           "WHERE id=? AND paused=0 AND auto_turns_left>0", (room_id,)).rowcount:
+        credit, paused = self.db.execute("SELECT auto_turns_left, paused FROM rooms WHERE id=?", (room_id,)).fetchone()
+        if credit > 0 and not paused:  # read first: a debit that stored nothing is a failed write, not an empty budget
+            self._write("UPDATE rooms SET auto_turns_left=auto_turns_left-1 WHERE id=?", (room_id,))
             return rows, self._resets[room_id]
-        if self.db.execute("UPDATE rooms SET paused=1 WHERE id=? AND paused=0", (room_id,)).rowcount:
+        if not paused:
+            self._write("UPDATE rooms SET paused=1 WHERE id=?", (room_id,))
             self._system(room_id, "Paused: agents used the turn budget without a human message. "
                                   "Send a message or resume the room to continue.")
         return [r for r in rows if r["sender_kind"] != "agent"], None
@@ -913,12 +953,12 @@ class Hub:
 
         A room that paused for want of that credit continues, and the inboxes the pause turned away
         are offered it once. A recipient that keeps failing is therefore not retried in a loop: it
-        is offered its messages again at the next message, the next idle or a resume (§4).
+        is offered its messages again at the next message, a resume, or when it next goes idle (§4).
         """
         with self._tx():
             paused = self.db.execute("SELECT paused FROM rooms WHERE id=?", (room_id,)).fetchone()
-            self.db.execute("UPDATE rooms SET auto_turns_left=MIN(auto_turns_left+1, auto_turn_budget), paused=0 "
-                            "WHERE id=?", (room_id,))
+            self._write("UPDATE rooms SET auto_turns_left=MIN(auto_turns_left+1, auto_turn_budget), paused=0 "
+                        "WHERE id=?", (room_id,))
             if paused and paused[0]:
                 self._system(room_id, "Continuing: a turn that was not delivered returned its credit.")
         for agent_id in sorted(self._held.pop(room_id, ())):
@@ -950,7 +990,8 @@ class Hub:
         """The one delivery task of a launch. It owns acknowledgement, failure and cancellation.
 
         It belongs to the launch, not to the agent: fencing cancels it, and the next launch of the
-        same agent starts its own, whatever the old one is still waiting for.
+        same agent starts its own, whatever the old one is still waiting for. If what became of a
+        delivery cannot be recorded, the launch is ended: the next start is offered the messages again.
         """
         try:
             again = True
@@ -959,7 +1000,8 @@ class Hub:
                 await self._pump(launch)
                 again = self._delivering[launch]
         except Exception as e:
-            log.error("delivery to agent %s failed: %s", launch.agent_id, scrub(repr(e)))
+            log.error("storage: could not record a delivery to agent %s (%s)", launch.agent_id, scrub(repr(e)))
+            self._end(launch, "stopped", f"storage failure ({type(e).__name__})")
         finally:
             del self._delivering[launch]  # at once, so the next message starts a new task instead of flagging this one
 
@@ -967,8 +1009,7 @@ class Hub:
         """Hand an agent its inbox: a new turn when idle; only human messages join a running turn.
 
         A credit is spent only by a turn that is recorded as delivered: a send that fails, or that
-        is cut short because the launch was fenced, returns it. If what became of a turn cannot be
-        recorded, the launch is ended, and the next start is offered the messages again.
+        is cut short because the launch was fenced, returns it.
         """
         if not launch.verified or launch.halted:
             return
@@ -991,24 +1032,24 @@ class Hub:
         if not rows:
             return
         accepted = False
+        launch.offering = not steer
         try:
             await launch.adapter.send("\n\n".join(envelope(r) for r in rows), steer=steer)
             if not launch.halted:  # a launch fenced mid-send may never run the turn: redeliver on the next start
                 accepted = True
-        except Exception as e:  # by contract send() raises only when the CLI did not accept the turn
+        except BaseException as e:  # by contract send() raises only when the CLI did not accept the turn
+            if not _failed(e):
+                raise
             log.error("agent %s did not accept a delivery (%s); its messages stay queued", a["name"], scrub(repr(e)))
         finally:  # also when fencing cancelled this task in the middle of the send
-            try:
-                if accepted:
-                    self._mark_delivered(agent_id, rows)
-                else:
-                    if reservation == self._resets[a["room_id"]]:  # unless a human reset the budget meanwhile
-                        self._refund(a["room_id"])
-                    if not steer and not launch.halted:
-                        self._set_state(agent_id, "idle")
-            except Exception as e:
-                log.error("storage: could not record a delivery to agent %s (%s)", a["name"], type(e).__name__)
-                self._end(launch, "stopped", f"storage failure ({type(e).__name__})")
+            launch.offering = False
+            if accepted:
+                self._mark_delivered(agent_id, rows)
+            else:
+                if reservation == self._resets[a["room_id"]]:  # unless a human reset the budget meanwhile
+                    self._refund(a["room_id"])
+                if not steer and not launch.halted:
+                    self._set_state(agent_id, "idle")
 
     # ---- room tools (called by the MCP server for an authorized caller) -----------------------
 
@@ -1035,7 +1076,20 @@ class Hub:
         self._open()
         a = self._permit(self.agent(agent_id), "read_messages", {"include_reasoning": include_reasoning})
         with self._tx():  # what is handed over, what it costs and that it was handed over: together or not at all
-            rows, _ = self._release(a["room_id"], self._queued(agent_id))
+            reasoning = {}
+            for peer in self.db.execute("SELECT id, name FROM agents WHERE room_id=? AND id!=?",
+                                        (a["room_id"], agent_id)).fetchall() if include_reasoning else ():
+                recent = self.db.execute(
+                    "SELECT source, body, created_at FROM messages WHERE sender_agent_id=? AND kind='reasoning' "
+                    "ORDER BY id DESC LIMIT ?", (peer["id"], PEER_REASONING)).fetchall()
+                reasoning[peer["name"]] = [
+                    {"source": r["source"], "at": r["created_at"],
+                     **(_bounded(json.loads(r["body"])) if r["source"] == "self" else json.loads(r["body"]))}
+                    for r in reversed(recent)]
+            # Peers' reasoning is written by other agents too: it is handed over under the same policy as their messages.
+            wanted = self._queued(agent_id) + ([REASONING] if any(reasoning.values()) else [])
+            rows, _ = self._release(a["room_id"], wanted)
+            shown, rows = any(r is REASONING for r in rows), [r for r in rows if r is not REASONING]
             self._mark_delivered(agent_id, rows)
             out = {
                 "members": [dict(r) for r in self.db.execute(
@@ -1045,16 +1099,7 @@ class Hub:
                               "text": r["body"], "at": r["created_at"]} for r in rows],
             }
             if include_reasoning:
-                out["reasoning"] = {}
-                for peer in self.db.execute("SELECT id, name FROM agents WHERE room_id=? AND id!=?",
-                                            (a["room_id"], agent_id)).fetchall():
-                    recent = self.db.execute(
-                        "SELECT source, body, created_at FROM messages WHERE sender_agent_id=? AND kind='reasoning' "
-                        "ORDER BY id DESC LIMIT ?", (peer["id"], PEER_REASONING)).fetchall()
-                    out["reasoning"][peer["name"]] = [
-                        {"source": r["source"], "at": r["created_at"],
-                         **(_bounded(json.loads(r["body"])) if r["source"] == "self" else json.loads(r["body"]))}
-                        for r in reversed(recent)]
+                out["reasoning"] = reasoning if shown or not any(reasoning.values()) else {}
         return out
 
     def share_reasoning(self, agent_id, claim, why, evidence=None, assumptions=None, ask=None):
@@ -1213,9 +1258,9 @@ class Hub:
         if not isinstance(allow, bool) or remember not in (None, *SCOPES) or not isinstance(note, str):
             raise HubError("a decision is True or False, with an optional scope to remember and a text note")
         self._settle_unrecorded()
-        fut = self.pending.get(rid)
+        fut = self.pending.get(rid) if type(rid) is int else None
         if fut is None:
-            raise HubError(f"no pending request {rid}")
+            raise HubError(f"no pending request {rid!r}")
         if fut.done():  # its waiter was cancelled and has not cleaned up yet: nobody would receive the answer
             self._deny(rid, "request abandoned", "expired")
             raise HubError(f"request {rid} was abandoned before it was decided")

@@ -1,6 +1,7 @@
 -- M1 re-verification (M1_REMEDIATION_2.md). Rows an earlier version stored are brought to the rules that now
 -- hold at the write boundary. What cannot be made exact is retired, so that the human decides again.
--- scrub(), clean_json(), rule_subject() and absolute() are the hub's own functions (hub.py, _upgrade_functions).
+-- scrub(), clean_json(), clean_subject(), rule_subject(), rule_reading(), expanduser() and absolute() are the
+-- hub's own functions (hub.py, _upgrade_functions).
 
 -- R03: a launch reserves its account until its exit is confirmed, and the reservation outlives the hub.
 -- An agent that an earlier hub left active was never confirmed stopped. Nor can a `refused` one be told from
@@ -18,8 +19,15 @@ UPDATE agents SET provider_session_id = NULL WHERE scrub(provider_session_id) !=
 UPDATE messages SET body = scrub(body) WHERE kind != 'reasoning' AND scrub(body) != body;
 DELETE FROM messages WHERE kind = 'reasoning' AND NOT json_valid(body);  -- cut across its fields by the old scrubber
 UPDATE messages SET body = clean_json(body) WHERE kind = 'reasoning';
+-- The old scrubber could also cut a record down to fewer fields and leave it valid JSON. `IS`, because a
+-- field that is missing has no type.
+DELETE FROM messages
+ WHERE kind = 'reasoning' AND NOT (json_type(body) IS 'object' AND (source IS NOT 'self' OR (
+       json_type(body, '$.claim') IS 'text' AND json_type(body, '$.why') IS 'text'
+       AND json_type(body, '$.evidence') IS 'array' AND json_type(body, '$.assumptions') IS 'array')));
+-- A subject may be the JSON of a tool's input, so it is cleaned by key as well, like the input beside it.
 UPDATE permission_requests
-   SET tool = scrub(tool), subject = scrub(subject), reason = scrub(reason), input_json = clean_json(input_json);
+   SET tool = scrub(tool), subject = clean_subject(subject), reason = scrub(reason), input_json = clean_json(input_json);
 UPDATE rooms SET project_path = scrub(project_path) WHERE scrub(project_path) != project_path;
 -- A name that reads like a key is replaced, by one with an underscore, which no name given through the hub can
 -- have, so the replacement is never taken. A profile whose stored path had to be changed no longer says
@@ -33,16 +41,21 @@ UPDATE profiles SET config_dir = scrub(config_dir), binary_path = scrub(binary_p
  WHERE scrub(config_dir) != config_dir OR scrub(binary_path) != binary_path;
 
 -- R11: a profile directory is compared as text and handed to the CLI, so it is stored absolute. `~` has one
--- meaning. A relative path has none that the hub can know: it is resolved under the hub's home, and the
--- profile stops being the authorized account until the human confirms it by locking it again.
+-- meaning. A relative path has none that the hub can know, nor has `~name` for a user that does not exist:
+-- it is resolved under the hub's home, and the profile stops being the authorized account until the human
+-- confirms it by locking it again.
 DELETE FROM provider_locks WHERE profile_id IN
-  (SELECT id FROM profiles WHERE config_dir != '' AND substr(config_dir, 1, 1) NOT IN ('/', '~'));
+  (SELECT id FROM profiles WHERE config_dir != '' AND substr(expanduser(config_dir), 1, 1) != '/');
 UPDATE profiles SET config_dir = absolute(config_dir) WHERE config_dir != '' AND substr(config_dir, 1, 1) != '/';
 
--- R15: a rule whose tool or subject held a credential. Redacted, an allow no longer names one action.
+-- R15: a rule whose tool or subject held a credential. Earlier versions also stored whatever they were given as
+-- a rule's scope: a rule for a room or an agent that does not exist applies to nothing, and is removed.
 DELETE FROM permission_rules WHERE scrub(tool) != tool;
-UPDATE permission_rules SET subject = scrub(subject) WHERE scrub(subject) != subject;
-DELETE FROM permission_rules WHERE decision = 'allow' AND instr(subject, '[REDACTED]') > 0;
+UPDATE permission_rules SET scope_id = NULL WHERE scope = 'global';
+DELETE FROM permission_rules
+ WHERE scope != 'global' AND NOT (typeof(scope_id) = 'integer' AND (
+       (scope = 'room' AND scope_id IN (SELECT id FROM rooms)) OR (scope = 'agent' AND scope_id IN (SELECT id FROM agents))));
+UPDATE permission_rules SET subject = clean_subject(subject);
 
 -- R08, R09, R13: rules are rewritten in the one form requests are now compared in. For a tool whose subject is
 -- one field of its input (a command line, a path, a URL, a query), a stored subject that is JSON can be read two
@@ -57,6 +70,12 @@ DELETE FROM permission_rules
  WHERE decision = 'allow' AND id IN (SELECT id FROM rule_readings WHERE as_input IS NOT NULL);
 UPDATE permission_rules
    SET subject = (SELECT COALESCE(as_text, as_input) FROM rule_readings r WHERE r.id = permission_rules.id);
+-- Redacted, an allow no longer names one action.
+DELETE FROM permission_rules WHERE decision = 'allow' AND instr(subject, '[REDACTED]') > 0;
+-- Rules were never deleted before, and SQLite hands the highest id out again. A decision on record must not
+-- come to point at whichever rule takes the id of the one that made it.
+UPDATE permission_requests SET decided_by = decided_by || ' (retired)'
+ WHERE decided_by LIKE 'rule:%' AND CAST(substr(decided_by, 6) AS INTEGER) NOT IN (SELECT id FROM permission_rules);
 -- Last, because a new row may take the id of one that was just deleted.
 INSERT INTO permission_rules(scope, scope_id, tool, subject, decision, created_at)
 SELECT p.scope, p.scope_id, p.tool, r.as_input, p.decision, p.created_at

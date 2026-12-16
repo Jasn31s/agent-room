@@ -281,8 +281,12 @@ class Transactions(HubCase):
         with self.assertLogs("agent_room", "ERROR"):
             await self.send(s, ["a"], "from a peer")
             await until(lambda: not self.hub._delivering)
+            await until(lambda: a not in self.hub.launches)  # nothing would offer it the message again: ended, not left idle
         self.hub.db.execute("DROP TRIGGER no_turn")
-        self.assertEqual((self.budget(), fake.turns, self.state(a)), ((1, 0), [], "idle"))  # no credit spent on no turn
+        self.assertEqual((self.budget(), fake.turns, self.state(a)), ((1, 0), [], "stopped"))  # no credit spent on no turn
+        await self.hub.start_agent(a)
+        await until(lambda: self.fakes["a"].turns)  # and the next start is offered what stayed queued
+        self.assertIn("from a peer", self.fakes["a"].turns[0])
 
         self.hub.db.execute(f"CREATE TEMP TRIGGER no_token BEFORE UPDATE OF attach_token_hash ON agents {ABORT}")
         with self.assertRaises(sqlite3.IntegrityError):
