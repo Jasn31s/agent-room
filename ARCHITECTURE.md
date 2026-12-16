@@ -685,25 +685,34 @@ whatever its shape. A count is kept only if a database and a JSON reader can hol
 requests (input and subject), human notes on decisions, rule text, failure reasons, and whatever
 is returned to an agent as an error. The redaction works:
 
-- **By key.** A value under a key that names a secret (`token`, `secret`, `password`,
-  `passphrase`, `passcode`, `api_key`, `authorization`, `cookie`, `credential`, `private_key`,
-  `session_key`, …, in any spelling) becomes `[REDACTED]`. "Any spelling" means: the key is cut
-  into words at separators, at camelCase and acronym borders and at digits, and judged by its
-  words and by its words run together, so `apiKeys`, `DBPassword`, `ACCESSTOKEN`, `auth.token`,
-  `password2` and `authorizationheader` are all caught. A word that is also part of ordinary
-  words must stand alone: `auth` (not `author`), and the short forms `pwd` and `pass` (not
-  `bypass`). Those two are ambiguous, and the choice is deliberate: read as "password", which
-  costs a redacted value now and then, rather than as a path or a result. A number under such a
-  key is redacted like text, because a PIN or a one-time code is a number; the exception is a
-  usage count, recognized by a label of two or more counter words (`input_tokens`,
-  `max_tokens`), so those survive. A secret used as a mapping key is redacted too.
+- **By key.** A value under a key that names a secret becomes `[REDACTED]`. The vocabulary is closed
+  and stated in `sanitize.py` in full: `token`, `secret`, `password`, `passwd`, `passphrase`,
+  `passcode`, `credential`, `creds`, `cookie`, `authorization`, `bearer`, `jwt` and the `…key`
+  compounds (`api`, `private`, `session`, `access`, `signing`, `ssh`, `encryption`, `master`), in
+  any spelling. "Any spelling" means: the key is cut into words at separators, at camelCase and
+  acronym borders and at digits, and judged by its words and by its words run together, so
+  `apiKeys`, `DBPassword`, `ACCESSTOKEN`, `auth.token`, `password2` and `authorizationheader` are
+  all caught. A name that is also part of ordinary words must stand alone as a word: `pwd`,
+  `pass`, `pw`, `psk`, `otp`, `cred`, and `auth` alone or at the end of a word (`basicauth`, not
+  `author`). Those short forms are ambiguous, and the choice is deliberate: read as a secret,
+  which costs a redacted value now and then. Equally deliberate is what is *not* on the list,
+  because it is an ordinary name far more often: `pin`, `key`, `signature`, `dsn`; a value under
+  one of those is judged by its shape only. A number under a secret-named key is redacted like
+  text, because a PIN or a one-time code is a number; the exception is a usage count, recognized
+  by a label of two or more counter words (`input_tokens`, `max_tokens`), so those survive. A
+  secret used as a mapping key is redacted too: a key that has a known shape, and every key of a
+  mapping that sits under a secret-named key (`tokens: {<token>: …}`), unless that mapping holds
+  usage counts.
 - **By shape**, in every string: `Bearer …` in any letter case, Anthropic/OpenAI-style `sk-…`
   keys, GitHub tokens, AWS access keys, Google API keys, Slack tokens, JWTs, PEM private keys, and
-  the hub's own tokens. A shape is recognized where it begins after anything but a letter or a
-  digit (so also after `_`, as in `mcp__srv__sk-…`), and after an escape: the `repr()` of a text
-  and JSON write a newline as `\n`, and its `n` must not hide a key at the start of a line; a URL
-  writes a space as `%20`. A private key is redacted up to its END line, or, if it is cut off, up
-  to the next key or the end of the text.
+  the hub's own tokens. Every prefix but one is distinctive and is recognized wherever it stands,
+  also directly after a letter or a digit (`-p<key>`, a terminal colour code). The exception is
+  `sk-`, which must stay out of words like `task-ant-…`: it is recognized where it begins after
+  anything but a letter or a digit (so also after `_`, as in `mcp__srv__sk-…`), and after an
+  escape: the `repr()` of a text and JSON write a newline as `\n`, and its `n` must not hide a
+  key at the start of a line; a URL writes a space as `%20`. `shortcut: an sk- key written
+  directly after a letter or a digit is not recognized.` A private key is redacted up to its END
+  line, or, if it is cut off, up to the next key or the end of the text.
 - **One shape cannot hide another.** Two secrets written side by side, in either order and with
   any separator or none, are both removed, and neither loses only its beginning. That follows
   from how the patterns are applied, one kind after another, each to what the ones before it

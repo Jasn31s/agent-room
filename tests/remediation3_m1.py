@@ -50,8 +50,10 @@ SHAPES = {
 # What may stand between two secrets, or before the first: nothing, punctuation, white space, and the ways
 # text spells a separator with letters and digits (an escape in JSON or repr(), a URL escape).
 SEPARATORS = ("", "_", "-", ".", "/", "=", ":", ",", " ", "\n", "\t", '"', "'", "&", ";", "|", "+", "~", "@", "?", "#",
-              "(", "[", "{", "<", "\\", "__", "._-", "\\n", "\\t", "\\u0020", "\\x20", "%20", "%0A")
-PREFIXES = ("", "x_", "id-", "mcp__srv__", "see ", "k=", "%3D", "\\n")
+              "(", "[", "{", "<", "\\", "__", "._-", "\\n", "\\t", "\\u0020", "\\x20", "%20", "%0A", "\x1b[0m")
+PREFIXES = ("", "x_", "id-", "mcp__srv__", "see ", "k=", "%3D", "\\n", "\x1b[33m")
+# Every prefix but `sk-` is taken wherever it stands, so these shapes may also follow a letter or a digit directly.
+ANYWHERE = [name for name in SHAPES if name not in ("anthropic", "openai")]
 
 
 @contextmanager
@@ -554,10 +556,28 @@ class Redaction(ServerCase):
             for first, (x, x_parts) in SHAPES.items():
                 for second, (y, y_parts) in SHAPES.items():
                     for separator in SEPARATORS:
+                        if (prefix.endswith("m") and first not in ANYWHERE) or (separator.endswith("m") and second not in ANYWHERE):
+                            continue  # an `sk-` key right after a letter: the one stated limit, tested below
                         out = scrub(prefix + x + separator + y + " end")
                         if any(part in out for part in x_parts + y_parts):
                             left.append((prefix, first, separator, second, out))
         self.assertEqual(left, [])
+
+    def test_a_distinctive_prefix_is_taken_wherever_it_stands(self):
+        """Q07 class: glued to an option (`-p<key>`), to a word, to a digit, to another secret. Only `sk-` asks for a boundary."""
+        left = []
+        for before in ("x", "9", "-p", "word", "\x1b[33"):
+            for first in ANYWHERE:
+                for glue in ("x", "9", "m"):
+                    for second in ANYWHERE:
+                        x, y = SHAPES[first], SHAPES[second]
+                        out = scrub(before + ("m" if before.endswith("33") else "") + x[0] + glue + y[0] + " end")
+                        if any(part in out for part in x[1] + y[1]):
+                            left.append((before, first, glue, second, out))
+        self.assertEqual(left, [])
+        for key in (SHAPES["anthropic"][0], SHAPES["openai"][0], "sk-" + "A" * 48):
+            self.assertEqual(scrub(f"use {key} now"), f"use {REDACTED} now")
+            self.assertEqual(scrub(f"ta{key}"), f"ta{key}")  # the stated limit: `task-ant-...` must stay readable
 
     def test_a_hub_token_is_removed_wherever_it_stands(self):
         """Q07: the hub's own credential needs no boundary and is looked for before any other pattern sees the text."""
@@ -581,19 +601,32 @@ class Redaction(ServerCase):
         """Q14: passphrases, authorization in any compound, the short forms that stand alone; only a usage count stays."""
         secret = ("passphrase", "pass_phrase", "keyPassphrase", "PASSPHRASE", "passcode", "authorizationheader",
                   "AuthorizationHeader", "x-authorization", "proxyAuthorization", "authorisation_code", "pwd", "PWD",
-                  "db_pwd", "dbPwd", "pass", "user_pass", "smtpPass", "auth", "password", "client_secret")
-        plain = ("bypass", "passed", "passing", "compass", "passenger", "pwdump", "author", "authority", "path", "phrase")
+                  "db_pwd", "dbPwd", "pass", "user_pass", "smtpPass", "auth", "password", "client_secret",
+                  "bearer", "bearerValue", "jwt", "id_jwt", "privkey", "signing_key", "sshKey", "encryption_key", "master_key",
+                  "creds", "awsCreds", "cred", "basicauth", "httpauth", "oauth", "oauth2", "pw", "db_pw", "psk", "otp", "otpCode")
+        plain = ("bypass", "passed", "passing", "compass", "passenger", "pwdump", "author", "authority", "path", "phrase",
+                 "pin", "pin_version", "key", "keys", "primary_key", "signature", "dsn", "credit", "credits", "credible",
+                 "powder", "pwned", "otpauthless", "description", "command", "file_path", "url", "query")
         self.assertEqual([k for k in secret if sanitize({k: "MARK-value"}) != {k: REDACTED}], [])
         self.assertEqual([k for k in plain if sanitize({k: "MARK-value"}) != {k: "MARK-value"}], [])
         self.assertEqual(
             sanitize({"password": 12345678, "pin_token": 4711, "token": 999999, "secret": 0.5, "api_key": [1, 2],
                       "auth": {"otp": 123456, "input_tokens": 3}, "enabled_secret": True, "passphrase": None}),
             {"password": REDACTED, "pin_token": REDACTED, "token": REDACTED, "secret": REDACTED,
-             "api_key": [REDACTED, REDACTED], "auth": {"otp": REDACTED, "input_tokens": REDACTED},
+             "api_key": [REDACTED, REDACTED], "auth": {REDACTED: REDACTED},  # its keys too: see the next test
              "enabled_secret": True, "passphrase": None})
         counts = {"usage": {"input_tokens": 12, "cacheReadInputTokens": 3, "total": 5}, "max_tokens": 4096, "token_count": 7.5}
         self.assertEqual(sanitize(counts), counts)
         self.assertEqual(sanitize({"input_tokens": "MARK-text"}), {"input_tokens": REDACTED})  # a count, never a text
+
+    def test_a_secret_used_as_a_mapping_key_is_hidden_under_a_key_that_names_one(self):
+        """Limit 19 of round 2, closed: `tokens: {<token>: ...}` keeps nothing of the token; usage labels are kept."""
+        self.assertEqual(sanitize({"tokens": {"OPAQUE-MARK": {"expires": "soon"}}, "password": {"hunter-MARK": True},
+                                   "api_keys": [{"k-MARK": "label"}], "plain": {"OPAQUE": "kept", HUB_TOKEN: 1}}),
+                         {"tokens": {REDACTED: {REDACTED: REDACTED}}, "password": {REDACTED: True},
+                          "api_keys": [{REDACTED: REDACTED}], "plain": {"OPAQUE": "kept", REDACTED: 1}})
+        counts = {"token_usage": {"input": 5, "output": 7, "total": {"reasoningOutputTokens": 4}}}
+        self.assertEqual(sanitize(counts), counts)
 
     async def test_adjacent_secrets_do_not_reach_the_database_or_a_recipient(self):
         """Q07: through the real room tool, in both orders and with both separators the audit used."""

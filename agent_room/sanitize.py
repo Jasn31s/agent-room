@@ -16,16 +16,23 @@ TOKEN_PREFIX = "aroom_"
 
 # Key names whose values are secrets, in any spelling: a key is cut into words (at separators, at camelCase
 # and acronym borders, at digits) and judged by its words and by the words run together, so that `apiKeys`,
-# `DBPassword`, `ACCESSTOKEN`, `auth.token` and `authorizationheader` are all caught. Words that are also part of
-# ordinary words (`auth` in `author`, `pass` in `bypass`) must stand alone; `pwd` and `pass` standing alone are
-# read as "password", which is the safe reading of an ambiguous name.
+# `DBPassword`, `ACCESSTOKEN`, `auth.token` and `authorizationheader` are all caught. The vocabulary is closed
+# and stated here in full. Anywhere in the words run together: _SECRET_IN_KEY. As a word of its own, because it
+# is also part of ordinary words (`pass` in `bypass`, `pw` in `pwd`): _SECRET_WORDS; and `auth`, alone or at
+# the end of a word (`basicauth`, not `author`). The short forms are ambiguous and are read as a secret on
+# purpose. Deliberately not on the list, because they are ordinary names far more often: `pin`, `key`,
+# `signature`, `dsn`; a value under one of those is judged by its shape only.
 _KEY_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
-_SECRET_IN_KEY = re.compile(r"token|secret|password|passwd|passphrase|passcode|credential|cookie|authori[sz]ation"
-                            r"|(?:api|private|session|access)keys?")
-_SECRET_WORDS = frozenset(("auth", "pwd", "pass"))
-# Where a secret may begin: after anything but a letter or a digit (`_` too: `mcp__srv__sk-...`), or right
-# after an escape. In the repr() of a text and in JSON, a newline before a key is written `\n`, and its `n`
-# would otherwise hide the beginning; in a URL a space is written `%20`.
+_SECRET_IN_KEY = re.compile(r"token|secret|password|passwd|passphrase|passcode|credential|creds|cookie|authori[sz]ation"
+                            r"|bearer|jwt|(?:api|private|priv|session|access|signing|ssh|encryption|master)keys?")
+_SECRET_WORDS = frozenset(("pwd", "pass", "pw", "psk", "otp", "cred"))
+# Where an `sk-` key may begin: after anything but a letter or a digit (`_` too: `mcp__srv__sk-...`), or
+# right after an escape. In the repr() of a text and in JSON, a newline before a key is written `\n`, and its
+# `n` would otherwise hide the beginning; in a URL a space is written `%20`. Only that one prefix needs a
+# boundary, to stay out of `task-ant-...` and `risk-...`; every other prefix is distinctive and is taken
+# wherever it stands, also right after a letter (`-p<key>`, a colour code that ends in `m`).
+# shortcut: an `sk-` key written directly after a letter or a digit is not recognized. Upgrade by matching
+# such a key on its length and alphabet once live fixtures show what a key never looks like.
 _B = (r"(?:(?<![A-Za-z0-9])|(?<=\\[abfnrtv])|(?<=\\x[0-9a-fA-F]{2})|(?<=\\u[0-9a-fA-F]{4})|(?<=\\U[0-9a-fA-F]{8})"
       r"|(?<=%[0-9a-fA-F]{2}))")
 _B64 = "[A-Za-z0-9_-]"
@@ -33,15 +40,16 @@ _B64 = "[A-Za-z0-9_-]"
 # One pass per kind of shape, in this order, each over what the passes before it left. A pattern therefore
 # never has to begin inside text that another one consumed, and none can leave half of another's secret:
 # - what a pass removes ends in `]`, so what stood right behind it begins at a boundary for the passes after it;
-# - what is written together with a secret is redacted with it, to the end of the run of characters a key or
-#   a token can consist of (_REST), so a second secret joined to the first (`<key>_<jwt>`, `<key><key>`) goes
-#   with it instead of losing only its beginning;
+# - what is written together with a secret is redacted with it, as far as letters and digits go on with only
+#   the punctuation of keys and tokens between them (_REST), so a second secret joined to the first
+#   (`<key>_<jwt>`, `<key><key>`) goes with it instead of losing only its beginning. Punctuation at the very
+#   end stays, so a sentence keeps its full stop;
 # - the two shapes with a space in them come before every pass that uses _REST, which could otherwise take
-#   their first word and leave the rest. For the same reason `Bearer` needs no boundary before it, and a value
-#   that itself ends in `Bearer` is followed by one more value.
+#   their first word and leave the rest. For the same reason a value that itself ends in `Bearer` is followed
+#   by one more value.
 # Every pass costs time in proportion to the text: a failed attempt either reads a bounded number of characters
 # or can begin only once in each run of characters it reads (tests time them all).
-_REST = r"[A-Za-z0-9_.~+/=-]*+"
+_REST = r"(?:[_.~+/=-]*[A-Za-z0-9]+)*+"
 _SHAPES = [re.compile(pattern, re.S) for pattern in (
     # This hub's own tokens, first and by themselves: no boundary is asked for and no other pattern has seen
     # the text yet, so nothing that stands around a token can hide it. Exactly a token and no more, so that
@@ -51,14 +59,13 @@ _SHAPES = [re.compile(pattern, re.S) for pattern in (
     # many BEGIN lines without an END cost time in proportion to the text, not to its square.
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?!-----(?:BEGIN|END) ).)*(?:-----END [A-Z ]*PRIVATE KEY-----)?",
     r"(?i:Bearer)(?:\s|%20)+[A-Za-z0-9_.~+/=-]{8,}+(?:(?<=(?i:Bearer))(?:\s|%20)+[A-Za-z0-9_.~+/=-]{8,}+)*+",
-    # A JWT. `-` is part of a segment and also a word boundary, so `eyJ-eyJ-eyJ-...` offers a start every
-    # four characters. An attempt therefore begins only where such a run begins, takes the run's first
-    # `eyJ` for good, and keeps what stood before it, which the next pass reads like any other text.
-    rf"(?<!{_B64})(?>(?P<kept>{_B64}*?)(?=eyJ){_B}eyJ){_B64}{{8,}}+\.{_B64}{{8,}}+\.{_B64}{{8,}}+" + _REST,
-    # The shapes that are one word and begin at a boundary: one test of the first letter, then one of the
-    # boundary, for all of them.
-    rf"(?=[sgAx]){_B}(?:" + "|".join([
-        r"sk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}+",
+    # A JWT. In a run like `eyJeyJeyJ...` every `eyJ` could be a start, and each would read the rest of the
+    # run. An attempt therefore begins only where such a run begins, takes the run's first `eyJ` for good, and
+    # keeps what stood before it, which the next pass reads like any other text.
+    rf"(?<!{_B64})(?>(?P<kept>{_B64}*?)eyJ){_B64}{{8,}}+\.{_B64}{{8,}}+\.{_B64}{{8,}}+" + _REST,
+    # The shapes that are one word: one test of the first letter for all of them.
+    r"(?=[sgAx])(?:" + "|".join([
+        rf"{_B}sk-[A-Za-z0-9_-]{{16,}}+",
         r"gh[pousr]_[A-Za-z0-9]{20,}+",
         r"github_pat_[A-Za-z0-9_]{20,}+",
         r"AKIA[0-9A-Z]{16}",
@@ -115,7 +122,7 @@ def _snake(key: str) -> str:
 
 def _names_secret(key: str) -> bool:
     words = [w.lower() for w in _KEY_WORDS.findall(key)]
-    return bool(_SECRET_WORDS.intersection(words) or _SECRET_IN_KEY.search("".join(words)))
+    return bool(_SECRET_IN_KEY.search("".join(words)) or any(w in _SECRET_WORDS or w.endswith("auth") for w in words))
 
 
 def _clean(o, under_secret_key, counts):
@@ -137,7 +144,9 @@ def _clean(o, under_secret_key, counts):
         for k, v in o.items():
             key = str(k)
             name = _snake(key)  # aliases such as encryptedContent are judged by one spelling
-            safe_key = key if scrub(key) == key else REDACTED  # a secret used as a mapping key
+            # A secret used as a mapping key: one that has a known shape, and any key at all of a mapping that
+            # sits under a secret-named key (`tokens: {<token>: ...}`), unless that mapping holds usage counts.
+            safe_key = key if (counts or not under_secret_key) and scrub(key) == key else REDACTED
             secret = _names_secret(key)
             out[safe_key] = REDACTED if name in drop else _clean(
                 v, under_secret_key or secret, counts and (not secret or ("_" in name and _counter(key))))
