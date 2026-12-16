@@ -730,6 +730,26 @@ class Revocation(ServerCase):
         self.assertIsNone(self.hub.agent_for_token(token))
         self.assertEqual(self.stored(desk), ("stopped", 0))
 
+    async def test_a_write_that_storage_only_pretends_to_make_grants_nothing(self):
+        """Review of this round's fixes: SQLite can be told to skip a write and still report that it changed a row."""
+        desk, old = self.desk()
+        skip = lambda table, kind: lambda op, arg, *rest: sqlite3.SQLITE_IGNORE if (op, arg) == (kind, table) else sqlite3.SQLITE_OK
+        self.hub.db.set_authorizer(skip("agents", sqlite3.SQLITE_INSERT))
+        try:  # no agent was stored: so no id, and above all no token that would be somebody else's
+            with self.assertRaises(sqlite3.IntegrityError):
+                self.hub.create_agent(self.room, "ghost", "codex", "main", kind="attached")
+        finally:
+            self.hub.db.set_authorizer(None)
+        self.assertEqual((len(self.hub._attached), self.q("SELECT COUNT(*) FROM agents WHERE name='ghost'")[0][0]), (1, 0))
+        self.hub.db.set_authorizer(skip("agents", sqlite3.SQLITE_UPDATE))
+        try:  # the column keeps the old token's hash, and SQLite reports one row changed
+            new = self.hub.issue_attach_token(desk)
+        finally:
+            self.hub.db.set_authorizer(None)
+        self.assertIsNone(self.hub.agent_for_token(old))  # replaced is replaced, in this hub
+        await self.reopen()  # and the close removed what the table still held that was not in force: the old token
+        self.assertEqual((self.hub.agent_for_token(old), self.hub.agent_for_token(new), self.stored(desk)), (None, None, ("stopped", 0)))
+
     async def test_a_replacement_that_cannot_be_stored_leaves_no_token_working(self):
         """Q02 class: replacing is revoking first. A failed replacement returns no token and keeps the old one dead."""
         desk, old = self.desk()

@@ -488,9 +488,13 @@ class Hub:
         row would hand back an earlier row's id, and an update that changed nothing would count as
         a recorded grant or a completed revocation.
         """
+        # Counted on the connection: a statement that was skipped leaves the cursor's own count, and its
+        # lastrowid, as the statement before it set them.
+        before = self.db.total_changes
         cursor = self.db.executemany(sql, params) if isinstance(params, list) else self.db.execute(sql, params)
-        if cursor.rowcount != rows:
-            raise sqlite3.IntegrityError(f"a write changed {cursor.rowcount} row(s) instead of {rows}")
+        changed = self.db.total_changes - before
+        if changed != rows:
+            raise sqlite3.IntegrityError(f"a write changed {changed} row(s) instead of {rows}")
         return cursor
 
     def _best_effort(self, what, write, *args):
@@ -1392,9 +1396,11 @@ class Hub:
         if self._bg:  # one bounded wait for all the hub owns: an exit may first wait as long for its launch's own tasks
             await asyncio.wait(set(self._bg), timeout=2 * STOP_TIMEOUT)
         # What could not be stored when it happened is stored now, or the hub does not finish closing: an allow that
-        # was not handed over, and every attach token the table still holds that is no longer in force. Before the
+        # was not handed over, and every attach token the table still holds that is no longer in force. By the token,
+        # not by the agent: a replacement that was not stored leaves the agent's old token there. Before the
         # launches are looked at, so that an unconfirmed stop does not keep a revocation from being stored.
-        unstored = f"{IN_FORCE} AND id NOT IN ({','.join(map(str, sorted(set(self._attached.values()))))})"
+        in_force = ",".join(f"'{h}'" for h in sorted(self._attached))  # hex digests the hub computed itself
+        unstored = f"{IN_FORCE} AND attach_token_hash NOT IN ({in_force})"
         try:
             if self._withheld or self.db.execute(f"SELECT 1 FROM agents WHERE {unstored}").fetchone():
                 if self.db.in_transaction:  # left open by a quarantine: nothing written inside it would be kept
