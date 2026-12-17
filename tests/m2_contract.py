@@ -165,9 +165,6 @@ class Contract(M2Case):
         self.n += 1
         return f"{provider[:2]}{self.n}"
 
-    def steps(self, agent_id):
-        return len((self.home(agent_id) / "scenario.jsonl").read_text().splitlines())
-
     async def finished(self, agent_id, state="idle"):
         """Wait until the fake has done its whole scenario and the agent is in `state`; it asserted every line."""
         await until(lambda: (self.report(agent_id) or {}).get("done") == self.steps(agent_id) and self.state(agent_id) == state

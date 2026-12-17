@@ -1,0 +1,12 @@
+{"provenance": {"cli": "Codex 0.177.4 (codex app-server)", "sources": ["ARCHITECTURE.md \u00a73.2, \u00a79 and Appendix A: method and field names from `codex app-server generate-json-schema` of 0.177.4"], "recorded": false, "unconfirmed": ["the userAgent format the version is read from", "where thread/start reports approvalPolicy, approvalsReviewer and sandbox, and that sandbox is echoed as text", "that a fileChange approval names its item, whose changes carry the paths", "the shape of an empty permissions grant", "the params of mcpServer/elicitation/request"], "note": "Hand-written from the documentation: it proves the adapter matches the documentation, not the real CLI (M2_PLAN.md). Replace with a recorded fixture once live checks are authorized."}}
+{"recv": {"jsonrpc": "2.0", "id": "*", "method": "turn/start", "params": {"threadId": "thr_demo", "input": [{"type": "text", "text": {"$re": "<room-message id=\"m_[0-9]+\" from=\"a\" role=\"agent\" at=\"[^\"]+\">\\nPlease review the parser.\\n</room-message>"}}], "summary": "auto"}}}
+{"send": {"id": "$id", "result": {"turn": {"id": "turn_1", "status": "inProgress", "items": []}}}}
+{"send": {"method": "turn/started", "params": {"threadId": "thr_demo", "turn": {"id": "turn_1"}}}}
+{"mcp": ["room", "read_messages", {}], "expect": "*"}
+{"send": {"id": 301, "method": "item/commandExecution/requestApproval", "params": {"threadId": "thr_demo", "turnId": "turn_1", "itemId": "cmd_1", "command": "pytest -q", "cwd": "/workspace"}}}
+{"recv": {"jsonrpc": "2.0", "id": 301, "result": {"decision": "accept"}}}
+{"send": {"method": "item/completed", "params": {"threadId": "thr_demo", "turnId": "turn_1", "item": {"type": "commandExecution", "id": "cmd_1", "command": "pytest -q", "status": "completed", "exitCode": 0}}}}
+{"mcp": ["room", "send_message", {"to": ["a"], "text": "Looks good."}], "expect": {"id": "*"}}
+{"send": {"method": "item/completed", "params": {"threadId": "thr_demo", "turnId": "turn_1", "item": {"type": "reasoning", "id": "rs_1", "summary": ["The tests pass."], "content": ["RAW"]}}}}
+{"send": {"method": "item/completed", "params": {"threadId": "thr_demo", "turnId": "turn_1", "item": {"type": "agentMessage", "id": "msg_1", "text": "Reviewed."}}}}
+{"send": {"method": "turn/completed", "params": {"threadId": "thr_demo", "turn": {"id": "turn_1", "status": "completed"}}}}

@@ -112,5 +112,8 @@ class M2Case(ServerCase):
         path = self.home(agent_id) / "report.json"
         return json.loads(path.read_text()) if path.exists() else None
 
+    def steps(self, agent_id):
+        return len((self.home(agent_id) / "scenario.jsonl").read_text().splitlines())
+
     def failures(self, agent_id):
         return (self.report(agent_id) or {}).get("failures")
