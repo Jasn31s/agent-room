@@ -7,7 +7,7 @@
 Same method as tests/audit_mutations.py: a subprocess replaces one source fragment in memory (no
 file is rewritten) and runs one suite. A fragment of the schema is replaced in what the hub reads. An adapter
 module is named by its path under agent_room, e.g. `adapters.codex`.
-Every case is run against each of the twelve suites. A suite that hangs under a mutation counts as
+Every case is run against each of the thirteen suites. A suite that hangs under a mutation counts as
 having noticed it and is reported as "hung". The run fails if a fragment no longer matches exactly
 once, or if no suite notices a case. A test that cannot pass any more (tests/superseded.py) never
 counts as noticing, and the run begins with a control: with nothing changed, no suite may fail. Run it one case at a time for a result to rely on: under load a
@@ -440,13 +440,31 @@ CASES = [
     ("PAa", "adapters.acp", "pass  # not persisted until live tests show they are summaries (§3.3)",
      'self.reply.append(str(update.get("content")))'),
     ("PSa", "sanitize", '**({"tool": name} if named else {})} if action in _TOOL_ACTIONS else None', '**event}'),
+    # --- M2 remediation (M2_REMEDIATION.md): B1, B2, B3 and the secondary findings
+    ("B1a", "adapters.acp", 'if method != "session/update" or kind is None or params.get("sessionId") != self.session:',
+     'if method != "session/update" or kind is None:'),
+    ("B1b", "adapters.acp", "if self.prompts:\n            raise RuntimeError", "if False:\n            raise RuntimeError"),
+    ("B1c", "adapters.acp", "if kind in TURN_UPDATES and self.updated", "if self.updated"),
+    ("B2a", "adapters.acp", "if not self.prompts:\n            return  # history", "if False:\n            return  # history"),
+    ("B3a", "adapters.jsonrpc", """elif "result" not in message and isinstance(error, dict) and type(error.get("code")) is int \\
+                    and isinstance(error.get("message"), str):
+                self._pending[rid].set_exception(RpcError(error["code"], error["message"]))""",
+     """elif True:
+                self._pending[rid].set_exception(RpcError(None, "no result"))"""),
+    ("B3b", "adapters.codex", "if not isinstance(result, dict) or (not steer and not named):", "if not isinstance(result, dict):"),
+    ("B3c", "adapters.acp", """if prompt in done and prompt.exception() is None and isinstance(prompt.result(), dict) \\
+                and isinstance(prompt.result().get("stopReason"), str):""", "if prompt in done and prompt.exception() is None:"),
+    ("S2a", "adapters.process", "elif len(line) > self.MAX_LINE:  # too long", "elif False:  # too long"),
+    ("S2b", "adapters.codex", "if not self.turn_id:  # turn/start", "if False:  # turn/start"),
+    ("S2c", "adapters.codex", "await self._ask(method, {k: v for k, v in params.items() if k not in IDS})", "pass"),
 ]
 UNMUTATED = ("-", "hub", "import asyncio", "import asyncio")  # the control: nothing changed, so nothing may fail
 SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.remediation_m1",
           "reverification": "tests.reverification_m1", "remediation2": "tests.remediation2_m1",
           "audit2": "tests.audit_m1_round2", "remediation3": "tests.remediation3_m1",
           "remediation4": "tests.remediation4_m1", "m2_gate": "tests.m2_gate", "m2_process": "tests.m2_process",
-          "m2_contract": "tests.m2_contract", "m2_e2e": "tests.m2_e2e"}
+          "m2_contract": "tests.m2_contract", "m2_e2e": "tests.m2_e2e",
+          "m2_remediation": "tests.m2_remediation"}
 
 
 def run_suite(label, suite):

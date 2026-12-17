@@ -300,13 +300,14 @@ class Contract(M2Case):
     async def test_approvals_reach_the_broker_and_the_answer_reaches_the_cli(self):
         expected = {"claude": [("Bash", True), ("Bash", False)],
                     "codex": [("commandExecution", True), ("commandExecution", False), ("fileChange", True),
-                              ("fileChange", False), ("mcp__docs__elicitation", True), ("mcp__docs__elicitation", False)],
+                              ("fileChange", False), ("item/permissions/requestApproval", None),  # denied by the broker
+                              ("mcp__docs__elicitation", True), ("mcp__docs__elicitation", False)],
                     "antigravity": [("execute", True), ("edit", False), ("execute", True)]}
         for provider in PROVIDERS:
             with self.subTest(provider=provider):
                 agent_id = await self.launch(self.name(provider), provider, "approvals")
                 await self.turn(agent_id)
-                for _, allow in expected[provider]:  # the fake asserts the answer it gets to each request
+                for _, allow in [e for e in expected[provider] if e[1] is not None]:  # the fake asserts each answer
                     await until(lambda: self.hub.pending or self.failures(agent_id))
                     self.assertEqual(self.failures(agent_id), [])
                     self.hub.decide(min(self.hub.pending), allow)
@@ -337,6 +338,8 @@ class Contract(M2Case):
                 agent_id = await self.launch(self.name(provider), provider, "interrupt")
                 await self.turn(agent_id)
                 await until(lambda: self.report(agent_id)["done"] >= self.steps(agent_id) - 3 or self.failures(agent_id))
+                if provider == "codex":  # the fake's progress can precede the adapter's receipt of the turn id
+                    await until(lambda: self.made[self.hub.agent(agent_id)["name"]].turn_id)
                 if provider == "antigravity":  # a permission request is waiting: the cancel answers it "cancelled"
                     await until(lambda: self.hub.pending)
                 await self.made[self.hub.agent(agent_id)["name"]].interrupt()

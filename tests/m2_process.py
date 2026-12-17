@@ -183,6 +183,16 @@ class Rpc(IsolatedAsyncioTestCase):
         for stray in ({"id": 1, "result": "late"}, {"id": "2", "result": "x"}, {"id": [1], "result": 1}, {"x": 1}):
             self.assertFalse(await self.rpc.feed(stray))  # answers nobody awaits are left to the adapter as raw
 
+    async def test_a_malformed_answer_leaves_the_call_waiting_for_a_valid_one(self):
+        call = asyncio.create_task(self.rpc.call("a", {}))
+        await asyncio.sleep(0)
+        for malformed in ({"jsonrpc": "2.0", "id": 1}, {"id": 1, "error": "bad"}, {"id": 1, "error": {"code": "5", "message": "x"}},
+                          {"id": 1, "error": {"code": 5}}, {"id": 1, "result": 1, "error": {"code": 5, "message": "x"}}):
+            self.assertFalse(await self.rpc.feed(malformed), malformed)  # neither a refusal nor an answer (B3)
+        self.assertFalse(call.done())
+        self.assertTrue(await self.rpc.feed({"id": 1, "result": {"ok": True}, "error": None}))
+        self.assertEqual(await call, {"ok": True})
+
     async def test_a_server_request_is_answered_and_a_notification_passed_on(self):
         await self.rpc.feed({"id": "srv-1", "method": "ask", "params": {"q": 1}})
         await self.rpc.feed({"id": 7, "method": "refuse"})

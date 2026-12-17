@@ -1,8 +1,9 @@
 """Antigravity through the Agent Client Protocol: one `agy acp --sandbox` per agent (ARCHITECTURE §3.3).
 
 ACP is an open protocol, so nothing here is Antigravity-specific but the mode ids. None of it has
-been run against `agy`: a prompt counts as accepted at its first session/update, which no ACP
-message confirms (M2_IMPLEMENTATION.md, assumptions).
+been run against `agy`: a prompt counts as accepted at the first turn update of its own session,
+which no ACP message confirms (M2_IMPLEMENTATION.md and M2_REMEDIATION.md, assumptions). Only one
+prompt runs at a time, so an update can belong to no other: a steer waits for idle (§4).
 """
 import asyncio
 import logging
@@ -16,6 +17,7 @@ log = logging.getLogger("agent_room")
 PROTOCOL = 1  # the ACP protocol version this adapter was written against (pinned); no agy release has been seen
 MODE_IDS = {"read-only": "plan", "strict": "default", "workspace": "accept-edits"}  # §9
 FILE_KINDS = ("edit", "delete", "move", "read")  # asked once per location path
+TURN_UPDATES = ("agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan")  # a turn's own output
 KINDS = {"execute": "command", "edit": "file_change", "delete": "file_change", "move": "file_change",
          "read": "file_read", "search": "file_read", "fetch": "network"}
 
@@ -52,8 +54,8 @@ class AcpAdapter:
         servers = [{"type": "http", "name": "room", "url": f"{base_url}/mcp/room",
                     "headers": [{"name": "Authorization", "value": f"Bearer {token}"}]}]
         if resume_id:
+            self.session = resume_id  # its mode updates count; the history it replays is no prompt's output (B2)
             session = await self._call("session/load", {"sessionId": resume_id, "cwd": self.cwd, "mcpServers": servers})
-            self.session = resume_id
         else:
             session = await self._call("session/new", {"cwd": self.cwd, "mcpServers": servers})
             self.session = session["sessionId"]
@@ -71,25 +73,29 @@ class AcpAdapter:
         return await asyncio.wait_for(self.rpc.call(method, params), self.START_TIMEOUT)
 
     async def send(self, text, steer=False):
-        """Returns at the prompt's first session/update or its answer; raises if it was refused or could not be
-        written; ends the launch if neither comes. A steer is a second prompt while the first runs (§4)."""
+        """Returns at the prompt's first turn update or its answer; raises if it was refused or could not be
+        written; ends the launch if neither comes. While a prompt runs nothing is sent: nothing in ACP would tell
+        a second prompt's updates from the first's, so a steer stays queued for idle (B1)."""
         if not self.child.alive:
             raise NotRunning("the CLI is not running")
+        if self.prompts:
+            raise RuntimeError("a prompt is running; ACP cannot acknowledge a second one, so it waits for idle")
         self.updated = asyncio.get_running_loop().create_future()
         prompt = asyncio.create_task(self._prompt({"sessionId": self.session, "prompt": [{"type": "text", "text": text}]}))
+        self.prompts.add(prompt)  # before any line can arrive: an update finds the prompt it belongs to
         prompt.add_done_callback(lambda task: task.cancelled() or task.exception())  # its outcome is read here or not at all
         done, _ = await asyncio.wait([prompt, self.updated], timeout=self.ACK_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
         if self.updated in done:
             return  # accepted, by inference: unconfirmed until tier 3
         if prompt in done and isinstance(prompt.exception(), (NotRunning, RpcError)):
             raise prompt.exception()  # nothing was written, or the agent refused the prompt before any update
-        if prompt in done and prompt.exception() is None:
+        if prompt in done and prompt.exception() is None and isinstance(prompt.result(), dict) \
+                and isinstance(prompt.result().get("stopReason"), str):
             return  # answered: the turn ran and is over
-        await self.emit({"type": "exit", "detail": "no answer to session/prompt"})
+        await self.emit({"type": "exit", "detail": "no answer to session/prompt"})  # none, or one that says nothing
         raise Uncertain("session/prompt")
 
     async def _prompt(self, params):
-        self.prompts.add(asyncio.current_task())
         try:
             return await self.rpc.call("session/prompt", params)
         finally:
@@ -123,13 +129,16 @@ class AcpAdapter:
     async def _notification(self, method, params):
         update = params.get("update") if isinstance(params, dict) else None
         kind = update.get("sessionUpdate") if isinstance(update, dict) else None
-        if method != "session/update" or kind is None:
-            return await self.emit({"type": "raw", "event": {"method": method, "params": params}})
-        if self.updated and not self.updated.done():
-            self.updated.set_result(None)
+        if method != "session/update" or kind is None or params.get("sessionId") != self.session:
+            return await self.emit({"type": "raw", "event": {"method": method, "params": params}})  # not this session's (B1)
         if kind == "current_mode_update":
             self.mode_id = update.get("currentModeId")
-        elif kind == "agent_message_chunk":
+            return
+        if not self.prompts:
+            return  # history that session/load replays, or output after the turn: no prompt's answer (B2)
+        if kind in TURN_UPDATES and self.updated and not self.updated.done():
+            self.updated.set_result(None)
+        if kind == "agent_message_chunk":
             content = update.get("content")
             if isinstance(content, dict) and content.get("type") == "text" and isinstance(content.get("text"), str):
                 self.reply.append(content["text"])

@@ -82,13 +82,18 @@ class CodexAdapter:
             await self.emit({"type": "exit", "detail": f"no answer to {method}"})
             raise Uncertain(method) from e
         turn = result.get("turn") if isinstance(result, dict) else None
-        if not steer and isinstance(turn, dict) and isinstance(turn.get("id"), str):
+        named = isinstance(turn, dict) and isinstance(turn.get("id"), str)
+        if not isinstance(result, dict) or (not steer and not named):
+            await self.emit({"type": "exit", "detail": f"unusable answer to {method}"})  # a success that names no turn
+            raise Uncertain(method)
+        if not steer:
             self.turn_id = turn["id"]
 
     async def interrupt(self):
-        if self.turn_id:
-            await asyncio.wait_for(self.rpc.call("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id}),
-                                   self.ACK_TIMEOUT)
+        if not self.turn_id:  # turn/start not answered yet, or no turn running: say so rather than drop it
+            raise RuntimeError("no turn to interrupt: Codex has not named a running turn")
+        await asyncio.wait_for(self.rpc.call("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id}),
+                               self.ACK_TIMEOUT)
 
     async def stop(self):
         if self.child:
@@ -150,8 +155,9 @@ class CodexAdapter:
             for path in paths:
                 allowed = allowed and await self._ask("fileChange", {"path": path})
             return {"decision": "accept" if allowed else "decline"}
-        if method == "item/permissions/requestApproval":
-            return {"permissions": {}}  # a wider permission profile is never granted in V1: an empty grant
+        if method == "item/permissions/requestApproval":  # never granted in V1 (§9): recorded, then an empty grant
+            await self._ask(method, {k: v for k, v in params.items() if k not in IDS})
+            return {"permissions": {}}
         if method == "mcpServer/elicitation/request":
             server = params.get("serverName")
             allowed = isinstance(server, str) and await self._ask(

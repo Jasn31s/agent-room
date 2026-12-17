@@ -56,6 +56,8 @@ class Child:
             for line in lines:
                 if skipping:  # the end of a line that was too long
                     skipping = False
+                elif len(line) > self.MAX_LINE:  # too long, though it ended in the chunk that crossed the limit
+                    await self._deliver(None)
                 elif line.strip():
                     await self._deliver(line)
             if len(buf) > self.MAX_LINE:

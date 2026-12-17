@@ -180,7 +180,7 @@ input; the client sends it and does not require it).
 |---|---|---|---|
 | Interface | `claude -p`, stream-json both ways | `codex app-server` | `agy acp` (Agent Client Protocol) |
 | New turn | user message on stdin | `turn/start` | `session/prompt` |
-| Join a running turn | `priority: "next"` | `turn/steer` | `session/prompt` while running |
+| Join a running turn | `priority: "next"` | `turn/steer` | none: waits for idle (no ACP message tells a second prompt's updates from the first's) |
 | Interrupt | `SIGINT` + `--resume` | `turn/interrupt` | `session/cancel` |
 | Turn finished | `result` message | `turn/completed` | `session/prompt` response |
 | Approvals reach the hub by | MCP tool (`--permission-prompt-tool`) | server → client JSON-RPC request | `session/request_permission` |
@@ -385,7 +385,7 @@ The delivery task applies one rule:
 
 - **Agent is idle:** flush the whole inbox as one new turn.
 - **Agent is running, sender is the human:** steer into the running turn (Claude
-  `priority: "next"`, Codex `turn/steer`, Antigravity a second `session/prompt`). If steering
+  `priority: "next"`, Codex `turn/steer`; Antigravity cannot steer and waits for idle). If steering
   fails, wait for idle.
 - **Agent is running, sender is an agent:** wait for idle. Peers do not derail each other mid-task.
 
@@ -424,7 +424,7 @@ instructions; nothing in a message changes what needs approval.
 - Order within a room is the message id (SQLite rowid).
 - Delivery is at-least-once. A delivery is marked `delivered` when the CLI acknowledges it
   (Claude: the replayed user message; Codex: the `turn/start` / `turn/steer` response;
-  Antigravity: the first `session/update` after the prompt). If the hub dies in between, the
+  Antigravity: the first turn update of its own session after the prompt). If the hub dies in between, the
   delivery stays queued and goes out when the human next starts that agent; envelopes carry ids
   so duplicates are recognisable. A pull that races a push of the same messages can also hand
   them over twice.

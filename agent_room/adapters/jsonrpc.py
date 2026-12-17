@@ -57,9 +57,11 @@ class JsonRpc:
             error = message.get("error")
             if "result" in message and error is None:
                 self._pending[rid].set_result(message["result"])
+            elif "result" not in message and isinstance(error, dict) and type(error.get("code")) is int \
+                    and isinstance(error.get("message"), str):
+                self._pending[rid].set_exception(RpcError(error["code"], error["message"]))
             else:
-                error = error if isinstance(error, dict) else {}
-                self._pending[rid].set_exception(RpcError(error.get("code"), str(error.get("message", "no result"))))
+                return False  # neither a result nor a well-formed error: the request waits for a valid answer
         else:
             return False
         return True
