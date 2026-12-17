@@ -98,6 +98,8 @@ CASES = [
     # --- transaction integrity: grant after commit, revoke before write
     ("R01a", "hub", """            yield
             self.db.execute("COMMIT")
+            if self.db.in_transaction:  # a commit that returned and committed nothing is a failed commit
+                raise sqlite3.OperationalError("the commit did not end its transaction")
         except BaseException:
             try:
                 if self.db.in_transaction:  # SQLite has already rolled back after some errors
@@ -231,19 +233,22 @@ CASES = [
     ("V06c", "sanitize", '(m.groupdict().get("kept") or "") + REDACTED', "REDACTED"),
     # ===== third remediation (M1_REMEDIATION_3.md) =====
     # --- one schema, and refusal of every other database
-    ("D01", "hub", "if found not in (ours, (0, [])):", "if False:"),
-    ("D02", "hub", "{'mode=ro' if unfinished else 'immutable=1'}", "mode=ro"),
-    ("D03", "hub", "{'mode=ro' if unfinished else 'immutable=1'}", "immutable=1"),
+    ("D01", "hub", "if orphaned or found not in (ours, (0, [])):", "if orphaned:"),
+    ("D01b", "hub", "if orphaned or found not in (ours, (0, [])):", "if found not in (ours, (0, [])):"),
+    ("D01c", "hub", "orphaned = beside and not size", "orphaned = wal.name in beside and not size"),
+    ("D02", "hub", "{'mode=ro' if beside else 'immutable=1'}", "mode=ro"),
+    ("D03", "hub", "{'mode=ro' if beside else 'immutable=1'}", "immutable=1"),
     ("D04", "hub", '"SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name"', '"SELECT 1 WHERE 0"'),
     ("D07", "hub", "FROM sqlite_master ORDER BY type, name", "FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name"),
     ("D07b", "hub", "FROM sqlite_master ORDER BY type, name", "FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name"),
     ("D11", "hub", "if found != ours:  # an empty file's switch", "if False:  # an empty file's switch"),
-    ("D08", "hub", "found = None if unfinished else (0, [])", "found = (0, [])"),
+    ("D08", "hub", "found = None if size else (0, [])", "found = (0, [])"),
+    ("D08b", "hub", "if size >= 512:  # less is no database", "if size:  # less is no database"),
     ("D09", "hub", "if path.is_symlink():", "if False:"),
     ("D12", "hub", "        home.chmod(0o700)\n\n\ndef _own", "        home.chmod(0o700)\n    os.close(os.open(home / DB_NAME, os.O_RDWR | os.O_CREAT, 0o600))\n\n\ndef _own"),
     ("D10", "hub", 'f"{path.as_uri()}?', 'f"file:{path}?'),
     ("D05", "hub", 'db.executescript(f"BEGIN;\\n{schema}\\nCOMMIT;")', "db.executescript(schema)"),
-    ("D06", "hub", "        except sqlite3.DatabaseError:\n            found = None  # not a database", "        except ZeroDivisionError:\n            found = None  # not a database"),
+    ("D06", "hub", "        except sqlite3.DatabaseError:\n            pass  # not a database", "        except ZeroDivisionError:\n            pass  # not a database"),
     ("S01", SCHEMA, "  CHECK (typeof(auto_turn_budget) = 'integer' AND auto_turn_budget BETWEEN 1 AND 1000),\n", ""),
     ("S02", SCHEMA, "  CHECK (typeof(auto_turns_left) = 'integer' AND auto_turns_left BETWEEN 0 AND auto_turn_budget),\n", ""),
     ("S03", SCHEMA, "CHECK (paused IN (0, 1) AND NOT (paused = 1 AND auto_turns_left > 0))", "CHECK (paused IN (0, 1))"),
@@ -322,12 +327,14 @@ CASES = [
      '.*?"\n    r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"'),
     ('V06b', 'sanitize', 'rf"(?<!{_B64})(?>(?P<kept>{_B64}*?)eyJ){_B64}{{8,}}+\\.{_B64}*+\\.{_B64}{{8,}}+"',
      'rf"(?P<kept>)eyJ{_B64}{{8,}}\\.{_B64}*\\.{_B64}{{8,}}"'),
-    ('Q07a', 'sanitize', '    TOKEN_PREFIX + r"[A-Za-z0-9_-]{43,}+" + _REST,\n',
+    ('Q07a', 'sanitize', '    TOKEN_PREFIX + r"(?:[A-Za-z0-9_-]{43,}+" + _REST + r"|[A-Za-z0-9_-]{37,42}(?=\\[REDACTED\\]))",\n',
      ''),
-    ('Q07a2', 'sanitize', 'TOKEN_PREFIX + r"[A-Za-z0-9_-]{43,}+" + _REST,',
+    ('Q07a2', 'sanitize', 'TOKEN_PREFIX + r"(?:[A-Za-z0-9_-]{43,}+" + _REST + r"|[A-Za-z0-9_-]{37,42}(?=\\[REDACTED\\]))",',
      'TOKEN_PREFIX + r"[A-Za-z0-9_-]{43}",'),
-    ('Q07a3', 'sanitize', 'TOKEN_PREFIX + r"[A-Za-z0-9_-]{43,}+" + _REST,',
-     'TOKEN_PREFIX + r"[A-Za-z0-9_-]{43,}+",'),
+    ('Q07a3', 'sanitize', 'TOKEN_PREFIX + r"(?:[A-Za-z0-9_-]{43,}+" + _REST + r"|[A-Za-z0-9_-]{37,42}(?=\\[REDACTED\\]))",',
+     'TOKEN_PREFIX + r"(?:[A-Za-z0-9_-]{43,}+|[A-Za-z0-9_-]{37,42}(?=\\[REDACTED\\]))",'),
+    ('Q07a4', 'sanitize', 'TOKEN_PREFIX + r"(?:[A-Za-z0-9_-]{43,}+" + _REST + r"|[A-Za-z0-9_-]{37,42}(?=\\[REDACTED\\]))",',
+     'TOKEN_PREFIX + r"[A-Za-z0-9_-]{43,}+" + _REST,'),
     ('Q07d', 'sanitize', '    r"(?:(?<=(?i:Bearer))(?:\\s|\\+|%[0-9A-Fa-f]{2})+[A-Za-z0-9_.~+/=%-]{8,}+)*+",',
      '    r"",'),
     ('Q07f', 'sanitize', 'r"A[KS]IA[0-9A-Z]{16}",',
@@ -338,7 +345,16 @@ CASES = [
      '[A-Za-z0-9_.~+/=-]{8,}+"\n    r"(?:(?<='),
     ('Q07l', 'sanitize', 'r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----',
      'r"-----BEGIN [A-Z ]*PRIVATE KEY-----'),
-    ('Q07m', 'sanitize', 'r"x(?:ox[abeprs]|app)-[A-Za-z0-9-]{10,}+",',
+    ('Q07n', 'sanitize', 'rf"{_B}xapp-[A-Za-z0-9-]{{10,}}+",', 'r"xapp-[A-Za-z0-9-]{10,}+",'),
+    ('Q07o', 'sanitize', '        rf"{_B}xapp-[A-Za-z0-9-]{{10,}}+",', '        #'),
+    ('Q14i', 'sanitize', 'return len(words) > 1 and _counter(key) and', 'return _counter(key) and'),
+    ('H01', 'hub', 'if not self._holds("agents", agent_id, attach_token_hash=values[0] if values else None):', 'if False:'),
+    ('H02', 'hub', 'if not self._holds("agents", agent_id, state=state, **({} if exit_confirmed is None else {"exit_confirmed": exit_confirmed})):', 'if False:'),
+    ('H03', 'hub', 'if not self._holds("rooms", room_id, auto_turns_left=credit - 1):', 'if False:'),
+    ('H04', 'hub', ' and self._holds("permission_requests", rid, status=status)', ''),
+    ('H05', 'hub', 'return row is not None and tuple(row) == tuple(columns.values())', 'return True'),
+    ('H06', 'hub', 'if self.db.in_transaction:  # a commit that returned and committed nothing is a failed commit', 'if False:  # a commit that returned and committed nothing is a failed commit'),
+    ('Q07m', 'sanitize', 'r"xox[abeprs]-[A-Za-z0-9-]{10,}+",',
      'r"xox[abprs]-[A-Za-z0-9-]{10,}+",'),
     ('Q14e', 'sanitize', 'counts and (not secret or _usage(key)))',
      'counts and (not secret or _counter(key)))'),

@@ -581,7 +581,8 @@ exactly one of three things:
   it. What is compared is the schema, not the rows: a database that carries this schema and
   other content is this version's.
 - Anything else is refused with an error that says why and what to do: an experimental schema
-  (1 to 3), a later one, another program's database, a file that is not a database. Nothing is
+  (1 to 3), a later one, another program's database, a file that is not a database (also one
+  too short to be one, which SQLite would take for empty). Nothing is
   migrated, repaired, scrubbed or deleted, and the refusal releases the home.
 
 **A refused database is left as it was.** The hub examines it read-only, so not even its
@@ -655,7 +656,9 @@ before either is asked.
 - *Grant after commit.* Whatever extends authority (an allow, a remembered rule, a verified
   launch, a message handed over, a credit spent, a lock change) takes effect only once the
   transaction that records it has committed, and only if the write changed exactly the row it
-  meant to. A write that silently changed nothing is a failed write.
+  meant to. A write that silently changed nothing is a failed write; the hub counts changes on
+  the connection, not on the statement's cursor, because a statement that was skipped leaves the
+  cursor's count and its last row id as the statement before it set them.
 - *Revoke before write.* Whatever removes authority (a fence, a deny, an expiry, a shutdown)
   happens in memory first and cannot be stopped by a failed write. Recording it is best effort and
   is completed when storage works again: a stop is retried, a deny that could not be recorded is
@@ -674,9 +677,19 @@ before either is asked.
   that dies between a revocation that could not be stored and its next close loses it; the
   stored token works again after the restart. Closing that gap needs a second place to store it.`
 
-A transaction includes its commit: if anything in it fails, nothing of it stays visible. If even
+A transaction includes its commit: if anything in it fails, nothing of it stays visible, and a
+commit that returns while the transaction is still open is a failed commit. A write counts as
+made by the rows the database changed, not by what the statement reported. The four writes that
+carry authority are also read back, and count only if the row holds what was written: a
+decision, an agent's state (its account reservation), a spent turn credit, an attach token. If even
 the rollback fails, the connection may show what was never stored, so the hub refuses all work
 and shuts down; closing the connection discards the transaction.
+
+`shortcut: the hub believes what storage answers when it reads. It checks its writes as
+described, and it treats every error as a failure; but a read that returns a wrong answer
+without an error (a corrupted file, a lying driver) is taken at its word. A start that reads no
+attach tokens has none in force, and its close then removes the ones the table holds. Upgrade
+with an integrity check at start if a storage layer that can do that is ever put under the hub.`
 
 **Nothing unsafe is stored.** Two mechanisms, with opposite defaults.
 
@@ -712,9 +725,9 @@ is returned to an agent as an error. The redaction works:
 
 - **By key.** A value under a key that names a secret becomes `[REDACTED]`. The vocabulary is closed
   and stated in `sanitize.py` in full: `token`, `secret`, `password`, `passwd`, `passphrase`,
-  `passcode`, `credential`, `creds`, `cookie`, `authorization`, `bearer`, `jwt` and the `…key`
-  compounds (`api`, `private`, `session`, `access`, `signing`, `ssh`, `encryption`, `master`), in
-  any spelling. "Any spelling" means: the key is cut into words at separators, at camelCase and
+  `passcode`, `credential`, `creds`, `cookie`, `authorization`, `authentication`, `bearer`, `jwt`
+  and the `…key` compounds (`api`, `private`, `priv`, `session`, `access`, `signing`, `ssh`,
+  `encryption`, `master`, `client`), in any spelling. "Any spelling" means: the key is cut into words at separators, at camelCase and
   acronym borders and at digits, and judged by its words and by its words run together, so
   `apiKeys`, `DBPassword`, `ACCESSTOKEN`, `auth.token`, `password2` and `authorizationheader` are
   all caught. A name that is also part of ordinary words must stand alone as a word: `pwd`,
@@ -724,8 +737,8 @@ is returned to an agent as an error. The redaction works:
   because it is an ordinary name far more often: `pin`, `key`, `signature`, `dsn`; a value under
   one of those is judged by its shape only. A number under a secret-named key is redacted like
   text, because a PIN or a one-time code is a number; the exception is a usage count, recognized
-  by a label built from counter words that ends in what is counted (`input_tokens`,
-  `max_tokens`, `token_count`, `token_usage`; not `api_token`), so those survive. A secret used
+  by a label of two or more counter words that ends in what is counted (`input_tokens`,
+  `max_tokens`, `token_count`, `token_usage`; not `api_token`, not `tokens`), so those survive. A secret used
   as a mapping key is redacted too: a key that has a known shape, and under a secret-named key
   (`tokens: {<token>: …}`) every key that is not itself a usage label.
 - **By shape**, in every string: `Bearer …` in any letter case, Anthropic/OpenAI-style `sk-…`
@@ -734,25 +747,29 @@ is returned to an agent as an error. The redaction works:
   URL escape) and a value; `sk-`; `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`; `AKIA`
   and `ASIA` key ids; `AIza`; `xoxa-`, `xoxb-`, `xoxe-`, `xoxp-`, `xoxr-`, `xoxs-`, `xapp-`; a
   JWT or JWE (three or more segments beginning `eyJ`); `-----BEGIN … PRIVATE KEY-----` and
-  `… PRIVATE KEY BLOCK-----`; `aroom_` and 43 or more token characters. Every prefix but one is
+  `… PRIVATE KEY BLOCK-----`; `aroom_` and 43 or more token characters. Every prefix but two is
   distinctive and is recognized wherever it stands, also directly after a letter or a digit
-  (`-p<key>`, a terminal colour code). The exception is `sk-`, which must stay out of words like
-  `task-ant-…`: it is recognized where it begins after anything but a letter or a digit (so also
+  (`-p<key>`, a terminal colour code). The exceptions are `sk-` and `xapp-`, which must stay out of words like
+  `task-ant-…` and `sandboxapp-production`: each is recognized where it begins after anything but a letter or a digit (so also
   after `_`, as in `mcp__srv__sk-…`), and after an escape: the `repr()` of a text and JSON write
   a newline as `\n`, and its `n` must not hide a key at the start of a line; a URL writes a
-  space as `%20`. `shortcut: an sk- key written directly after a letter or a digit is not
-  recognized.` A private key is redacted up to its END line, or, if it is cut off, up to the
+  space as `%20`. `shortcut: an sk- or xapp- key written directly after a letter or a digit is not
+  recognized.` `shortcut: in URL-encoded text + and %XX are both the space after Bearer and part of
+  its value, so a URL that only mentions it (q=bearer+token+expired) is redacted up to the next &, ?
+  or #: too much is hidden, never too little.` A private key is redacted up to its END line, or, if it is cut off, up to the
   next key or the end of the text.
 - **One shape cannot hide another.** Two secrets written side by side, in either order and with
   any separator or none, are both removed, and neither loses only its beginning. That follows
   from how the patterns are applied, one kind after another, each to what the ones before it
   left: private keys and `Bearer` values first, the two shapes with a space in them; then the
   hub's own tokens, for which no boundary is asked and of which the whole run of token
-  characters goes, so that nothing written in front of one can use the match up; then JWTs;
+  characters goes, so that nothing written in front of one can use the match up (a token whose
+  last characters an earlier pass took for the beginning of its own shape goes too); then JWTs;
   then the one-word keys. What a pass removes ends in `]`, so what stood right behind it begins
   at a boundary for the next pass. And what is written together with a secret is redacted with
-  it, as far as letters and digits go on with only `_`, `-` or `.` between them: a redaction
-  never ends in the middle of the next secret. It does end at a `/`, a `=` or a space, so the
+  it, as far as letters and digits go on with only `_`, `-`, `.` or `~` between them: a
+  redaction never ends in the middle of the next secret, and the disclosures behind an SD-JWT go
+  with it. It does end at a `/`, a `=` or a space, so the
   rest of a path, a URL or a command stays readable to whoever has to approve it.
 - **Visibly.** Whatever is removed leaves `[REDACTED]` in its place, so it is always evident that
   a value no longer says exactly what was sent. The broker relies on this (§9).

@@ -294,7 +294,8 @@ def _private_home(home: Path):
     Nothing in here opens the database file: in a process that already runs a hub on this home, opening
     and closing that file would drop the locks SQLite holds on it. The file is made in connect(), under the home's lock.
     """
-    home.mkdir(mode=0o700, parents=True, exist_ok=True)  # also when another start made it a moment ago
+    if not home.exists():
+        home.mkdir(mode=0o700, parents=True)
     info = home.stat()
     if not home.is_dir() or info.st_uid != os.geteuid():
         raise HubError(f"{home} is not a directory owned by this user")
@@ -348,22 +349,24 @@ def connect(path: Path) -> sqlite3.Connection:
         blank.close()
     if path.is_symlink():  # its log would lie beside another file, where the hub does not look
         raise HubError(f"{path} is a symbolic link; the database must be a file in its home")
-    unfinished = [f.name for f in (Path(f"{path}-wal"), Path(f"{path}-journal")) if f.exists() and f.stat().st_size]
-    empty = not (path.exists() and path.stat().st_size)
-    # No file yet, or an empty one, is ours to fill, but only if nothing of another database lies beside it: SQLite
-    # would delete or overwrite that the moment it opened the file, even read-only. So it is not opened to find out.
-    found = None if unfinished else (0, [])
-    if not empty:
+    wal, journal = Path(f"{path}-wal"), Path(f"{path}-journal")
+    beside = [f.name for f in (wal, journal) if f.exists() and f.stat().st_size]
+    size = path.stat().st_size if path.exists() else 0
+    found = None if size else (0, [])  # no file, or an empty one: nothing to examine
+    if size >= 512:  # less is no database, and SQLite would take it for an empty one
         try:
-            look = sqlite3.connect(f"{path.as_uri()}?{'mode=ro' if unfinished else 'immutable=1'}", uri=True)
+            look = sqlite3.connect(f"{path.as_uri()}?{'mode=ro' if beside else 'immutable=1'}", uri=True)
             try:
                 found = _layout(look)
             finally:
                 look.close()
         except sqlite3.DatabaseError:
-            found = None  # not a database, or one that cannot be read: refused like any other that is not ours
-    if found not in (ours, (0, [])):
-        what = (f"it is empty, but {' and '.join(unfinished)} beside it belong to another database" if empty
+            pass  # not a database, or one that cannot be read: refused like any other that is not ours
+    # An empty file is ours to fill, but not while another database's log or journal lies beside it: SQLite
+    # deletes or overwrites that the moment it opens the file, even read-only.
+    orphaned = beside and not size
+    if orphaned or found not in (ours, (0, [])):
+        what = (f"it is empty, but {' and '.join(beside)} beside it belong to another database" if orphaned
                 else "it is not a readable SQLite database" if found is None
                 else f"it has schema {found[0]}, and this version opens schema {ours[0]} only" if found[0] != ours[0]
                 else f"it is marked schema {ours[0]} but its tables are not that schema's")
@@ -456,6 +459,8 @@ class Hub:
         try:
             yield
             self.db.execute("COMMIT")
+            if self.db.in_transaction:  # a commit that returned and committed nothing is a failed commit
+                raise sqlite3.OperationalError("the commit did not end its transaction")
         except BaseException:
             try:
                 if self.db.in_transaction:  # SQLite has already rolled back after some errors
@@ -496,6 +501,15 @@ class Hub:
         if changed != rows:
             raise sqlite3.IntegrityError(f"a write changed {changed} row(s) instead of {rows}")
         return cursor
+
+    def _holds(self, table, row_id, **columns) -> bool:
+        """Whether a row holds what a write that carries authority just put there.
+
+        Read back, because a statement can report a change it did not make. Asked after the four writes
+        whose effect is a grant or a reservation: a decision, an agent's state, a turn credit, an attach token.
+        """
+        row = self.db.execute(f"SELECT {', '.join(columns)} FROM {table} WHERE id=?", (row_id,)).fetchone()
+        return row is not None and tuple(row) == tuple(columns.values())
 
     def _best_effort(self, what, write, *args):
         """A write that follows a revocation already made in memory. Its failure is reported, never raised."""
@@ -711,7 +725,7 @@ class Hub:
         if self.agent(agent_id)["kind"] != "attached":
             raise HubError("only attached agents have attach tokens")
         self._write(record, (*values, agent_id))
-        if self.agent(agent_id)["attach_token_hash"] != (values[0] if values else None):  # read back: stored is what is there
+        if not self._holds("agents", agent_id, attach_token_hash=values[0] if values else None):
             raise sqlite3.IntegrityError("the attach token on record is not the one that was written")
 
     # ---- launches: start, verify, fence, stop (§9) -----------------------------------------
@@ -845,6 +859,8 @@ class Hub:
         """The one place an agent's state is written. The reason is scrubbed here, whoever supplied it."""
         self._write("UPDATE agents SET state=?, state_reason=?, exit_confirmed=COALESCE(?, exit_confirmed) "
                     "WHERE id=?", (state, _reason(reason), exit_confirmed, agent_id))
+        if not self._holds("agents", agent_id, state=state, **({} if exit_confirmed is None else {"exit_confirmed": exit_confirmed})):
+            raise sqlite3.IntegrityError("an agent's state is not on record as it was written")
 
     # ---- adapter events --------------------------------------------------------------------
 
@@ -980,6 +996,8 @@ class Hub:
         credit, paused = self.db.execute("SELECT auto_turns_left, paused FROM rooms WHERE id=?", (room_id,)).fetchone()
         if credit > 0 and not paused:  # read first: a debit that stored nothing is a failed write, not an empty budget
             self._write("UPDATE rooms SET auto_turns_left=auto_turns_left-1 WHERE id=?", (room_id,))
+            if not self._holds("rooms", room_id, auto_turns_left=credit - 1):
+                raise sqlite3.IntegrityError("a turn credit is not on record as spent")
             return rows, self._resets[room_id]
         if not paused:
             self._write("UPDATE rooms SET paused=1 WHERE id=?", (room_id,))
@@ -1291,11 +1309,12 @@ class Hub:
         return ruled[1] if ruled and not ruled[0] else None
 
     def _record(self, rid, allowed, reason, by, status=None):
-        """Move a request out of `pending`. True only if this call changed exactly that row."""
+        """Move a request out of `pending`. True only if this call changed exactly that row, and the row shows it."""
+        status = status or ("allowed" if allowed else "denied")
         return self.db.execute(
             "UPDATE permission_requests SET status=?, decided_by=?, reason=?, "
             "decided_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=? AND status='pending'",
-            (status or ("allowed" if allowed else "denied"), by, _reason(reason), rid)).rowcount == 1
+            (status, by, _reason(reason), rid)).rowcount == 1 and self._holds("permission_requests", rid, status=status)
 
     def _deny(self, rid, reason, status=None):
         """Finish a request without the human: its waiter is answered first, the record comes second."""

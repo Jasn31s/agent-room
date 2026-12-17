@@ -61,7 +61,7 @@ SEPARATORS = ("", "_", "-", ".", "/", "=", ":", ",", " ", "\n", "\t", '"', "'", 
               "(", "[", "{", "<", "\\", "__", "._-", "\\n", "\\t", "\\u0020", "\\x20", "%20", "%0A", "\x1b[0m")
 PREFIXES = ("", "x_", "id-", "mcp__srv__", "see ", "k=", "%3D", "\\n", "\x1b[33m")
 # Every prefix but `sk-` is taken wherever it stands, so these shapes may also follow a letter or a digit directly.
-ANYWHERE = [name for name in SHAPES if name not in ("anthropic", "openai")]
+ANYWHERE = [name for name in SHAPES if name not in ("anthropic", "openai", "slack app")]
 
 
 @contextmanager
@@ -291,9 +291,25 @@ class Incompatible(IsolatedAsyncioTestCase):
         before = files(journal)
         self.assertIn(f"{DB_NAME}-journal beside it belong to another database", self.refused(journal))
         self.assertEqual(files(journal), before)
-        (journal / DB_NAME).write_bytes(b"")  # and the same with an empty database file already there
-        self.assertIn("beside it belong to another database", self.refused(journal))
-        self.assertEqual(files(journal), {DB_NAME: hashlib.sha256(b"").hexdigest(), **before})
+        for stub, said in ((b"", "beside it belong to another database"), (b"x", "it is not a readable SQLite database"),
+                           (b"x" * 511, "it is not a readable SQLite database")):
+            with self.subTest(database_file=len(stub)):  # the same with a database file already there that is none
+                (journal / DB_NAME).write_bytes(stub)
+                self.assertIn(said, self.refused(journal))
+                self.assertEqual(files(journal), {DB_NAME: hashlib.sha256(stub).hexdigest(), **before})
+        elsewhere = sqlite3.connect(self.tmp / "schemaless.db")  # and with a real database that has no schema yet
+        elsewhere.execute("VACUUM")
+        elsewhere.close()
+        shutil.copy(self.tmp / "schemaless.db", journal / DB_NAME)
+        self.assertGreaterEqual((journal / DB_NAME).stat().st_size, 512)
+        before = files(journal)
+        self.refused(journal)  # a journal that would have to be rolled back first: unreadable, not carried out
+        self.assertEqual(files(journal), before)
+        plain = self.tmp / "plain-file"
+        plain.write_text("not a directory")
+        with self.assertRaisesRegex(HubError, "is not a directory owned by this user"):
+            Hub(plain, FakeAdapter)
+        self.assertEqual(plain.read_text(), "not a directory")
 
     async def test_a_refused_second_hub_never_opens_the_database_of_the_first(self):
         """Review of this round: in one process, opening and closing a file drops every lock the process holds on
@@ -596,6 +612,42 @@ class StaleApprovals(HubCase):
         await self.answer(a, "Bash", {"command": "next"})  # denied, the launch is gone; it settles what is owed
         self.assertEqual((self.requests()[0][0], self.hub._withheld), ("expired", set()))
 
+    async def test_a_write_that_reports_a_change_it_did_not_make_grants_nothing(self):
+        """Review of this round's fixes: SQLite can be told to count a row as changed and leave its column as it was,
+        and to return from a COMMIT without committing. The writes that carry authority are read back."""
+        a = await self.agent("a")
+        skip = lambda table, kind=sqlite3.SQLITE_UPDATE: lambda op, arg, *rest: (
+            sqlite3.SQLITE_IGNORE if (op, arg) == (kind, table) else sqlite3.SQLITE_OK)
+        self.hub.add_rule("agent", a, "Bash", "by rule", "allow")
+        waiting, rid = await self.ask(a, command="by the human")
+        self.hub.db.set_authorizer(skip("permission_requests"))
+        try:
+            with self.assertRaisesRegex(HubError, "no longer pending"):  # its status did not change: no record, no grant
+                self.hub.decide(rid, True, remember="agent")
+            self.assertEqual(await asyncio.wait_for(waiting, 2), (False, "denied: the decision could not be stored"))
+            self.assertEqual(await self.answer(a, "Bash", {"command": "by rule"}), (False, "denied: the decision could not be stored"))
+        finally:
+            self.hub.db.set_authorizer(None)
+        self.assertEqual(self.allows(), 1)  # the rule that was there; none from the decision
+        b = await self.agent("b", start=False)
+        self.hub.add_profile("claude", "other")
+        self.hub.db.set_authorizer(skip("agents"))
+        try:  # the reservation of its account is not on record: no launch
+            with self.assertLogs("agent_room", "ERROR"), self.assertRaisesRegex(HubError, "failed to start"):
+                await self.hub.start_agent(b)
+        finally:
+            self.hub.db.set_authorizer(None)
+        self.assertEqual((b in self.hub.launches, b in self.hub.adapters, self.fakes["b"].stopped), (False, False, True))
+        waiting, rid = await self.ask(a, command="committed?")
+        self.hub.db.set_authorizer(skip("COMMIT", sqlite3.SQLITE_TRANSACTION))
+        try:  # a commit that returns without committing is a failed commit; the rollback works, so the hub goes on
+            with self.assertRaisesRegex(sqlite3.OperationalError, "did not end its transaction"):
+                self.hub.decide(rid, True, remember="agent")
+        finally:
+            self.hub.db.set_authorizer(None)
+        self.assertEqual((await asyncio.wait_for(waiting, 2), self.allows(), self.hub.closing, self.hub.db.in_transaction),
+                         ((False, "denied: the decision could not be stored"), 1, False, False))
+
     async def test_a_rule_allow_whose_record_fails_half_way_is_not_left_as_an_allow(self):
         """Review of this round: the record of a rule's allow is a transaction too, so a failure cannot leave it standing."""
         a = await self.agent("a")
@@ -831,14 +883,14 @@ class Redaction(ServerCase):
                 for second, (y, y_parts) in SHAPES.items():
                     for separator in SEPARATORS:
                         if (prefix.endswith("m") and first not in ANYWHERE) or (separator.endswith("m") and second not in ANYWHERE):
-                            continue  # an `sk-` key right after a letter: the one stated limit, tested below
+                            continue  # `sk-` or `xapp-` right after a letter: the stated limit, tested below
                         out = scrub(prefix + x + separator + y + " end")
                         if any(part in out for part in x_parts + y_parts):
                             left.append((prefix, first, separator, second, out))
         self.assertEqual(left, [])
 
     def test_a_distinctive_prefix_is_taken_wherever_it_stands(self):
-        """Q07 class: glued to an option (`-p<key>`), to a word, to a digit, to another secret. Only `sk-` asks for a boundary."""
+        """Q07 class: glued to an option (`-p<key>`), to a word, to a digit, to another secret. Only `sk-` and `xapp-` ask for a boundary."""
         left = []
         for before in ("x", "9", "-p", "word", "\x1b[33"):
             for first in ANYWHERE:
@@ -849,9 +901,11 @@ class Redaction(ServerCase):
                         if any(part in out for part in x[1] + y[1]):
                             left.append((before, first, glue, second, out))
         self.assertEqual(left, [])
-        for key in (SHAPES["anthropic"][0], SHAPES["openai"][0], "sk-" + "A" * 48):
+        for letter in "abeprs":  # every Slack token letter that §7 names
+            self.assertEqual(scrub(f"wordxox{letter}-SLACKTOKEN-slacktoken end"), f"word{REDACTED} end")
+        for key in (SHAPES["anthropic"][0], SHAPES["openai"][0], "sk-" + "A" * 48, SHAPES["slack app"][0]):
             self.assertEqual(scrub(f"use {key} now"), f"use {REDACTED} now")
-            self.assertEqual(scrub(f"ta{key}"), f"ta{key}")  # the stated limit: `task-ant-...` must stay readable
+            self.assertEqual(scrub(f"ta{key}"), f"ta{key}")  # the stated limit: `task-ant-...`, `sandboxapp-...` must stay readable
 
     def test_a_hub_token_is_removed_wherever_it_stands(self):
         """Q07: the hub's own credential needs no boundary and is looked for before any other pattern sees the text."""
@@ -860,6 +914,11 @@ class Redaction(ServerCase):
                 self.assertNotIn(HUB_TOKEN, scrub(before + HUB_TOKEN + after), (before, after))
         self.assertEqual(scrub(f"x_{HUB_TOKEN}_{SHAPES['jwt'][0]}"), f"x_{REDACTED}")  # the auditor's case: one redaction for both
         self.assertEqual(scrub(HUB_TOKEN + "_Bearer AbCdEfGh12345678"), REDACTED + REDACTED)
+        for tail, lure in (("-", "----BEGIN PRIVATE KEY-----\nMIIBODY\n-----END PRIVATE KEY-----"), ("--", "---BEGIN PRIVATE KEY-----\nMIIBODY"),
+                           ("-----", "BEGIN PRIVATE KEY-----\nMIIBODY"), ("Bearer", " AbCdEfGh12345678"), ("_bearer", "\tAbCdEfGh12345678")):
+            token = "aroom_" + "T" * (43 - len(tail)) + tail  # a token whose own last characters begin another shape
+            out = scrub(f"creds: {token}{lure} end")
+            self.assertEqual((("T" * 10) in out, "MIIBODY" in out, "AbCdEfGh" in out), (False, False, False), (tail, out))
         real = "aroom_" + "S" * 43  # review of this round: `aroom_` and a few characters in front must not use the match up
         for lead in range(0, 60):
             for text in (f"aroom_{'k' * lead}{real}", f"aroom_{'k' * lead}_{real}", f"aroom_{'k' * lead}{real} and more"):
@@ -870,7 +929,7 @@ class Redaction(ServerCase):
         for text in ("see https://example.com/a_b-c.d?x=1 for the risk-assessment-document-v2",
                      "the task-list, ask-me-anything and desk-check pages", "obeyJack signed off; eyJ is a prefix",
                      "mcp__room__send_message", "/home/user/project/src/auth/token_store.py", "AKIA is how AWS key ids begin",
-                     "a_room_ with a view", "Bearer of bad news", "passphrase, pwd and authorization are key names"):
+                     "a_room_ with a view", "Bearer of bad news", "sandboxapp-production, fluxapp-backend-team", "passphrase, pwd and authorization are key names"):
             self.assertEqual(scrub(text), text)
         self.assertEqual(scrub("key sk-ant-api03-ANTHRKEY_anthrkey-0123456789, then more"), f"key {REDACTED}, then more")
         self.assertEqual(scrub(f"{SHAPES['github'][0]}@github.com/owner/repo"), f"{REDACTED}@github.com/owner/repo")
@@ -1123,6 +1182,20 @@ class Delivery(HubCase):
         turn, = self.fakes["target"].turns
         self.assertTrue("first" in turn and "second" in turn)
         self.assertEqual([r[0] for r in self.q("SELECT state FROM deliveries ORDER BY message_id")], ["delivered", "delivered"])
+
+    async def test_a_credit_that_is_not_on_record_as_spent_pays_for_no_turn(self):
+        """Review of this round's fixes: the debit is read back. A budget of one buys one peer turn, not as many as are sent."""
+        self.hub.db.execute("UPDATE rooms SET auto_turn_budget=1, auto_turns_left=1")
+        sender, target = await self.agent("sender"), await self.agent("target")
+        self.hub.db.set_authorizer(lambda op, arg, *rest: sqlite3.SQLITE_IGNORE
+                                   if (op, arg, *rest[:1]) == (sqlite3.SQLITE_UPDATE, "rooms", "auto_turns_left") else sqlite3.SQLITE_OK)
+        try:
+            with self.assertLogs("agent_room", "ERROR"):
+                await self.send(sender, ["target"], "a peer turn")
+                await until(lambda: target not in self.hub.launches)  # it could not be paid for: the launch is ended
+        finally:
+            self.hub.db.set_authorizer(None)
+        self.assertEqual((self.fakes["target"].turns, self.budget(), self.q("SELECT state FROM deliveries")[0][0]), ([], (0, 1), "queued"))
 
     async def test_when_the_credit_cannot_be_returned_either_the_room_waits_for_the_human(self):
         """Q13, the stated limit: storage refuses the refund too. The credit is lost, never minted; the room pauses."""

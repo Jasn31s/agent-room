@@ -30,9 +30,9 @@ _SECRET_WORDS = frozenset(("pwd", "pass", "pw", "psk", "otp", "cred"))
 # Where an `sk-` key may begin: after anything but a letter or a digit (`_` too: `mcp__srv__sk-...`), or
 # right after an escape. In the repr() of a text and in JSON, a newline before a key is written `\n`, and its
 # `n` would otherwise hide the beginning; in a URL a space is written `%20`. Only that one prefix needs a
-# boundary, to stay out of `task-ant-...` and `risk-...`; every other prefix is distinctive and is taken
+# boundary (and `xapp-`, for `sandboxapp-...`), to stay out of `task-ant-...` and `risk-...`; every other prefix is distinctive and is taken
 # wherever it stands, also right after a letter (`-p<key>`, a colour code that ends in `m`).
-# shortcut: an `sk-` key written directly after a letter or a digit is not recognized. Upgrade by matching
+# shortcut: an `sk-` or `xapp-` key written directly after a letter or a digit is not recognized. Upgrade by matching
 # such a key on its length and alphabet once live fixtures show what a key never looks like.
 _B = (r"(?:(?<![A-Za-z0-9])|(?<=\\[abfnrtv])|(?<=\\x[0-9a-fA-F]{2})|(?<=\\u[0-9a-fA-F]{4})|(?<=\\U[0-9a-fA-F]{8})"
       r"|(?<=%[0-9a-fA-F]{2}))")
@@ -56,13 +56,15 @@ _SHAPES = [re.compile(pattern, re.S) for pattern in (
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:(?!-----(?:BEGIN|END) ).)*"
     r"(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)?",
     # `Bearer <value>` in any letter case, wherever it stands, the space written as one, as `+` or as a URL escape.
+    # shortcut: `+` and `%XX` are separator and value both, so `q=bearer+token+expired` goes up to the next `&`:
+    # too much is hidden, never too little. Upgrade with a value class per separator if approvals suffer.
     r"(?i:Bearer)(?:\s|\+|%[0-9A-Fa-f]{2})+[A-Za-z0-9_.~+/=%-]{8,}+"
     r"(?:(?<=(?i:Bearer))(?:\s|\+|%[0-9A-Fa-f]{2})+[A-Za-z0-9_.~+/=%-]{8,}+)*+",
-    # This hub's own tokens, wherever they stand: no boundary is asked for, and the two passes before this one
-    # only remove text, so nothing that stands around a token can hide it. The whole run of token characters
+    # This hub's own tokens, wherever they stand: no boundary is asked for. The whole run of token characters
     # goes, not just 43 of them: `aroom_` and a few characters in front of a token would otherwise use the
-    # match up and leave the token's own characters behind.
-    TOKEN_PREFIX + r"[A-Za-z0-9_-]{43,}+" + _REST,
+    # match up and leave the token's own characters behind. And a token whose last characters one of the two
+    # passes above took for its own beginning (a token that ends in `-`, then `----BEGIN ...`) goes too.
+    TOKEN_PREFIX + r"(?:[A-Za-z0-9_-]{43,}+" + _REST + r"|[A-Za-z0-9_-]{37,42}(?=\[REDACTED\]))",
     # A JWT or JWE (_REST also takes the disclosures an SD-JWT carries behind it, `~...~...`). In a run like
     # `eyJeyJeyJ...` every `eyJ` could be a start, and each would read the rest of the run. An attempt therefore
     # begins only where such a run begins, takes the run's first `eyJ` for good, and keeps what stood before it,
@@ -75,7 +77,8 @@ _SHAPES = [re.compile(pattern, re.S) for pattern in (
         r"github_pat_[A-Za-z0-9_]{20,}+",
         r"A[KS]IA[0-9A-Z]{16}",
         r"AIza[0-9A-Za-z_-]{35}",
-        r"x(?:ox[abeprs]|app)-[A-Za-z0-9-]{10,}+",
+        r"xox[abeprs]-[A-Za-z0-9-]{10,}+",
+        rf"{_B}xapp-[A-Za-z0-9-]{{10,}}+",  # bounded like `sk-`: `sandboxapp-production` is a name
     ]) + ")" + _REST,
     "[\ud800-\udfff]+",  # half a character: not a secret, but SQLite cannot store it, so it must not stay
 )]
