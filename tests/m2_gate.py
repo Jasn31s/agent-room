@@ -15,6 +15,7 @@ from unittest import mock
 from agent_room.adapters import FAKES, LiveProvidersDisabled, adapter_for, child_env, loopback, simulated
 from agent_room.hub import Hub, HubError
 
+from .m2_util import M2Case
 from .util import HubCase
 
 SECRETS = {"OPENAI_API_KEY": "sk-proj-canary", "ANTHROPIC_API_KEY": "sk-ant-canary", "GEMINI_API_KEY": "canary",
@@ -153,6 +154,26 @@ class Environment(HubCase):
             mode = (hub.home / "run" / str(agent_id) / sub).stat().st_mode
             self.assertEqual(stat.S_IMODE(mode), 0o700)
         self.assertEqual(adapter.binary, str(FAKES / "fake_codex.py"))
+
+
+class AdapterEnvironment(M2Case):
+    """AC-2 through the real adapters: what each simulated CLI found in its environment when it started."""
+
+    async def test_each_cli_starts_with_exactly_the_allowlist(self):
+        with mock.patch.dict(os.environ, SECRETS):
+            for n, provider in enumerate(("claude", "codex", "antigravity")):
+                agent_id = await self.launch(f"e{n}", provider)
+                run = self.hub.home / "run" / str(agent_id)
+                env = {"PATH": os.environ["PATH"], "HOME": str(run / "home"), "AGENT_ROOM_TOKEN": "*"}
+                var = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}.get(provider)
+                if var:
+                    env[var] = str(Path(self.dir) / f"config-{provider}")  # the profile's directory
+                seen = self.report(agent_id)["env"]
+                self.assertTrue(seen.pop("AGENT_ROOM_TOKEN").startswith("aroom_"))
+                env.pop("AGENT_ROOM_TOKEN")
+                self.assertEqual(seen, env, provider)
+                self.assertEqual(self.report(agent_id)["failures"], [])
+                await self.hub.stop_agent(agent_id)
 
 
 if __name__ == "__main__":

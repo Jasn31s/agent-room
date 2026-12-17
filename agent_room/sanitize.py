@@ -99,6 +99,9 @@ _COUNTER_WORDS = frozenset(
 _ENVELOPES = ("event", "payload", "params", "message", "item")
 MAX_DEPTH = 8  # how far such nesting is followed; a real event is two or three levels deep
 SUMMARY_LIMIT, DETAIL_LIMIT, SESSION_ID_LIMIT = 2000, 500, 200
+# A tool run an adapter classified (§3, §9): its action type from this list, and the tool's name if it is an identifier.
+_TOOL_ACTIONS = ("command", "file_change", "file_read", "network", "mcp_tool", "other")
+_TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}")
 
 
 class _RawReasoning(Exception):
@@ -250,6 +253,10 @@ def persistable(event):
         return {"type": kind, "text": text} if text else None
     if kind in ("violation", "exit"):
         return {"type": kind, "detail": _text(event.get("detail"), DETAIL_LIMIT) or ""}
+    if kind == "tool":  # a classified tool run: what ran, never its input or output; unclassified, nothing
+        action, name = event.get("action"), event.get("tool")
+        named = isinstance(name, str) and _TOOL_NAME.fullmatch(name) and scrub(name) == name
+        return {"type": kind, "action": action, **({"tool": name} if named else {})} if action in _TOOL_ACTIONS else None
     if kind in ("usage", "raw"):
         summaries, usage = [], {}
         _harvest(event if kind == "raw" else {"usage": event}, summaries, usage)

@@ -454,6 +454,24 @@ class Contract(M2Case):
             self.assertNotIn(canary, dump)
 
 
+class ToolEvents(unittest.TestCase):
+    """AC-7: a `tool` event keeps its action type and the tool's name, nothing else (§7)."""
+
+    def test_only_the_action_and_a_plain_name_are_kept(self):
+        from agent_room.sanitize import persistable
+        for event, kept in (
+                ({"type": "tool", "action": "command", "tool": "Bash", "input": {"command": "cat ~/.ssh/id_rsa"}},
+                 {"type": "tool", "action": "command", "tool": "Bash"}),
+                ({"type": "tool", "action": "other", "tool": "Task"}, {"type": "tool", "action": "other", "tool": "Task"}),
+                ({"type": "tool", "action": "network", "tool": "mcp__x__sk-ant-api03-CANARYcanaryCANARYcanary0123"},
+                 {"type": "tool", "action": "network"}),
+                ({"type": "tool", "action": "file_read", "tool": "two words"}, {"type": "tool", "action": "file_read"}),
+                ({"type": "tool", "action": "rm -rf /", "tool": "mcp__room__send_message"}, None),  # unclassified
+                ({"type": "tool", "action": ["command"], "tool": "Bash"}, None),
+                ({"type": "tool", "tool": 7, "output": "CANARY"}, None)):
+            self.assertEqual(persistable(event), kept)
+
+
 class AcpKinds(HubCase):
     """The ACP tool kinds added to the broker's action table (§9: adding a tool needs a test)."""
 
