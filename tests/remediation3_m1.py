@@ -64,6 +64,17 @@ PREFIXES = ("", "x_", "id-", "mcp__srv__", "see ", "k=", "%3D", "\\n", "\x1b[33m
 ANYWHERE = [name for name in SHAPES if name not in ("anthropic", "openai", "slack app")]
 
 
+def unhook(db):
+    """Remove a test's authorizer so that no statement keeps what it imposed.
+
+    SQLite expires prepared statements when an authorizer is installed. Some versions (3.45.1 and 3.46.1 among them) do
+    not when one is removed, so a statement cached under SQLITE_IGNORE goes on reading NULL. F2 in
+    M1_FUNCTIONAL_VERIFICATION.md. Installing one that allows everything expires them on every version.
+    """
+    db.set_authorizer(lambda *args: sqlite3.SQLITE_OK)
+    db.set_authorizer(None)
+
+
 @contextmanager
 def refuse(db, matches):
     """Make SQLite refuse the operations `matches(op, arg)` selects, for a bounded part of one test."""
@@ -71,7 +82,7 @@ def refuse(db, matches):
     try:
         yield
     finally:
-        db.set_authorizer(None)
+        unhook(db)
 
 
 def reads(table):
@@ -627,7 +638,7 @@ class StaleApprovals(HubCase):
             self.assertEqual(await asyncio.wait_for(waiting, 2), (False, "denied: the decision could not be stored"))
             self.assertEqual(await self.answer(a, "Bash", {"command": "by rule"}), (False, "denied: the decision could not be stored"))
         finally:
-            self.hub.db.set_authorizer(None)
+            unhook(self.hub.db)
         self.assertEqual(self.allows(), 1)  # the rule that was there; none from the decision
         b = await self.agent("b", start=False)
         self.hub.add_profile("claude", "other")
@@ -636,7 +647,7 @@ class StaleApprovals(HubCase):
             with self.assertLogs("agent_room", "ERROR"), self.assertRaisesRegex(HubError, "failed to start"):
                 await self.hub.start_agent(b)
         finally:
-            self.hub.db.set_authorizer(None)
+            unhook(self.hub.db)
         self.assertEqual((b in self.hub.launches, b in self.hub.adapters, self.fakes["b"].stopped), (False, False, True))
         waiting, rid = await self.ask(a, command="committed?")
         self.hub.db.set_authorizer(skip("COMMIT", sqlite3.SQLITE_TRANSACTION))
@@ -644,7 +655,7 @@ class StaleApprovals(HubCase):
             with self.assertRaisesRegex(sqlite3.OperationalError, "did not end its transaction"):
                 self.hub.decide(rid, True, remember="agent")
         finally:
-            self.hub.db.set_authorizer(None)
+            unhook(self.hub.db)
         self.assertEqual((await asyncio.wait_for(waiting, 2), self.allows(), self.hub.closing, self.hub.db.in_transaction),
                          ((False, "denied: the decision could not be stored"), 1, False, False))
 
@@ -720,7 +731,7 @@ class Revocation(ServerCase):
                     with self.assertRaises(error):  # repeated while storage still fails: nothing of the first is undone
                         self.hub.revoke_attach_token(desk)
                 finally:
-                    self.hub.db.set_authorizer(None)
+                    unhook(self.hub.db)
                 self.assertIsNone(self.hub.agent_for_token(token))  # storage works again; the token does not
                 self.assertEqual(await self.status("room", token), 401)
                 with self.assertRaisesRegex(HubError, "not authorized"):
@@ -796,7 +807,7 @@ class Revocation(ServerCase):
             with self.assertRaises(sqlite3.IntegrityError):
                 self.hub.create_agent(self.room, "ghost", "codex", "main", kind="attached")
         finally:
-            self.hub.db.set_authorizer(None)
+            unhook(self.hub.db)
         self.assertEqual((len(self.hub._attached), self.q("SELECT COUNT(*) FROM agents WHERE name='ghost'")[0][0]), (1, 0))
         self.hub.db.set_authorizer(skip("agents", sqlite3.SQLITE_UPDATE))
         try:  # the column keeps the old token's hash, and SQLite reports one row changed: the hub reads back
@@ -804,7 +815,7 @@ class Revocation(ServerCase):
                 with self.assertRaisesRegex(sqlite3.IntegrityError, "not the one that was written"):
                     call(desk)
         finally:
-            self.hub.db.set_authorizer(None)
+            unhook(self.hub.db)
         self.assertEqual((self.hub.agent_for_token(old), self.hub._attached), (None, {}))  # out of force in this hub all the same
         self.hub.db.execute("CREATE TEMP TRIGGER half AFTER INSERT ON agents BEGIN SELECT RAISE(FAIL, 'fixture'); END")
         with self.assertRaises(sqlite3.IntegrityError):  # an insert that raises after it was made leaves no agent either
@@ -844,7 +855,7 @@ class Revocation(ServerCase):
                 self.assertEqual((self.hub.agent_for_token(token), self.hub.agent_for_token(launch)), (None, None))
                 self.assertEqual((await self.status("room", token), await self.status("gate", launch)), (401, 401))
         finally:
-            self.hub.db.set_authorizer(None)
+            unhook(self.hub.db)
         self.assertEqual((self.hub.caller(token)["id"], self.hub.caller(launch)["id"]), (desk, a))  # nothing was revoked by it
         for not_a_token in (token + "\ud800", "aroom_\ud800", token + "é", "", None, 7, token.encode()):
             self.assertIsNone(self.hub.agent_for_token(not_a_token))  # refused, never an error of its own
@@ -1201,7 +1212,7 @@ class Delivery(HubCase):
                 await self.send(sender, ["target"], "a peer turn")
                 await until(lambda: target not in self.hub.launches)  # it could not be paid for: the launch is ended
         finally:
-            self.hub.db.set_authorizer(None)
+            unhook(self.hub.db)
         self.assertEqual((self.fakes["target"].turns, self.budget(), self.q("SELECT state FROM deliveries")[0][0]), ([], (0, 1), "queued"))
 
     async def test_when_the_credit_cannot_be_returned_either_the_room_waits_for_the_human(self):

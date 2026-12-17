@@ -1,12 +1,13 @@
 # Agent Room V1 — Architecture
 
-Status: 2026-12-16. M1 is implemented. It failed an independent audit ([AUDIT_M1.md](AUDIT_M1.md)),
+Status: 2026-12-17. M1 is implemented. It failed an independent audit ([AUDIT_M1.md](AUDIT_M1.md)),
 was corrected ([M1_REMEDIATION.md](M1_REMEDIATION.md)), failed re-verification
 ([M1_REVERIFICATION.md](M1_REVERIFICATION.md)), was corrected again
 ([M1_REMEDIATION_2.md](M1_REMEDIATION_2.md)), failed re-verification a second time
 ([M1_REVERIFICATION_2.md](M1_REVERIFICATION_2.md)) and has been corrected a third time
 ([M1_REMEDIATION_3.md](M1_REMEDIATION_3.md)), which also removed the migration of experimental
-databases (§7). It awaits independent re-verification and is not accepted yet. M2–M5 are design only. Nothing here has been run against
+databases (§7). It passed independent functional acceptance at `1b4e33c`; the two follow-ups that review raised
+(F1, F2) are addressed in [M1_FOLLOWUP.md](M1_FOLLOWUP.md). M2–M5 are design only; [M2_PLAN.md](M2_PLAN.md) plans M2. Nothing here has been run against
 a logged-in CLI or a model. [Appendix A](#appendix-a--what-was-verified-and-how) sorts every vendor
 claim into three groups: checked against the real binary in the cloud, read in vendor docs
 only, or still to be confirmed on the Mac once Remote Control is connected.
@@ -1103,7 +1104,7 @@ hub-run result.
 Fake CLIs are selected through the profile's `binary_path`, the same field production uses, so
 tiers 1 and 2 exercise production code only.
 
-**What runs today.** Seven suites, a check of the superseded tests and two mutation runners, none needing a vendor CLI or a credential:
+**What runs today.** Eight suites, a check of the superseded tests and two mutation runners, none needing a vendor CLI or a credential:
 
 | Command (after `uv run --locked python -m`) | What it is |
 |---|---|
@@ -1114,9 +1115,10 @@ tiers 1 and 2 exercise production code only.
 | `unittest tests.remediation2_m1` | regressions for the second remediation: the rest of each class of defect |
 | `unittest tests.audit_m1_round2` | the second re-verification's 26 checks, kept exactly as written; 8 are superseded |
 | `unittest tests.remediation3_m1` | regressions for the third remediation, and the refusal of incompatible databases |
+| `unittest tests.remediation4_m1` | regressions for F1 of the functional verification: a skipped BEGIN or ROLLBACK |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |
-| `tests.remediation_mutations` | one mutation per correction, against all seven suites |
+| `tests.remediation_mutations` | one mutation per correction, against all eight suites |
 
 Ten independent tests build a database of an experimental schema and expect it to be upgraded.
 Since V1 refuses such a database (§7) they cannot pass, and the auditor's files are not edited.

@@ -6,7 +6,7 @@
 
 Same method as tests/audit_mutations.py: a subprocess replaces one source fragment in memory (no
 file is rewritten) and runs one suite. A fragment of the schema is replaced in what the hub reads.
-Every case is run against each of the seven suites. A suite that hangs under a mutation counts as
+Every case is run against each of the eight suites. A suite that hangs under a mutation counts as
 having noticed it and is reported as "hung". The run fails if a fragment no longer matches exactly
 once, or if no suite notices a case. A test that cannot pass any more (tests/superseded.py) never
 counts as noticing, and the run begins with a control: with nothing changed, no suite may fail. Run it one case at a time for a result to rely on: under load a
@@ -302,7 +302,9 @@ CASES = [
      '        return token'),
     ('Q15c', 'hub', '                    raise sqlite3.IntegrityError("a write changed nothing")',
      '                    pass'),
-    ('Q15d', 'hub', '                if self.db.in_transaction:  # left open by a quarantine: nothing written inside it would be kept\n                    self.db.execute("ROLLBACK")\n',
+    ('Q15d', 'hub', '                if self.db.in_transaction:  # left open by a quarantine: nothing written inside it would be kept\n                    self.db.execute("ROLLBACK")\n'
+     '                    if self.db.in_transaction:  # a rollback that ended nothing: what follows would not be stored\n'
+     '                        raise sqlite3.OperationalError("the rollback did not end its transaction")\n',
      ''),
     ('Q15e', 'hub', '        if self.db.in_transaction:  # left open by a quarantine: what was written in it would be thrown away\n            return\n',
      ''),
@@ -373,11 +375,15 @@ CASES = [
     ("Q14b", "sanitize", "|passphrase|passcode|", "|"),
     ("Q14c", "sanitize", "|authori[sz]ation", ""),
     ("Q14d", "sanitize", "    if type(o) in (int, float) and not counts:\n        return REDACTED\n", ""),
+    # ===== F1 in M1_FUNCTIONAL_VERIFICATION.md: a BEGIN or ROLLBACK that SQLite skipped =====
+    ("F1a", "hub", "if not self.db.in_transaction:  # a BEGIN that returned and began nothing", "if False:  # a BEGIN that returned and began nothing"),
+    ("F1b", "hub", "if self.db.in_transaction:  # a rollback that ended nothing", "if False:  # a rollback that ended nothing"),
 ]
 UNMUTATED = ("-", "hub", "import asyncio", "import asyncio")  # the control: nothing changed, so nothing may fail
 SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.remediation_m1",
           "reverification": "tests.reverification_m1", "remediation2": "tests.remediation2_m1",
-          "audit2": "tests.audit_m1_round2", "remediation3": "tests.remediation3_m1"}
+          "audit2": "tests.audit_m1_round2", "remediation3": "tests.remediation3_m1",
+          "remediation4": "tests.remediation4_m1"}
 
 
 def run_suite(label, suite):

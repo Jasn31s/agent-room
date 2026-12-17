@@ -456,6 +456,8 @@ class Hub:
         visible. A connection that cannot be rolled back is not trusted again (see _quarantine).
         """
         self.db.execute("BEGIN IMMEDIATE")
+        if not self.db.in_transaction:  # a BEGIN that returned and began nothing: each write would commit on its own
+            raise sqlite3.OperationalError("the transaction did not begin")
         try:
             yield
             self.db.execute("COMMIT")
@@ -1427,6 +1429,8 @@ class Hub:
             if self._withheld or self.db.execute(f"SELECT 1 FROM agents WHERE {unstored}").fetchone():
                 if self.db.in_transaction:  # left open by a quarantine: nothing written inside it would be kept
                     self.db.execute("ROLLBACK")
+                    if self.db.in_transaction:  # a rollback that ended nothing: what follows would not be stored
+                        raise sqlite3.OperationalError("the rollback did not end its transaction")
                 self._settle()
                 self.db.execute("UPDATE agents SET attach_token_hash=NULL, state='stopped', "
                                 f"state_reason='attach token revoked by the human' WHERE {unstored}")

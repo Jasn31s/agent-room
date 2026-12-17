@@ -52,6 +52,10 @@ uv run --locked python -m unittest -v tests.remediation3_m1
 ```
 
 ```bash
+uv run --locked python -m unittest -v tests.remediation4_m1
+```
+
+```bash
 uv run --locked python -m tests.superseded
 ```
 
@@ -65,7 +69,7 @@ uv run --locked python -m tests.remediation_mutations
 
 The first is the baseline suite. The second, fourth and sixth are the independent auditor's suites,
 kept exactly as they were written. The third, fifth and seventh cover what the three corrections
-changed beyond those.
+changed beyond those. The eighth covers F1 of the functional verification (M1_FOLLOWUP.md).
 
 Ten of the auditor's tests build a database of an experimental schema and expect it to be upgraded.
 V1 now refuses such a database, so those ten cannot pass: `tests.reverification_m1` reports 2 errors
