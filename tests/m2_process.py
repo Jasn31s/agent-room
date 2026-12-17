@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, mock
 
 from agent_room.adapters import FAKES
+from agent_room.adapters.jsonrpc import Exited, JsonRpc, RpcError
 from agent_room.adapters.process import Child, NotRunning
 
 logging.disable(logging.INFO)
@@ -146,6 +147,72 @@ class Processes(IsolatedAsyncioTestCase):
             await asyncio.gather(stop, return_exceptions=True)
             await child.stop()
         self.assertTrue(gone(pid))
+
+
+class Rpc(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.sent, self.notes = [], []
+
+        async def write(message):
+            self.sent.append(message)
+
+        async def on_request(method, params):
+            if method == "boom":
+                raise ValueError("adapter bug")
+            if method == "refuse":
+                raise RpcError(-32601, "no")
+            await asyncio.sleep(0.01)
+            return {"echo": params}
+
+        async def on_notification(method, params):
+            self.notes.append((method, params))
+
+        self.rpc = JsonRpc(write, on_request, on_notification)
+
+    async def test_ids_are_correlated_whatever_the_order_of_answers(self):
+        first = asyncio.create_task(self.rpc.call("a", {"n": 1}))
+        second = asyncio.create_task(self.rpc.call("b", {"n": 2}))
+        await asyncio.sleep(0)
+        self.assertEqual(self.sent, [{"jsonrpc": "2.0", "id": 1, "method": "a", "params": {"n": 1}},
+                                     {"jsonrpc": "2.0", "id": 2, "method": "b", "params": {"n": 2}}])
+        self.assertTrue(await self.rpc.feed({"id": 2, "result": "two"}))  # no "jsonrpc": accepted
+        self.assertTrue(await self.rpc.feed({"jsonrpc": "2.0", "id": 1, "error": {"code": 5, "message": "bad"}}))
+        self.assertEqual(await second, "two")
+        with self.assertRaisesRegex(RpcError, "5: bad"):
+            await first
+        for stray in ({"id": 1, "result": "late"}, {"id": "2", "result": "x"}, {"id": [1], "result": 1}, {"x": 1}):
+            self.assertFalse(await self.rpc.feed(stray))  # answers nobody awaits are left to the adapter as raw
+
+    async def test_a_server_request_is_answered_and_a_notification_passed_on(self):
+        await self.rpc.feed({"id": "srv-1", "method": "ask", "params": {"q": 1}})
+        await self.rpc.feed({"id": 7, "method": "refuse"})
+        await self.rpc.feed({"id": 8, "method": "boom"})
+        await self.rpc.feed({"method": "note", "params": [1]})
+        await asyncio.gather(*self.rpc.tasks)
+        self.assertEqual(self.notes, [("note", [1])])
+        self.assertCountEqual(self.sent, [
+            {"jsonrpc": "2.0", "id": "srv-1", "result": {"echo": {"q": 1}}},
+            {"jsonrpc": "2.0", "id": 7, "error": {"code": -32601, "message": "no"}},
+            {"jsonrpc": "2.0", "id": 8, "error": {"code": -32603, "message": "internal error"}}])
+
+    async def test_a_pending_call_fails_when_the_child_exits(self):
+        script = "import sys; sys.stdin.readline()"  # reads the request and exits without an answer
+        rpc = None
+
+        async def on_message(message):
+            await rpc.feed(message)
+
+        async def on_exit(code):
+            rpc.close(f"exit {code}")
+
+        child = Child([sys.executable, "-c", script], {"PATH": os.defpath}, tempfile.gettempdir(), on_message, on_exit)
+        rpc = JsonRpc(child.send, None, None)
+        await child.start()
+        self.addAsyncCleanup(child.stop)
+        with self.assertRaisesRegex(Exited, "exit 0"):
+            await asyncio.wait_for(rpc.call("initialize", {}), 10)
+        with self.assertRaises(Exited):
+            await rpc.call("again", {})
 
 
 if __name__ == "__main__":
