@@ -53,11 +53,13 @@ def substitute(value, subs):
 
 
 def scenario(provider, parts, subs):
-    """Fixture names and inline steps, in order, with the placeholders filled in."""
+    """Fixture names, (name, start, stop) slices of a fixture's steps, and inline steps, with the placeholders filled in."""
     steps = []
     for part in parts:
-        if isinstance(part, str):
-            steps += [json.loads(line) for line in (FIXTURES / DIRS[provider] / f"{part}.jsonl").read_text().splitlines()]
+        if isinstance(part, (str, tuple)):
+            name, *cut = (part,) if isinstance(part, str) else part
+            lines = [json.loads(line) for line in (FIXTURES / DIRS[provider] / f"{name}.jsonl").read_text().splitlines()]
+            steps += lines[:1] + lines[1:][slice(*cut)] if cut else lines  # the provenance line always comes along
         else:
             steps.append(part)
     return [substitute(step, subs) for step in steps]
@@ -91,7 +93,9 @@ class M2Case(ServerCase):
         return self.hub.home / "run" / str(agent_id) / "home"
 
     def script(self, agent_id, *parts, mode=None, resume=None, **overrides):
+        """The scenario of the agent's next launch. It resumes the agent's session, if it has one, as the hub will."""
         a = self.hub.agent(agent_id)
+        resume = resume or a["provider_session_id"]
         steps = scenario(a["provider"], ["resume" if resume and a["provider"] != "claude" else "start", *parts],
                          substitutions(a["provider"], mode or a["permission_mode"], resume, **overrides))
         write_scenario(self.home(agent_id), steps)

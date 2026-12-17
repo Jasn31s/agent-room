@@ -1,0 +1,164 @@
+"""Codex: one `codex app-server` per agent, JSON-RPC 2.0 over stdio (ARCHITECTURE §3.2)."""
+import asyncio
+import logging
+import re
+import sys
+
+from ..server import ROOM_INSTRUCTIONS
+from . import child_env, loopback
+from .jsonrpc import JsonRpc, RpcError
+from .process import Child, NotRunning
+
+log = logging.getLogger("agent_room")
+VERSION = "0.177.4"  # the CLI version this adapter was verified against (pinned)
+SANDBOX = {"read-only": "read-only", "strict": "read-only", "workspace": "workspace-write"}  # §9
+IDS = ("threadId", "turnId", "itemId", "approvalId", "reason")  # labels of a request, not what it asks to do
+TOOLS = {"commandExecution": "command", "fileChange": "file_change", "mcpToolCall": "mcp_tool", "webSearch": "network"}
+
+
+def classify(item_type):
+    """The §9 action type of a Codex item, for a `tool` event."""
+    return TOOLS.get(item_type, "other")
+
+
+class Uncertain(Exception):
+    """A turn was sent and the CLI's answer never came: the launch has been ended (§3)."""
+
+
+class CodexAdapter:
+    START_TIMEOUT = 30.0  # seconds for each handshake answer
+    ACK_TIMEOUT = 30.0    # seconds for the answer to turn/start or turn/steer
+
+    def __init__(self, binary, run, config_dir, cwd):
+        self.binary, self.run, self.config_dir, self.cwd = binary, run, config_dir, cwd
+        self.child = self.rpc = None
+        self.thread_id = self.turn_id = self.reply = None
+        self.items = {}
+
+    def expected_config(self, mode):
+        return {"version": VERSION, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode]}
+
+    async def start(self, *, mode, resume_id, token, base_url, emit, ask):
+        loopback(base_url)
+        self.mode, self.emit, self.ask = mode, emit, ask
+        self.child = Child([sys.executable, self.binary, "app-server"], child_env("codex", self.run, self.config_dir, token),
+                           self.cwd, self._message, self._exited)
+        self.rpc = JsonRpc(self.child.send, self._request, self._notification)
+        await self.child.start()
+        hello = await self._call("initialize", {"clientInfo": {"name": "agent-room", "version": "0.1.0"}})
+        await self.rpc.notify("initialized")
+        policy = {"cwd": self.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode],
+                  "developerInstructions": ROOM_INSTRUCTIONS,
+                  "config": {"mcp_servers": {"room": {"url": f"{base_url}/mcp/room", "bearer_token_env_var": "AGENT_ROOM_TOKEN",
+                                                      "default_tools_approval_mode": "auto"}}}}
+        thread = await (self._call("thread/resume", {"threadId": resume_id, **policy}) if resume_id
+                        else self._call("thread/start", policy))
+        self.thread_id = thread["thread"]["id"]
+        await emit({"type": "session", "session_id": self.thread_id})
+        agent = hello.get("userAgent")
+        version = re.match(r"[^/\s]+/(\S+)", agent) if isinstance(agent, str) else None  # unconfirmed format: tier 3
+        if version and version[1] != VERSION:
+            log.warning("codex %s is not the pinned %s", version[1], VERSION)
+        return {"version": version and version[1], "approvalPolicy": thread.get("approvalPolicy"),
+                "approvalsReviewer": thread.get("approvalsReviewer"), "sandbox": thread.get("sandbox")}
+
+    async def _call(self, method, params):
+        return await asyncio.wait_for(self.rpc.call(method, params), self.START_TIMEOUT)
+
+    async def send(self, text, steer=False):
+        """Returns once Codex answered turn/start or turn/steer; raises if it refused; ends the launch if it never answers."""
+        params = {"threadId": self.thread_id, "input": [{"type": "text", "text": text}]}
+        if steer:
+            if not self.turn_id:
+                raise RuntimeError("no running turn to join")
+            method, params = "turn/steer", {"threadId": self.thread_id, "expectedTurnId": self.turn_id, "input": params["input"]}
+        else:
+            method, params = "turn/start", {**params, "summary": "auto"}
+        try:
+            result = await asyncio.wait_for(self.rpc.call(method, params), self.ACK_TIMEOUT)
+        except (NotRunning, RpcError):
+            raise  # nothing was sent, or Codex answered no
+        except Exception as e:  # sent, and no answer came: cannot tell
+            await self.emit({"type": "exit", "detail": f"no answer to {method}"})
+            raise Uncertain(method) from e
+        turn = result.get("turn") if isinstance(result, dict) else None
+        if not steer and isinstance(turn, dict) and isinstance(turn.get("id"), str):
+            self.turn_id = turn["id"]
+
+    async def interrupt(self):
+        if self.turn_id:
+            await asyncio.wait_for(self.rpc.call("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id}),
+                                   self.ACK_TIMEOUT)
+
+    async def stop(self):
+        if self.child:
+            await self.child.stop()
+        if self.rpc:
+            self.rpc.close("stopped")
+            await asyncio.gather(*self.rpc.tasks, return_exceptions=True)
+
+    async def _message(self, message):
+        if message is None or not await self.rpc.feed(message):
+            await self.emit({"type": "raw", "event": message})  # only summaries and usage are kept (§7)
+
+    async def _exited(self, code):
+        self.rpc.close(f"exit {code}")
+        await self.emit({"type": "exit", "detail": f"exit status {code}"})
+
+    async def _notification(self, method, params):
+        params = params if isinstance(params, dict) else {}
+        item = params.get("item") if isinstance(params.get("item"), dict) else {}
+        turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+        if method == "turn/started" and isinstance(turn.get("id"), str):
+            self.turn_id = turn["id"]
+        elif method == "turn/completed":
+            self.turn_id, reply, self.reply = None, self.reply, None
+            if reply:
+                await self.emit({"type": "text", "text": reply})
+            await self.emit({"type": "state", "state": "idle"})
+        elif method == "item/started" and isinstance(item.get("id"), str):
+            self.items[item["id"]] = item  # a fileChange approval names its item; the item has the paths
+        elif method == "item/completed":
+            await self._completed(item)
+        else:
+            await self.emit({"type": "raw", "event": {"method": method, "params": params}})
+
+    async def _completed(self, item):
+        kind = item.get("type")
+        if kind == "agentMessage" and isinstance(item.get("text"), str):
+            self.reply = item["text"]  # the turn's answer is its last message, recorded when the turn ends
+        elif kind == "reasoning":
+            summary = item.get("summary")
+            text = "\n".join(s for s in summary if isinstance(s, str)) if isinstance(summary, list) else None
+            if text:
+                await self.emit({"type": "reasoning", "text": text})  # the summary only, never `content` (§7)
+        elif kind in TOOLS:
+            await self.emit({"type": "tool", "action": classify(kind), "tool": kind})
+            if kind == "fileChange" and self.mode == "read-only" and item.get("status") == "completed":
+                await self.emit({"type": "violation", "detail": "a file was changed in read-only mode"})  # §9
+
+    async def _request(self, method, params):
+        """Approvals reach the broker through `ask`; the answer is one-shot, and anything else is a no (§9)."""
+        params = params if isinstance(params, dict) else {}
+        if method == "item/commandExecution/requestApproval":
+            allowed = await self._ask("commandExecution", {k: v for k, v in params.items() if k not in IDS})
+            return {"decision": "accept" if allowed else "decline"}
+        if method == "item/fileChange/requestApproval":
+            changes = self.items.get(params.get("itemId"), {}).get("changes")
+            paths = [c.get("path") for c in changes if isinstance(c, dict)] if isinstance(changes, list) else []
+            allowed = bool(paths)  # a change whose files are unknown is not approved
+            for path in paths:
+                allowed = allowed and await self._ask("fileChange", {"path": path})
+            return {"decision": "accept" if allowed else "decline"}
+        if method == "item/permissions/requestApproval":
+            return {"permissions": {}}  # a wider permission profile is never granted in V1: an empty grant
+        if method == "mcpServer/elicitation/request":
+            server = params.get("serverName")
+            allowed = isinstance(server, str) and await self._ask(
+                f"mcp__{server}__elicitation", {k: v for k, v in params.items() if k not in IDS})
+            return {"action": "accept" if allowed else "decline"}
+        raise RpcError(-32601, "not supported by Agent Room")
+
+    async def _ask(self, tool, tool_input):
+        allowed, _ = await self.ask(tool, tool_input)
+        return allowed is True  # nothing but an explicit True is an allow

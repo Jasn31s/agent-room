@@ -211,7 +211,7 @@ class Rpc(IsolatedAsyncioTestCase):
         self.addAsyncCleanup(child.stop)
         with self.assertRaisesRegex(Exited, "exit 0"):
             await asyncio.wait_for(rpc.call("initialize", {}), 10)
-        with self.assertRaises(Exited):
+        with self.assertRaises(NotRunning):
             await rpc.call("again", {})
 
 

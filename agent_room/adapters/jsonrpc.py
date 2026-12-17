@@ -5,6 +5,8 @@ It sends `"jsonrpc": "2.0"` and does not require it back (Codex omits it on the 
 import asyncio
 import logging
 
+from .process import NotRunning
+
 log = logging.getLogger("agent_room")
 
 
@@ -29,7 +31,7 @@ class JsonRpc:
 
     async def call(self, method, params):
         if self.closed:
-            raise Exited(self.closed)
+            raise NotRunning(self.closed)  # nothing was written
         self._next += 1
         rid, fut = self._next, asyncio.get_running_loop().create_future()
         self._pending[rid] = fut

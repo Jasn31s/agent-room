@@ -11,7 +11,8 @@ Steps, one JSON object per line:
   {"argv": [pattern, ...]}               the arguments after the script
   {"recv": pattern}                      the next line read must match
   {"send": value}                        write one line. "$<key>" is that key of the last line received;
-                                         "$session" is the argument after --session-id or --resume
+                                         "$session" is the argument after --session-id or --resume;
+                                         "$id:<method>" the id of the last request of that method
   {"line": text} / {"big": n}            write text as it is, or a line of n bytes (malformed lines)
   {"mcp": [server, tool, args], "expect": pattern}   call a tool on an MCP server the CLI was given
   {"sleep": seconds} {"exit": code} {"ignore": "SIGTERM"} {"wait": "eof"}
@@ -39,7 +40,7 @@ class Fake:
         `prepare(fake)` runs once argv has been checked."""
         self.forbidden, self.find_servers, self.prepare = forbidden, servers, prepare
         self.argv = sys.argv[1:]
-        self.servers, self.last = {}, {}
+        self.servers, self.last, self.ids = {}, {}, {}
         environ = Path("/proc/self/environ")
         env = dict(os.environ) if not environ.exists() else dict(
             item.split("=", 1) for item in environ.read_bytes().decode().split("\0") if "=" in item)
@@ -79,6 +80,8 @@ class Fake:
             for flag in ("--session-id", "--resume"):
                 if flag in self.argv[:-1]:
                     return self.argv[self.argv.index(flag) + 1]
+        if isinstance(value, str) and value.startswith("$id:") and value[4:] in self.ids:
+            return self.ids[value[4:]]
         if isinstance(value, str) and value.startswith("$") and value[1:] in self.last:
             return self.last[value[1:]]
         return value
@@ -130,6 +133,8 @@ class Fake:
                     self.fail(f"stdin closed while expecting {json.dumps(value)[:300]}")
                 self.expect(value, message, "a line received")
                 self.last = message if isinstance(message, dict) else {}
+                if isinstance(self.last.get("method"), str) and "id" in self.last:
+                    self.ids[self.last["method"]] = self.last["id"]
             elif kind == "send":
                 self.write(json.dumps(self.fill(value)).encode())
             elif kind == "line":
