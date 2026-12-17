@@ -5,6 +5,7 @@
 No vendor binary may be launched, and a CLI's environment is exactly the allowlist.
 """
 import asyncio
+import contextlib
 import os
 import stat
 import sys
@@ -37,6 +38,7 @@ class Gate(HubCase):
             canary.write_text(f"#!/bin/sh\ntouch {self.ran}\n")
             canary.chmod(stat.S_IRWXU)
         self.hub.adapter_factory = adapter_for
+        self.hub.base_url = "http://127.0.0.1:9"  # a loopback URL: only the gate may stop these launches
         self.spawned = []
         real_exec = asyncio.create_subprocess_exec
 
@@ -51,8 +53,8 @@ class Gate(HubCase):
         self.hub.lock_provider("antigravity", "main")
 
     async def refused(self, provider, binary_path):
-        name = f"g{len(self.spawned)}{abs(hash(binary_path)) % 10 ** 6}"
-        profile = f"p{abs(hash((provider, binary_path))) % 10 ** 8}"
+        self.n = getattr(self, "n", 0) + 1
+        name = profile = f"g{self.n}"
         if provider == "antigravity":  # one stored profile only (§6): point the locked one at the path
             self.hub.db.execute("UPDATE profiles SET binary_path=? WHERE provider='antigravity'", (binary_path,))
             self.hub.db.commit()
@@ -76,6 +78,9 @@ class Gate(HubCase):
     async def test_any_name_looked_up_on_path_is_refused(self):
         for name in ("python3", "sh", "fake_claude.py", "tests/fakes/fake_claude.py", "./fake_codex.py", ""):
             await self.refused("claude", name)
+        with contextlib.chdir(FAKES):  # a relative name is refused even where it would find a simulated CLI
+            for name in ("fake_claude.py", "./fake_codex.py", "../fakes/fake_acp.py"):
+                await self.refused("codex", name)
 
     async def test_absolute_paths_outside_the_fakes_are_refused(self):
         for path in (str(self.bin / "claude"), str(self.bin / "codex"), str(self.bin / "agy"), sys.executable,

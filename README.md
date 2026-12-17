@@ -8,10 +8,14 @@ Local multi-provider coding agent collaboration hub with native CLI adapters, MC
 - The second correction: [M1_REMEDIATION_2.md](M1_REMEDIATION_2.md)
 - Independent re-verification of the second correction: [M1_REVERIFICATION_2.md](M1_REVERIFICATION_2.md)
 - The third correction: [M1_REMEDIATION_3.md](M1_REMEDIATION_3.md)
+- M1 follow-up (F1, F2): [M1_FOLLOWUP.md](M1_FOLLOWUP.md)
+- M2, the Claude Code, Codex and Antigravity adapters: [M2_PLAN.md](M2_PLAN.md), [M2_IMPLEMENTATION.md](M2_IMPLEMENTATION.md)
 
-**Status.** Milestone M1 (hub core, MCP endpoints, fake agents) is implemented and has been corrected
-three times, after the audit and after each of its two re-verifications. It is not accepted until the
-auditor re-verifies it. There are no real CLI adapters and no UI yet.
+**Status.** Milestone M1 (hub core, MCP endpoints, fake agents) is accepted at `1b4e33c` with the F1/F2
+follow-up (tag `m1-verified`). Milestone M2 adds the Claude Code, Codex and ACP (Antigravity) adapters,
+tested against simulated CLIs only. **Live provider connections are disabled in this build:** a
+profile's `binary_path` must be one of the simulated CLIs in `tests/fakes/`, and any other is refused
+before a process starts. There is no UI yet.
 
 **Databases.** Agent Room has not been deployed, and V1 has one schema and no migrations. The hub
 creates its database in an empty directory and opens only a database with exactly that schema. A
@@ -56,6 +60,22 @@ uv run --locked python -m unittest -v tests.remediation4_m1
 ```
 
 ```bash
+uv run --locked python -m unittest -v tests.m2_gate
+```
+
+```bash
+uv run --locked python -m unittest -v tests.m2_process
+```
+
+```bash
+uv run --locked python -m unittest -v tests.m2_contract
+```
+
+```bash
+uv run --locked python -m unittest -v tests.m2_e2e
+```
+
+```bash
 uv run --locked python -m tests.superseded
 ```
 
@@ -69,7 +89,9 @@ uv run --locked python -m tests.remediation_mutations
 
 The first is the baseline suite. The second, fourth and sixth are the independent auditor's suites,
 kept exactly as they were written. The third, fifth and seventh cover what the three corrections
-changed beyond those. The eighth covers F1 of the functional verification (M1_FOLLOWUP.md).
+changed beyond those. The eighth covers F1 of the functional verification (M1_FOLLOWUP.md). The
+four M2 suites cover the live-connection gate, the CLI process and JSON-RPC client, each adapter
+against its simulated CLI, and the hub end to end with simulated Claude and Codex (M2_IMPLEMENTATION.md).
 
 Ten of the auditor's tests build a database of an experimental schema and expect it to be upgraded.
 V1 now refuses such a database, so those ten cannot pass: `tests.reverification_m1` reports 2 errors
@@ -78,4 +100,5 @@ test that replaces it, runs the three independent suites, and exits 0 only if ex
 not pass.
 
 The last two commands change one fragment of the source in memory at a time and report which suite
-notices; the final one takes about an hour and a half on four cores with `MUTATION_JOBS=2`.
+notices, against all twelve suites. The whole catalogue now takes several hours; name cases to run
+some of them (`python -m tests.remediation_mutations G1a G1b`).

@@ -5,8 +5,9 @@
     MUTATION_JOBS=4 uv run --locked python -m tests.remediation_mutations   # several cases at a time
 
 Same method as tests/audit_mutations.py: a subprocess replaces one source fragment in memory (no
-file is rewritten) and runs one suite. A fragment of the schema is replaced in what the hub reads.
-Every case is run against each of the eight suites. A suite that hangs under a mutation counts as
+file is rewritten) and runs one suite. A fragment of the schema is replaced in what the hub reads. An adapter
+module is named by its path under agent_room, e.g. `adapters.codex`.
+Every case is run against each of the twelve suites. A suite that hangs under a mutation counts as
 having noticed it and is reported as "hung". The run fails if a fragment no longer matches exactly
 once, or if no suite notices a case. A test that cannot pass any more (tests/superseded.py) never
 counts as noticing, and the run begins with a control: with nothing changed, no suite may fail. Run it one case at a time for a result to rely on: under load a
@@ -378,12 +379,74 @@ CASES = [
     # ===== F1 in M1_FUNCTIONAL_VERIFICATION.md: a BEGIN or ROLLBACK that SQLite skipped =====
     ("F1a", "hub", "if not self.db.in_transaction:  # a BEGIN that returned and began nothing", "if False:  # a BEGIN that returned and began nothing"),
     ("F1b", "hub", "if self.db.in_transaction:  # a rollback that ended nothing", "if False:  # a rollback that ended nothing"),
+    # --- M2 (M2_IMPLEMENTATION.md): the live-connection gate
+    ("G1a", "adapters", 'or not os.path.isabs(binary_path):', "or False:"),
+    ("G1b", "adapters", "if os.path.commonpath([real, str(FAKES)]) != str(FAKES) or not os.path.isfile(real):",
+     "if not os.path.isfile(real):"),
+    ("G1c", "adapters", "real = os.path.realpath(binary_path)", "real = os.path.normpath(binary_path)"),
+    ("G1d", "adapters", "real = os.path.realpath(binary_path)", "real = binary_path"),
+    ("G1e", "adapters", "!= str(FAKES) or not os.path.isfile(real):", "!= str(FAKES):"),
+    ("G2", "adapters", "if not isinstance(base_url, str) or not LOOPBACK.fullmatch(base_url):", "if False:"),
+    # --- M2: the environment allowlist
+    ("G3a", "adapters", 'env = {"PATH": os.environ.get("PATH", os.defpath),', 'env = {**os.environ, "PATH": os.environ.get("PATH", os.defpath),'),
+    ("G3b", "adapters", 'env[CONFIG_VARS[provider]] = config_dir or str(run / "config")', "env[CONFIG_VARS[provider]] = config_dir"),
+    ("G3c", "adapters", '"HOME": str(run / "home"),', '"HOME": os.environ.get("HOME", ""),'),
+    # --- M2: each forbidden value
+    ("FCa", "adapters.claude", '"--verbose", "--replay-user-messages",', '"--verbose", "--replay-user-messages", "--dangerously-skip-permissions",'),
+    ("FCb", "adapters.claude", '"workspace": "acceptEdits"}', '"workspace": "bypassPermissions"}'),
+    ("FCc", "adapters.claude", '"--append-system-prompt", ROOM_INSTRUCTIONS]', '"--append-system-prompt", ROOM_INSTRUCTIONS, "--bare"]'),
+    ("FXa", "adapters.codex", 'policy = {"cwd": self.cwd, "approvalPolicy": "on-request",', 'policy = {"cwd": self.cwd, "approvalPolicy": "never",'),
+    ("FXb", "adapters.codex", '"workspace": "workspace-write"}', '"workspace": "danger-full-access"}'),
+    ("FXc", "adapters.codex", 'self.rpc.call("turn/interrupt",', 'self.rpc.call("thread/shellCommand",'),
+    ("FXd", "adapters.codex", 'return {"decision": "accept" if allowed else "decline"}\n        if method == "item/fileChange',
+     'return {"decision": "acceptForSession" if allowed else "decline"}\n        if method == "item/fileChange'),
+    ("FAa", "adapters.acp", '"workspace": "accept-edits"}', '"workspace": "auto"}'),
+    ("FAb", "adapters.acp", '"clientCapabilities": {}}', '"clientCapabilities": {"terminal": True}}'),
+    ("FAc", "adapters.acp", 'and o.get("kind") == ("allow_once" if allowed else "reject_once")), None)',
+     'and o.get("kind") == ("allow_always" if allowed else "reject_once")), None)'),
+    ("FAd", "adapters.acp", '"acp", "--sandbox"]', '"acp", "--sandbox", "--dangerously-skip-permissions"]'),
+    # --- M2: the mapping from mode to settings, and the check of what the CLI reports
+    ("MCa", "adapters.claude", '"strict": "manual", "workspace"', '"strict": "acceptEdits", "workspace"'),
+    ("MCb", "adapters.claude", 'if mode == "read-only":\n            argv +=', 'if False:\n            argv +='),
+    ("MCc", "adapters.claude", 'if mode == "workspace":\n        s["sandbox"]', 'if False:\n        s["sandbox"]'),
+    ("MCd", "adapters.claude", 'return {"version": version, "permissionMode": init.get("permissionMode"), "gate": gate}',
+     'return {"version": version, "permissionMode": init.get("permissionMode"), "gate": "connected"}'),
+    ("MXa", "adapters.codex", '"strict": "read-only", "workspace"', '"strict": "workspace-write", "workspace"'),
+    ("MXb", "adapters.codex", '"sandbox": thread.get("sandbox")}', '"sandbox": SANDBOX[mode]}'),
+    ("MAa", "adapters.acp", '"read-only": "plan"', '"read-only": "default"'),
+    ("MAb", "adapters.acp", 'return {"version": f"acp/{version}" if type(version) is int else None, "modeId": self.mode_id}',
+     'return {"version": f"acp/{version}" if type(version) is int else None, "modeId": MODE_IDS[mode]}'),
+    # --- M2: each approval route
+    ("ACa", "adapters.claude", 'for name in ("room", "gate")}}))', 'for name in ("room",)}}))'),
+    ("AXa", "adapters.codex", 'return {"decision": "accept" if allowed else "decline"}\n        if method == "item/fileChange',
+     'return {"decision": "accept"}\n        if method == "item/fileChange'),
+    ("AXb", "adapters.codex", 'allowed = allowed and await self._ask("fileChange", {"path": path})', 'allowed = True'),
+    ("AXc", "adapters.codex", 'return {"permissions": {}}', 'return {"permissions": params.get("permissions")}'),
+    ("AXd", "adapters.codex", 'return {"action": "accept" if allowed else "decline"}', 'return {"action": "accept"}'),
+    ("AXe", "adapters.codex", "return allowed is True  # nothing but an explicit True is an allow", "return bool(allowed or True)"),
+    ("AAa", "adapters.acp", "if allowed is not True:\n                return False", "if False:\n                return False"),
+    ("AAb", "adapters.acp", "judging.cancel()", "pass"),
+    # --- M2: what the adapters rely on: an unanswered turn ends the launch; stop is certain; nothing private is stored
+    ("SXa", "adapters.codex", "except Exception as e:  # sent, and no answer came: cannot tell", "except NotImplementedError as e:"),
+    ("SCa", "adapters.claude", "except Exception as e:  # written, and never replayed: cannot tell", "except NotImplementedError as e:"),
+    ("SAa", "adapters.acp", 'await self.emit({"type": "exit", "detail": "no answer to session/prompt"})', "return"),
+    ("SPa", "adapters.process", "proc.kill()", "pass"),
+    ("SPb", "adapters.process", "self.proc = await asyncio.shield(self._spawn)", "self.proc = await self._spawn"),
+    ("SPc", "adapters.process", "if self._stopping is not None:  # stopped first: never spawn afterwards", "if False:"),
+    ("VCa", "adapters.claude", 'if name in EDIT_TOOLS and self.mode == "read-only" and block.get("is_error") is not True:', "if False:"),
+    ("VXa", "adapters.codex", 'if kind == "fileChange" and self.mode == "read-only" and item.get("status") == "completed":', "if False:"),
+    ("VAa", "adapters.acp", 'if classify(kind) == "file_change" and self.mode == "read-only":', "if False:"),
+    ("PXa", "adapters.codex", 'await self.emit({"type": "reasoning", "text": text})', 'await self.emit({"type": "reasoning", "text": str(item)})'),
+    ("PAa", "adapters.acp", "pass  # not persisted until live tests show they are summaries (§3.3)",
+     'self.reply.append(str(update.get("content")))'),
+    ("PSa", "sanitize", '**({"tool": name} if named else {})} if action in _TOOL_ACTIONS else None', '**event}'),
 ]
 UNMUTATED = ("-", "hub", "import asyncio", "import asyncio")  # the control: nothing changed, so nothing may fail
 SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.remediation_m1",
           "reverification": "tests.reverification_m1", "remediation2": "tests.remediation2_m1",
           "audit2": "tests.audit_m1_round2", "remediation3": "tests.remediation3_m1",
-          "remediation4": "tests.remediation4_m1"}
+          "remediation4": "tests.remediation4_m1", "m2_gate": "tests.m2_gate", "m2_process": "tests.m2_process",
+          "m2_contract": "tests.m2_contract", "m2_e2e": "tests.m2_e2e"}
 
 
 def run_suite(label, suite):

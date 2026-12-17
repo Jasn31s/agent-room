@@ -165,8 +165,8 @@ What the hub relies on, and every adapter must honour:
 
 Normalized events: `session` (provider session id), `state` (`idle` / `running`), `text`,
 `reasoning` (text the adapter states is a provider summary), `usage`, `violation` (§9), `exit`,
-and `raw` (an unclassified provider event). Only an allowlisted part of each is stored (§7). A
-`tool` event will be classified, with fixture tests, when the first real adapter needs it (M2).
+`tool` (a tool run the adapter classified into a §9 action type) and `raw` (an unclassified
+provider event). Only an allowlisted part of each is stored (§7).
 Before a launch is verified, only `session`, `violation` and `exit` are acted on.
 
 A profile supplies the binary path and the config-dir environment variable. Tests point the same
@@ -704,6 +704,7 @@ only known fields of known event types are kept and everything else is discarded
 | `text`, `reasoning` | the text, redacted by shape and capped in length |
 | `violation`, `exit` | a short detail, redacted by shape |
 | `usage` | numeric values under known counter names |
+| `tool` | the §9 action type an adapter classified it as, and the tool's name if it is a plain identifier; never its input or output |
 | `raw` (an unclassified provider event) | explicit reasoning summaries and usage, from recognized places only |
 | any other type | nothing |
 
@@ -1104,7 +1105,7 @@ hub-run result.
 Fake CLIs are selected through the profile's `binary_path`, the same field production uses, so
 tiers 1 and 2 exercise production code only.
 
-**What runs today.** Eight suites, a check of the superseded tests and two mutation runners, none needing a vendor CLI or a credential:
+**What runs today.** Twelve suites, a check of the superseded tests and two mutation runners, none needing a vendor CLI or a credential:
 
 | Command (after `uv run --locked python -m`) | What it is |
 |---|---|
@@ -1116,9 +1117,13 @@ tiers 1 and 2 exercise production code only.
 | `unittest tests.audit_m1_round2` | the second re-verification's 26 checks, kept exactly as written; 8 are superseded |
 | `unittest tests.remediation3_m1` | regressions for the third remediation, and the refusal of incompatible databases |
 | `unittest tests.remediation4_m1` | regressions for F1 of the functional verification: a skipped BEGIN or ROLLBACK |
+| `unittest tests.m2_gate` | M2: no vendor binary can be launched; a CLI's environment is exactly the allowlist |
+| `unittest tests.m2_process` | M2: the CLI process (`Child`) and the JSON-RPC client |
+| `unittest tests.m2_contract` | M2 tier 1: each adapter against its simulated CLI, in one parametrized suite |
+| `unittest tests.m2_e2e` | M2 tier 2: simulated Claude and Codex through the real MCP transport |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |
-| `tests.remediation_mutations` | one mutation per correction, against all eight suites |
+| `tests.remediation_mutations` | one mutation per correction and per M2 rule, against all twelve suites |
 
 Ten independent tests build a database of an experimental schema and expect it to be upgraded.
 Since V1 refuses such a database (§7) they cannot pass, and the auditor's files are not edited.

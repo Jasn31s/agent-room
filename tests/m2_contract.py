@@ -11,6 +11,7 @@ import importlib
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -49,7 +50,7 @@ class Fakes(unittest.TestCase):
 
     def drive(self, provider, lines, argv, mode="strict"):
         home = Path(tempfile.mkdtemp())
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(home)]))
+        self.addCleanup(shutil.rmtree, home, True)
         write_scenario(home, scenario(provider, ["start"], substitutions(provider, mode)))
         mcp = home / "run" / "1" / "mcp.json"
         mcp.parent.mkdir(parents=True)
