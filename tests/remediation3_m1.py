@@ -749,6 +749,10 @@ class Revocation(ServerCase):
         self.assertIsNone(self.hub.agent_for_token(token))
         self.assertEqual(tuple(self.q("SELECT attach_token_hash, state, state_reason FROM agents WHERE name='desk'")[0]),
                          (None, "stopped", "attach token revoked by the human"))
+        far, kept = self.desk("far")  # by the token, not by the agent: a stored token that is not the one in force goes too
+        self.hub.db.execute("UPDATE agents SET attach_token_hash=? WHERE id=?", ("0" * 64, far))
+        await self.reopen()
+        self.assertEqual((self.stored(far), self.hub.agent_for_token(kept)), (("stopped", 0), None))
 
     async def test_a_revocation_is_stored_by_close_whatever_else_close_cannot_do(self):
         """Review of this round: not forgotten when a commit fails, and not held back by a stop that is unconfirmed."""
@@ -849,8 +853,8 @@ class Revocation(ServerCase):
 
     async def test_nothing_is_kept_about_a_revocation_that_was_refused(self):
         """Review of this round: no reference that is not an attached agent can leak into a later close or a later agent."""
+        desk, token = self.desk()  # id 1: `True` and `1.0` equal it, and are no reference to it
         a = await self.agent("spawned", start=False)
-        desk, token = self.desk()
         for bad in (a, 99, 2 ** 63, -2 ** 70, "1", None, [1], True, 1.0):
             for call in (self.hub.revoke_attach_token, self.hub.issue_attach_token):
                 with self.subTest(agent=bad, call=call.__name__), self.assertRaises(HubError):
@@ -1125,12 +1129,15 @@ class Stops(HubCase):
                                   if op == sqlite3.SQLITE_TRANSACTION and arg in ("COMMIT", "ROLLBACK") else sqlite3.SQLITE_OK)
             return db
 
+        before = asyncio.all_tasks()
         with patch.object(sqlite3, "connect", stuck), self.assertLogs("agent_room", "CRITICAL"), \
                 self.assertRaises(sqlite3.DatabaseError):
             Hub(self.dir, self.factory)
+        left = asyncio.all_tasks() - before
         self.hub = Hub(self.dir, self.factory)  # takes the descriptor numbers the failed one released
         for _ in range(5):
             await asyncio.sleep(0)  # whatever the failed hub left scheduled would run now
+        self.assertEqual([task.cancelled() for task in left], [True])  # the close it had scheduled never ran
         with self.assertRaisesRegex(HubError, "already owns"):
             Hub(self.dir, self.factory)
 

@@ -203,8 +203,7 @@ CASES = [
     ("V01a", "hub", '# a human message resets the loop guard\n                self._write(',
      '# a human message resets the loop guard\n                self.db.execute('),
     ("V01b", "hub", 'self._room(room_id)\n        self._write(', 'self._room(room_id)\n        self.db.execute('),
-    ("V01c", "hub", 'self._write("UPDATE rooms SET auto_turns_left=auto_turns_left-1 WHERE id=?", (room_id,))',
-     'self.db.execute("UPDATE rooms SET auto_turns_left=auto_turns_left-1 WHERE id=?", (room_id,))'),
+    # V01c (the debit without its row count) is gone: the debit is read back now (W03), which makes it equivalent.
     ("V01d", "hub", 'self._write("UPDATE rooms SET auto_turns_left=MIN(auto_turns_left+1, auto_turn_budget), paused=0 "',
      'self.db.execute("UPDATE rooms SET auto_turns_left=MIN(auto_turns_left+1, auto_turn_budget), paused=0 "'),
     ("V01e", "hub", 'self._write("UPDATE rooms SET paused=1 WHERE id=?", (room_id,))',
