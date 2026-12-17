@@ -753,7 +753,7 @@ class Revocation(ServerCase):
     async def test_a_revocation_is_stored_by_close_whatever_else_close_cannot_do(self):
         """Review of this round: not forgotten when a commit fails, and not held back by a stop that is unconfirmed."""
         desk, token = self.desk()
-        a = await self.agent("worker")
+        await self.agent("worker")
         with refuse(self.hub.db, updates("agents")), self.assertRaises(sqlite3.DatabaseError):
             self.hub.revoke_attach_token(desk)
         self.fakes["worker"].fail.add("stop")
@@ -979,7 +979,7 @@ class Redaction(ServerCase):
 
     async def test_adjacent_secrets_do_not_reach_the_database_or_a_recipient(self):
         """Q07: through the real room tool, in both orders and with both separators the audit used."""
-        sender = await self.agent("author")
+        await self.agent("author")
         desk, _ = self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
         jwt, google = SHAPES["jwt"][0], SHAPES["google"][0]
         bodies = [f"x{s}{a}{s}{b}" for s in ("_", "-") for a, b in ((HUB_TOKEN, jwt), (jwt, HUB_TOKEN), (google, jwt), (jwt, google))]
