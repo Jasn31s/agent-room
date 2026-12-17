@@ -555,7 +555,7 @@ class Hub:
         """The agent a number refers to. SQLite would take the text '1' for agent 1 where this process's own
         registries would not, and cannot bind a list at all: a reference that is not a whole number is to nothing."""
         row = _ref(agent_id) and self.db.execute(
-            "SELECT a.*, p.provider, p.name AS profile_name FROM agents a JOIN profiles p ON p.id=a.profile_id "
+            "SELECT a.*, p.provider, p.name AS profile_name, p.binary_path, p.config_dir FROM agents a JOIN profiles p ON p.id=a.profile_id "
             "WHERE a.id=?", (agent_id,)).fetchone()
         if not row:
             raise HubError(f"no agent {agent_id!r}")
