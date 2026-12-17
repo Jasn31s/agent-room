@@ -445,7 +445,7 @@ CASES = [
      'if method != "session/update" or kind is None:'),
     ("B1b", "adapters.acp", "if self.prompts:\n            raise RuntimeError", "if False:\n            raise RuntimeError"),
     ("B1c", "adapters.acp", "if kind in TURN_UPDATES and self.updated", "if self.updated"),
-    ("B2a", "adapters.acp", "if not self.prompts:\n            return  # history", "if False:\n            return  # history"),
+    ("B2a", "adapters.acp", 'if not self.rpc.waiting("session/prompt"):\n            return  # history', "if False:\n            return  # history"),
     ("B3a", "adapters.jsonrpc", """elif "result" not in message and isinstance(error, dict) and type(error.get("code")) is int \\
                     and isinstance(error.get("message"), str):
                 self._pending[rid].set_exception(RpcError(error["code"], error["message"]))""",
@@ -453,10 +453,18 @@ CASES = [
                 self._pending[rid].set_exception(RpcError(None, "no result"))"""),
     ("B3b", "adapters.codex", "if not isinstance(result, dict) or (not steer and not named):", "if not isinstance(result, dict):"),
     ("B3c", "adapters.acp", """if prompt in done and prompt.exception() is None and isinstance(prompt.result(), dict) \\
-                and isinstance(prompt.result().get("stopReason"), str):""", "if prompt in done and prompt.exception() is None:"),
+                and prompt.result().get("stopReason") in STOP_REASONS:""", "if prompt in done and prompt.exception() is None:"),
     ("S2a", "adapters.process", "elif len(line) > self.MAX_LINE:  # too long", "elif False:  # too long"),
     ("S2b", "adapters.codex", "if not self.turn_id:  # turn/start", "if False:  # turn/start"),
     ("S2c", "adapters.codex", "await self._ask(method, {k: v for k, v in params.items() if k not in IDS})", "pass"),
+    # --- M2 remediation 2 (M2_REMEDIATION_2.md): the reverification's five failures
+    ("R1a", "adapters.jsonrpc", "and not fut.done() for rid, fut in self._pending.items())", "for rid, fut in self._pending.items())"),
+    ("R1b", "adapters.acp", 'if not self.rpc.waiting("session/prompt"):', "if not self.prompts:"),
+    ("R2a", "adapters.codex", 'if not steer and turn["id"] not in self.finished:', "if not steer:"),
+    ("R2b", "adapters.codex", 'self.finished.update(t for t in (self.turn_id, turn.get("id")) if isinstance(t, str))', "pass"),
+    ("R3a", "adapters.acp", "if kind in TURN_UPDATES and not usable(kind, update):", "if False:"),
+    ("R3b", "adapters.acp", 'prompt.result().get("stopReason") in STOP_REASONS:', 'isinstance(prompt.result().get("stopReason"), str):'),
+    ("R3c", "adapters.codex", ' and turn["id"] != ""', ""),
 ]
 UNMUTATED = ("-", "hub", "import asyncio", "import asyncio")  # the control: nothing changed, so nothing may fail
 SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.remediation_m1",

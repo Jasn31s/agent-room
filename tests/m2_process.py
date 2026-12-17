@@ -175,7 +175,10 @@ class Rpc(IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertEqual(self.sent, [{"jsonrpc": "2.0", "id": 1, "method": "a", "params": {"n": 1}},
                                      {"jsonrpc": "2.0", "id": 2, "method": "b", "params": {"n": 2}}])
+        self.assertTrue(self.rpc.waiting("b"))
         self.assertTrue(await self.rpc.feed({"id": 2, "result": "two"}))  # no "jsonrpc": accepted
+        self.assertFalse(self.rpc.waiting("b"))  # answered as of the line that brought it, before `second` runs
+        self.assertTrue(self.rpc.waiting("a"))
         self.assertTrue(await self.rpc.feed({"jsonrpc": "2.0", "id": 1, "error": {"code": 5, "message": "bad"}}))
         self.assertEqual(await second, "two")
         with self.assertRaisesRegex(RpcError, "5: bad"):

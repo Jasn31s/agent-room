@@ -33,7 +33,7 @@ class CodexAdapter:
         self.binary, self.run, self.config_dir, self.cwd = binary, run, config_dir, cwd
         self.child = self.rpc = None
         self.thread_id = self.turn_id = self.reply = None
-        self.items = {}
+        self.items, self.finished = {}, set()  # finished: turns Codex reported completed, never current again
 
     def expected_config(self, mode):
         return {"version": VERSION, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode]}
@@ -82,11 +82,11 @@ class CodexAdapter:
             await self.emit({"type": "exit", "detail": f"no answer to {method}"})
             raise Uncertain(method) from e
         turn = result.get("turn") if isinstance(result, dict) else None
-        named = isinstance(turn, dict) and isinstance(turn.get("id"), str)
+        named = isinstance(turn, dict) and isinstance(turn.get("id"), str) and turn["id"] != ""
         if not isinstance(result, dict) or (not steer and not named):
             await self.emit({"type": "exit", "detail": f"unusable answer to {method}"})  # a success that names no turn
             raise Uncertain(method)
-        if not steer:
+        if not steer and turn["id"] not in self.finished:  # it may have run to completion before this answer was read
             self.turn_id = turn["id"]
 
     async def interrupt(self):
@@ -114,9 +114,10 @@ class CodexAdapter:
         params = params if isinstance(params, dict) else {}
         item = params.get("item") if isinstance(params.get("item"), dict) else {}
         turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
-        if method == "turn/started" and isinstance(turn.get("id"), str):
+        if method == "turn/started" and isinstance(turn.get("id"), str) and turn["id"] not in ("", *self.finished):
             self.turn_id = turn["id"]
         elif method == "turn/completed":
+            self.finished.update(t for t in (self.turn_id, turn.get("id")) if isinstance(t, str))
             self.turn_id, reply, self.reply = None, self.reply, None
             if reply:
                 await self.emit({"type": "text", "text": reply})

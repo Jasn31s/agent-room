@@ -18,8 +18,18 @@ PROTOCOL = 1  # the ACP protocol version this adapter was written against (pinne
 MODE_IDS = {"read-only": "plan", "strict": "default", "workspace": "accept-edits"}  # §9
 FILE_KINDS = ("edit", "delete", "move", "read")  # asked once per location path
 TURN_UPDATES = ("agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan")  # a turn's own output
+STOP_REASONS = ("end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled")  # StopReason of the pinned schema
 KINDS = {"execute": "command", "edit": "file_change", "delete": "file_change", "move": "file_change",
          "read": "file_read", "search": "file_read", "fetch": "network"}
+
+
+def usable(kind, update):
+    """Whether a turn update has what the pinned schema requires of its kind; only such an update is evidence."""
+    if kind in ("agent_message_chunk", "agent_thought_chunk"):
+        return isinstance(update.get("content"), dict) and isinstance(update["content"].get("type"), str)
+    if kind in ("tool_call", "tool_call_update"):
+        return isinstance(update.get("toolCallId"), str) and (kind == "tool_call_update" or isinstance(update.get("title"), str))
+    return kind == "plan" and isinstance(update.get("entries"), list)
 
 
 def classify(kind):
@@ -90,7 +100,7 @@ class AcpAdapter:
         if prompt in done and isinstance(prompt.exception(), (NotRunning, RpcError)):
             raise prompt.exception()  # nothing was written, or the agent refused the prompt before any update
         if prompt in done and prompt.exception() is None and isinstance(prompt.result(), dict) \
-                and isinstance(prompt.result().get("stopReason"), str):
+                and prompt.result().get("stopReason") in STOP_REASONS:
             return  # answered: the turn ran and is over
         await self.emit({"type": "exit", "detail": "no answer to session/prompt"})  # none, or one that says nothing
         raise Uncertain("session/prompt")
@@ -134,8 +144,10 @@ class AcpAdapter:
         if kind == "current_mode_update":
             self.mode_id = update.get("currentModeId")
             return
-        if not self.prompts:
-            return  # history that session/load replays, or output after the turn: no prompt's answer (B2)
+        if not self.rpc.waiting("session/prompt"):
+            return  # history that session/load replays, or output after the prompt was answered: no prompt's (B2, R1)
+        if kind in TURN_UPDATES and not usable(kind, update):
+            return  # malformed: neither evidence nor content; the prompt waits for a valid answer (R3)
         if kind in TURN_UPDATES and self.updated and not self.updated.done():
             self.updated.set_result(None)
         if kind == "agent_message_chunk":
