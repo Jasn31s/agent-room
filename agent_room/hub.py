@@ -70,6 +70,13 @@ ACTIONS = {
     "WebSearch": ("network", "query"),
     "commandExecution": ("command", "command"),        # Codex
     "fileChange": ("file_change", "path"),
+    "execute": ("command", "command"),                 # ACP tool kinds (Antigravity); a file kind is asked per path
+    "edit": ("file_change", "path"),
+    "delete": ("file_change", "path"),
+    "move": ("file_change", "path"),
+    "read": ("file_read", "path"),
+    "search": ("file_read", None),
+    "fetch": ("network", "url"),
 }
 # The only command fields whose meaning is known well enough to leave out of a command's identity:
 # labels that describe or bound it, and flags whose value False is the documented default.

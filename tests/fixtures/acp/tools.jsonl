@@ -4,4 +4,4 @@
 {"send": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "@session_id@", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_8", "status": "completed"}}}}
 {"send": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "@session_id@", "update": {"sessionUpdate": "tool_call", "toolCallId": "call_9", "title": "Edit a.py", "kind": "edit", "status": "pending", "locations": [{"path": "/workspace/a.py"}], "rawInput": {"new_text": "sk-ant-api03-CANARYcanaryCANARYcanary0123 ghp_CANARYcanary0123456789abcdefghij AKIACANARY0123456789"}}}}}
 {"send": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "@session_id@", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_9", "status": "completed"}}}}
-{"send": {"jsonrpc": "2.0", "id": "$id", "result": {"stopReason": "end_turn"}}}
+{"send": {"jsonrpc": "2.0", "id": "$id:session/prompt", "result": {"stopReason": "end_turn"}}}

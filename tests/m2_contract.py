@@ -25,7 +25,7 @@ from agent_room.hub import MODES, Hub, HubError
 from agent_room.server import serve
 
 from .m2_util import DIRS, FAKE, FIXTURES, M2Case, scenario, substitutions, write_scenario
-from .util import until
+from .util import HubCase, until
 
 MODULES = {"claude": "claude", "codex": "codex", "antigravity": "acp"}
 # The adapters built so far (M2 steps 5 to 7 add one each); every test below runs for each of them.
@@ -452,6 +452,30 @@ class Contract(M2Case):
         dump = "\n".join(self.hub.db.iterdump())
         for canary in CANARIES:
             self.assertNotIn(canary, dump)
+
+
+class AcpKinds(HubCase):
+    """The ACP tool kinds added to the broker's action table (§9: adding a tool needs a test)."""
+
+    async def test_each_kind_is_classified_and_needs_its_field(self):
+        from agent_room.hub import _identify
+        table = {"execute": ("command", {"command": "pytest -q"}, '{"command": "pytest -q"}'),
+                 "edit": ("file_change", {"path": "/w/a.py"}, "/w/a.py"),
+                 "delete": ("file_change", {"path": "/w/a.py"}, "/w/a.py"),
+                 "move": ("file_change", {"path": "/w/b.py"}, "/w/b.py"),
+                 "read": ("file_read", {"path": "/w/a.py"}, "/w/a.py"),
+                 "search": ("file_read", {"query": "TODO"}, '{"query": "TODO"}'),
+                 "fetch": ("network", {"url": "https://example.com"}, "https://example.com")}
+        for kind, (action, tool_input, subject) in table.items():
+            self.assertEqual(_identify(kind, tool_input)[:2], (action, subject), kind)
+            if kind != "search":  # every other kind is denied without the field that identifies it
+                self.assertIsNotNone(_identify(kind, {})[3], kind)
+        for unknown in ("think", "other", "switch_mode"):
+            self.assertEqual(_identify(unknown, {"x": 1})[3], "the request could not be classified")
+        reviewer = await self.agent("rev", provider="claude", mode="read-only")
+        for kind in ("edit", "delete", "move"):  # a file change by a read-only agent is a hard deny
+            allowed, reason = await self.answer(reviewer, kind, {"path": self.dir + "/a.py"})
+            self.assertFalse(allowed, kind)
 
 
 def _leaves(value):
