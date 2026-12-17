@@ -1,0 +1,30 @@
+{
+ "read-only": {
+  "permission_mode": "manual",
+  "settings": {
+   "showThinkingSummaries": true
+  },
+  "extra": [
+   "--disallowedTools",
+   "Edit,Write,NotebookEdit"
+  ]
+ },
+ "strict": {
+  "permission_mode": "manual",
+  "settings": {
+   "showThinkingSummaries": true
+  },
+  "extra": []
+ },
+ "workspace": {
+  "permission_mode": "acceptEdits",
+  "settings": {
+   "showThinkingSummaries": true,
+   "sandbox": {
+    "enabled": true,
+    "autoAllowBashIfSandboxed": true
+   }
+  },
+  "extra": []
+ }
+}

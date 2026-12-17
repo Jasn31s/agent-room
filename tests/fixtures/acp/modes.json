@@ -1,0 +1,11 @@
+{
+ "read-only": {
+  "mode_id": "plan"
+ },
+ "strict": {
+  "mode_id": "default"
+ },
+ "workspace": {
+  "mode_id": "accept-edits"
+ }
+}

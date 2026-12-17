@@ -1,0 +1,11 @@
+{
+ "read-only": {
+  "sandbox": "read-only"
+ },
+ "strict": {
+  "sandbox": "read-only"
+ },
+ "workspace": {
+  "sandbox": "workspace-write"
+ }
+}

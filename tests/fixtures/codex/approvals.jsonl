@@ -1,0 +1,23 @@
+{"provenance": {"cli": "Codex 0.177.4 (codex app-server)", "sources": ["ARCHITECTURE.md \u00a73.2, \u00a79 and Appendix A: method and field names from `codex app-server generate-json-schema` of 0.177.4"], "recorded": false, "unconfirmed": ["the userAgent format the version is read from", "where thread/start reports approvalPolicy, approvalsReviewer and sandbox, and that sandbox is echoed as text", "that a fileChange approval names its item, whose changes carry the paths", "the shape of an empty permissions grant", "the params of mcpServer/elicitation/request"], "note": "Hand-written from the documentation: it proves the adapter matches the documentation, not the real CLI (M2_PLAN.md). Replace with a recorded fixture once live checks are authorized."}}
+{"recv": {"jsonrpc": "2.0", "id": "*", "method": "turn/start", "params": {"threadId": "@thread_id@", "input": [{"type": "text", "text": "@text@"}], "summary": "auto"}}}
+{"send": {"id": "$id", "result": {"turn": {"id": "turn_1", "status": "inProgress", "items": []}}}}
+{"send": {"method": "turn/started", "params": {"threadId": "@thread_id@", "turn": {"id": "turn_1"}}}}
+{"send": {"id": 101, "method": "item/commandExecution/requestApproval", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "itemId": "cmd_1", "command": "pytest -q", "cwd": "/workspace"}}}
+{"recv": {"jsonrpc": "2.0", "id": 101, "result": {"decision": "accept"}}}
+{"send": {"id": 102, "method": "item/commandExecution/requestApproval", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "itemId": "cmd_2", "command": "rm -rf build", "cwd": "/workspace"}}}
+{"recv": {"jsonrpc": "2.0", "id": 102, "result": {"decision": "decline"}}}
+{"send": {"method": "item/started", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "item": {"type": "fileChange", "id": "fc_1", "status": "inProgress", "changes": [{"path": "/workspace/src/a.py", "kind": "update", "diff": "+1"}]}}}}
+{"send": {"id": 103, "method": "item/fileChange/requestApproval", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "itemId": "fc_1", "reason": "edit a.py"}}}
+{"recv": {"jsonrpc": "2.0", "id": 103, "result": {"decision": "accept"}}}
+{"send": {"method": "item/started", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "item": {"type": "fileChange", "id": "fc_2", "status": "inProgress", "changes": [{"path": "/workspace/src/b.py", "kind": "update", "diff": "+2"}]}}}}
+{"send": {"id": 104, "method": "item/fileChange/requestApproval", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "itemId": "fc_2", "reason": "edit b.py"}}}
+{"recv": {"jsonrpc": "2.0", "id": 104, "result": {"decision": "decline"}}}
+{"send": {"id": 105, "method": "item/permissions/requestApproval", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "itemId": "cmd_3", "permissions": {"network": {"enabled": true}}}}}
+{"recv": {"jsonrpc": "2.0", "id": 105, "result": {"permissions": {}}}}
+{"send": {"id": 106, "method": "mcpServer/elicitation/request", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "serverName": "docs", "message": "Allow the docs server to search?", "requestedSchema": {"type": "object", "properties": {}}}}}
+{"recv": {"jsonrpc": "2.0", "id": 106, "result": {"action": "accept"}}}
+{"send": {"id": 107, "method": "mcpServer/elicitation/request", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "serverName": "docs", "message": "Allow the docs server to write?", "requestedSchema": {"type": "object", "properties": {}}}}}
+{"recv": {"jsonrpc": "2.0", "id": 107, "result": {"action": "decline"}}}
+{"send": {"id": 108, "method": "item/tool/requestUserInput", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "itemId": "x"}}}
+{"recv": {"jsonrpc": "2.0", "id": 108, "error": {"code": -32601, "message": "*"}}}
+{"send": {"method": "turn/completed", "params": {"threadId": "@thread_id@", "turn": {"id": "turn_1", "status": "completed"}}}}
