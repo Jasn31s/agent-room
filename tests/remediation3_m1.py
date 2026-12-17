@@ -50,6 +50,7 @@ SHAPES = {
     "jwt": ("eyJHEADERhdr.PAYLOADpayload.SIGNATUREsig", ["HEADERhdr", "PAYLOADpayload", "SIGNATUREsig"]),
     "jwe": ("eyJJWEHEADER.JWEKEYJWEKEY.JWEIVJWEIV.JWECIPHERTEXT.JWETAGJWETAG", ["JWEKEYJWEKEY", "JWEIVJWEIV", "JWECIPHERTEXT", "JWETAGJWETAG"]),
     "jwe direct": ("eyJJWEDIRHDR..DIRIVDIRIV.DIRCIPHERTEXT.DIRTAGDIRTAG", ["DIRIVDIRIV", "DIRCIPHERTEXT", "DIRTAGDIRTAG"]),
+    "sd-jwt": ("eyJSDJWTHDR.SDPAYLOADsd.SDSIGNATUREsd~WyJESCLOSUREone~WyJESCLOSUREtwo~", ["SDPAYLOADsd", "ESCLOSUREone", "ESCLOSUREtwo"]),
     "pem": ("-----BEGIN RSA PRIVATE KEY-----\nMIIPEMBODY+/=\n-----END RSA PRIVATE KEY-----", ["MIIPEMBODY"]),
     "pgp": ("-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQPGPBODY+/=\n-----END PGP PRIVATE KEY BLOCK-----", ["lQPGPBODY"]),
     "pem ed25519": ("-----BEGIN ED25519 PRIVATE KEY-----\nMC4EDBODY\n-----END ED25519 PRIVATE KEY-----", ["MC4EDBODY"]),
@@ -742,13 +743,20 @@ class Revocation(ServerCase):
             self.hub.db.set_authorizer(None)
         self.assertEqual((len(self.hub._attached), self.q("SELECT COUNT(*) FROM agents WHERE name='ghost'")[0][0]), (1, 0))
         self.hub.db.set_authorizer(skip("agents", sqlite3.SQLITE_UPDATE))
-        try:  # the column keeps the old token's hash, and SQLite reports one row changed
-            new = self.hub.issue_attach_token(desk)
+        try:  # the column keeps the old token's hash, and SQLite reports one row changed: the hub reads back
+            for call in (self.hub.issue_attach_token, self.hub.revoke_attach_token):
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "not the one that was written"):
+                    call(desk)
         finally:
             self.hub.db.set_authorizer(None)
-        self.assertIsNone(self.hub.agent_for_token(old))  # replaced is replaced, in this hub
+        self.assertEqual((self.hub.agent_for_token(old), self.hub._attached), (None, {}))  # out of force in this hub all the same
+        self.hub.db.execute("CREATE TEMP TRIGGER half AFTER INSERT ON agents BEGIN SELECT RAISE(FAIL, 'fixture'); END")
+        with self.assertRaises(sqlite3.IntegrityError):  # an insert that raises after it was made leaves no agent either
+            self.hub.create_agent(self.room, "half", "codex", "main", kind="attached")
+        self.hub.db.execute("DROP TRIGGER half")
+        self.assertEqual(self.q("SELECT COUNT(*) FROM agents WHERE name='half'")[0][0], 0)
         await self.reopen()  # and the close removed what the table still held that was not in force: the old token
-        self.assertEqual((self.hub.agent_for_token(old), self.hub.agent_for_token(new), self.stored(desk)), (None, None, ("stopped", 0)))
+        self.assertEqual((self.hub.agent_for_token(old), self.stored(desk)), (None, ("stopped", 0)))
 
     async def test_a_replacement_that_cannot_be_stored_leaves_no_token_working(self):
         """Q02 class: replacing is revoking first. A failed replacement returns no token and keeps the old one dead."""
@@ -880,7 +888,8 @@ class Redaction(ServerCase):
                   "AuthorizationHeader", "x-authorization", "proxyAuthorization", "authorisation_code", "pwd", "PWD",
                   "db_pwd", "dbPwd", "pass", "user_pass", "smtpPass", "auth", "password", "client_secret",
                   "bearer", "bearerValue", "jwt", "id_jwt", "privkey", "signing_key", "sshKey", "encryption_key", "master_key",
-                  "creds", "awsCreds", "cred", "basicauth", "httpauth", "oauth", "oauth2", "pw", "db_pw", "psk", "otp", "otpCode")
+                  "creds", "awsCreds", "cred", "basicauth", "httpauth", "oauth", "oauth2", "pw", "db_pw", "psk", "otp", "otpCode",
+                  "authentication", "client_key", "clientKey")
         plain = ("bypass", "passed", "passing", "compass", "passenger", "pwdump", "author", "authority", "path", "phrase",
                  "pin", "pin_version", "key", "keys", "primary_key", "signature", "dsn", "credit", "credits", "credible",
                  "powder", "pwned", "otpauthless", "description", "command", "file_path", "url", "query")
@@ -894,8 +903,9 @@ class Redaction(ServerCase):
              "enabled_secret": True, "passphrase": None})
         counts = {"usage": {"input_tokens": 12, "cacheReadInputTokens": 3, "total": 5}, "max_tokens": 4096, "token_count": 7.5}
         self.assertEqual(sanitize(counts), counts)
-        for label in ("api_token", "apiToken", "server_token", "web_token", "read_token", "tool_use_secret"):
+        for label in ("api_token", "apiToken", "server_token", "web_token", "read_token", "tool_use_secret", "tokens"):
             self.assertEqual(sanitize({label: 918273645}), {label: REDACTED}, label)  # counter words, but no count
+        self.assertEqual(sanitize({"tokens": {"api": 8675309, "cache": "x"}}), {"tokens": {"api": REDACTED, "cache": REDACTED}})
         self.assertEqual(sanitize({"input_tokens": "MARK-text"}), {"input_tokens": REDACTED})  # a count, never a text
 
     def test_a_secret_used_as_a_mapping_key_is_hidden_under_a_key_that_names_one(self):

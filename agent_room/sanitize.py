@@ -24,7 +24,8 @@ TOKEN_PREFIX = "aroom_"
 # `signature`, `dsn`; a value under one of those is judged by its shape only.
 _KEY_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
 _SECRET_IN_KEY = re.compile(r"token|secret|password|passwd|passphrase|passcode|credential|creds|cookie|authori[sz]ation"
-                            r"|bearer|jwt|(?:api|private|priv|session|access|signing|ssh|encryption|master)keys?")
+                            r"|authentication|bearer|jwt"
+                            r"|(?:api|private|priv|session|access|signing|ssh|encryption|master|client)keys?")
 _SECRET_WORDS = frozenset(("pwd", "pass", "pw", "psk", "otp", "cred"))
 # Where an `sk-` key may begin: after anything but a letter or a digit (`_` too: `mcp__srv__sk-...`), or
 # right after an escape. In the repr() of a text and in JSON, a newline before a key is written `\n`, and its
@@ -41,14 +42,14 @@ _B64 = "[A-Za-z0-9_-]"
 # never has to begin inside text that another one consumed, and none can leave half of another's secret:
 # - what a pass removes ends in `]`, so what stood right behind it begins at a boundary for the passes after it;
 # - what is written together with a secret is redacted with it, as far as letters and digits go on with only
-#   the punctuation a key or token can have inside it (_REST), so a second secret joined to the first
-#   (`<key>_<jwt>`, `<key><key>`) goes with it instead of losing only its beginning. A `/`, a `=` or a space ends
-#   it: the rest of a path, a URL or a command stays readable to whoever has to approve it;
+#   the punctuation a key or token can have inside it (_REST: `_`, `-`, `.`, `~`), so a second secret joined to
+#   the first (`<key>_<jwt>`, `<key><key>`) goes with it instead of losing only its beginning. A `/`, a `=` or a
+#   space ends it: the rest of a path, a URL or a command stays readable to whoever has to approve it;
 # - the two shapes with a space in them come first, before any pass could take their first word and leave the
 #   rest. For the same reason a value that itself ends in `Bearer` is followed by one more value.
 # Every pass costs time in proportion to the text: a failed attempt either reads a bounded number of characters
 # or can begin only once in each run of characters it reads (tests time them all).
-_REST = r"(?:[_.-]*[A-Za-z0-9]+)*+"
+_REST = r"(?:[_.~-]*[A-Za-z0-9]+)*+"
 _SHAPES = [re.compile(pattern, re.S) for pattern in (
     # A private key, up to its END line, else up to the next key or the end of the text. Written so that
     # many BEGIN lines without an END cost time in proportion to the text, not to its square.
@@ -62,9 +63,10 @@ _SHAPES = [re.compile(pattern, re.S) for pattern in (
     # goes, not just 43 of them: `aroom_` and a few characters in front of a token would otherwise use the
     # match up and leave the token's own characters behind.
     TOKEN_PREFIX + r"[A-Za-z0-9_-]{43,}+" + _REST,
-    # A JWT or JWE. In a run like `eyJeyJeyJ...` every `eyJ` could be a start, and each would read the rest of
-    # the run. An attempt therefore begins only where such a run begins, takes the run's first `eyJ` for good,
-    # and keeps what stood before it, which the next pass reads like any other text.
+    # A JWT or JWE (_REST also takes the disclosures an SD-JWT carries behind it, `~...~...`). In a run like
+    # `eyJeyJeyJ...` every `eyJ` could be a start, and each would read the rest of the run. An attempt therefore
+    # begins only where such a run begins, takes the run's first `eyJ` for good, and keeps what stood before it,
+    # which the next pass reads like any other text.
     rf"(?<!{_B64})(?>(?P<kept>{_B64}*?)eyJ){_B64}{{8,}}+\.{_B64}*+\.{_B64}{{8,}}+" + _REST,
     # The shapes that are one word: one test of the first letter for all of them.
     r"(?=[sgAx])(?:" + "|".join([
@@ -129,9 +131,10 @@ def _names_secret(key: str) -> bool:
 
 
 def _usage(key: str) -> bool:
-    """A key that names a secret and is a usage label all the same: counter words that end in what is counted.
-    `input_tokens`, `token_count` and `token_usage` are; `token`, `pin_token` and `api_token` are not."""
-    return _counter(key) and _snake(key).rsplit("_", 1)[-1] in ("tokens", "count", "counts", "usage")
+    """A key that names a secret and is a usage label all the same: two or more counter words that end in what
+    is counted. `input_tokens`, `token_count` and `token_usage` are; `token`, `tokens`, `pin_token` and `api_token` are not."""
+    words = _snake(key).split("_")
+    return len(words) > 1 and _counter(key) and words[-1] in ("tokens", "count", "counts", "usage")
 
 
 def _clean(o, under_secret_key, counts):

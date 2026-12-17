@@ -673,10 +673,11 @@ class Hub:
         if self.db.execute("SELECT 1 FROM agents WHERE room_id=? AND name=?", (room_id, name)).fetchone():
             raise HubError(f"agent {name} already exists in that room")
         token = _new_token() if kind == "attached" else None  # in the agent's own row: they exist together or not at all
-        agent_id = self._write(
-            "INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state, attach_token_hash) "
-            "VALUES (?,?,?,?,?,?,?)", (room_id, prof[0], name, kind, mode, "attached" if token else "stopped",
-                                       token and _hash(token))).lastrowid
+        with self._tx():  # so that an insert that fails half way leaves no agent
+            agent_id = self._write(
+                "INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state, attach_token_hash) "
+                "VALUES (?,?,?,?,?,?,?)", (room_id, prof[0], name, kind, mode, "attached" if token else "stopped",
+                                           token and _hash(token))).lastrowid
         if token:
             self._attached[_hash(token)] = agent_id  # in force only once it is stored
         return agent_id, token
@@ -710,6 +711,8 @@ class Hub:
         if self.agent(agent_id)["kind"] != "attached":
             raise HubError("only attached agents have attach tokens")
         self._write(record, (*values, agent_id))
+        if self.agent(agent_id)["attach_token_hash"] != (values[0] if values else None):  # read back: stored is what is there
+            raise sqlite3.IntegrityError("the attach token on record is not the one that was written")
 
     # ---- launches: start, verify, fence, stop (§9) -----------------------------------------
 
@@ -1415,7 +1418,10 @@ class Hub:
             raise HubError("a revoked attach token or an allow that was not handed over could not be stored: the token "
                            "would work again after a restart. The hub stays open; close it again to retry.") from None
         if self.launches:  # a stop failed or is still running: nothing is released, and close() can be called again
-            names = ", ".join(sorted(self.agent(agent_id)["name"] for agent_id in self.launches))
+            try:
+                names = ", ".join(sorted(self.agent(agent_id)["name"] for agent_id in self.launches))
+            except sqlite3.Error:  # storage cannot say what they are called: by number
+                names = ", ".join(map(str, sorted(self.launches)))
             log.error("agent(s) %s did not confirm they stopped within %ss", names, STOP_TIMEOUT)
             raise HubError(f"agent(s) {names} did not confirm they stopped; their accounts stay reserved "
                            "and the hub stays open. Close it again to retry.")
