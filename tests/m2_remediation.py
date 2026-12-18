@@ -9,6 +9,10 @@ And the secondary findings: line length, an interrupt before Codex names its tur
 
 Class Reverification: the five failures of the reverification (M2_REVERIFICATION.md, audit/m2-independent at
 b1960e6). Each frame grouping must give the same outcome, whether the CLI writes its lines apart or together.
+
+Class Reverification2: the two blockers of the second reverification (M2_REVERIFICATION_2.md, audit/m2-independent
+at 7f22802). R4: a Codex completion of an older turn leaves the current one. R5: an ACP update without what the
+pinned schema requires of its kind acknowledges nothing, so a refused message stays queued across a hub restart.
 """
 import asyncio
 import json
@@ -246,6 +250,121 @@ class Reverification(M2Case):
                 else:
                     await self.hub.stop_agent(agent_id)
                 self.assertEqual(self.rows(agent_id), (["queued"], []))
+
+
+def named(turn, rid):
+    """Codex names a turn: its answer to turn/start request `rid`, then turn/started."""
+    return [{"id": rid, "result": {"turn": {"id": turn, "status": "inProgress", "items": []}}},
+            {"method": "turn/started", "params": {"threadId": "thr_demo", "turn": {"id": turn}}}]
+
+
+def completed(turn, status="completed"):
+    return {"method": "turn/completed", "params": {"threadId": "thr_demo", "turn": {"id": turn, "status": status}}}
+
+
+def update(**fields):
+    return {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_demo", "update": fields}}
+
+
+class Reverification2(M2Case):
+    rows, settled, finish, restart = Remediation.rows, Remediation.settled, Remediation.finish, Remediation.restart
+
+    async def test_r4_an_older_codex_completion_leaves_the_current_turn(self):
+        item = {"method": "item/completed", "params": {"threadId": "thr_demo", "turnId": "t2", "item": {
+            "type": "agentMessage", "id": "msg2", "text": "SECOND"}}}
+        steer = {"recv": {"jsonrpc": "2.0", "method": "turn/steer", "id": "*", "params": {
+            "threadId": "thr_demo", "expectedTurnId": "t2", "input": [{"type": "text", "text": "check"}]}}}
+        ok = {"send": {"id": "$id", "result": {}}}
+        interrupt = {"recv": {"jsonrpc": "2.0", "id": "*", "method": "turn/interrupt",
+                              "params": {"threadId": "thr_demo", "turnId": "t2"}}}
+        t2 = [lines(*named("t2", 4))]  # the second turn/start is request 4
+        cases = [("control", t2, [lines(item)])]  # (case, the steps naming t2, the steps after the steer)
+        cases += [(f"after{g}", t2, steps) for g, steps in grouped(item, completed("t1"))]  # the audit's probe
+        cases += [(f"before{g}", steps, [lines(item)]) for g, steps in grouped(completed("t1"), *named("t2", 4))]
+        cases += [("unseen", t2, [lines(item, completed("t0"))])]  # a turn this launch never named
+        for name, naming, late in cases:
+            with self.subTest(case=name):
+                second = [*naming, steer, ok, *late, ping, pong, interrupt, ok, {"send": completed("t2", "interrupted")}]
+                agent_id = await self.launch(name, "codex", prompt, lines(*named("t1", 3)), lines(completed("t1")),
+                                             ping, pong, prompt, *second)
+                adapter = self.made[name]
+                await self.hub.post(self.room, None, name, "one")
+                await until(lambda: self.failures(agent_id) or self.state(agent_id) == "idle" and self.hub.launches[
+                    agent_id].delivery.done() and self.report(agent_id)["done"] == self.steps(agent_id) - len(second) - 1)
+                self.assertIsNone(adapter.turn_id)
+                await self.hub.post(self.room, None, name, "two")
+                await until(lambda: self.failures(agent_id) or adapter.turn_id == "t2" and self.hub.launches[
+                    agent_id].delivery.done())
+                await adapter.send("check", steer=True)  # the fake asserts expectedTurnId t2
+                await until(lambda: self.failures(agent_id) or self.report(agent_id)["done"] == self.steps(agent_id) - 3)
+                self.assertEqual(self.failures(agent_id), [])  # the reader has read every frame up to the ping
+                self.assertEqual((adapter.turn_id, "t2" in adapter.finished, self.state(agent_id), self.rows(agent_id)),
+                                 ("t2", False, "running", (["delivered"] * 2, [])))  # SECOND is still buffered
+                await asyncio.wait_for(adapter.interrupt(), 3)  # the fake asserts turnId t2
+                self.assertEqual(await self.finish(agent_id), (["delivered"] * 2, ["SECOND"]))  # published once, at t2's end
+                await self.hub.stop_agent(agent_id)
+
+    async def test_r4_a_completion_read_before_its_start_answer_stays_retired(self):
+        for grouping, steps in grouped(completed("t1"), *named("t1", 3)):
+            with self.subTest(grouping=grouping):
+                agent_id = await self.launch(grouping, "codex", prompt, *steps, ping, pong)
+                adapter = self.made[grouping]
+                await self.hub.post(self.room, None, grouping, "one")
+                self.assertEqual(await self.finish(agent_id), (["delivered"], []))
+                self.assertEqual((adapter.turn_id, "t1" in adapter.finished), (None, True))
+                with self.assertRaisesRegex(RuntimeError, "no turn to interrupt"):
+                    await adapter.interrupt()
+                await self.hub.stop_agent(agent_id)
+
+    async def test_r5_an_acp_update_without_usable_content_never_acknowledges(self):
+        refusal = {"jsonrpc": "2.0", "id": 4, "error": {"code": -32602, "message": "invalid prompt"}}
+        message = "agent_message_chunk"
+        audit = [{}, {"type": "text"}, {"type": ""}]  # the audit's three, in both groupings
+        more = [{"type": "text", "text": 5}, {"type": "html", "text": "x"}, {"type": "image", "data": "AA=="},
+                {"type": "resource", "resource": {"text": "x"}}, {"type": ["text"]}]
+        cases = [(update(sessionUpdate=message, content=c), g) for c in audit for g in ("apart", "together")]
+        cases += [(update(sessionUpdate=message, content=c), "together") for c in more]
+        cases += [(update(sessionUpdate="agent_thought_chunk", content={"type": "text"}), "together"),
+                  (update(sessionUpdate="plan", entries=[{}]), "together")]
+        agents = []
+        for n, (bad, grouping) in enumerate(cases):
+            with self.subTest(update=bad["params"]["update"], grouping=grouping):
+                steps = dict(grouped(bad, refusal))[grouping]
+                agent_id = await self.launch(f"e{n}", "antigravity", prompt, *steps, ping, pong)
+                agents.append(agent_id)  # retried after the restart whatever happens here
+                await self.hub.post(self.room, None, f"e{n}", "one")
+                observed = await self.finish(agent_id)
+                await self.hub.stop_agent(agent_id)
+                self.assertEqual(observed, (["queued"], []))  # refused, so offered again
+        await self.restart()
+        for agent_id in agents:  # the refused message survives the restart and goes out at the next start
+            with self.subTest(retry=agent_id):
+                self.assertEqual([row["body"] for row in self.hub._queued(agent_id)], ["one"])
+                self.script(agent_id, prompt, chunk("RETRY"), end, text={"$re": "<room-message [^>]*>\none\n</room-message>"})
+                await self.hub.start_agent(agent_id)
+                self.assertEqual(await self.finish(agent_id), (["delivered"], ["RETRY"]))
+                await self.hub.stop_agent(agent_id)
+
+    async def test_r5_each_well_formed_kind_still_acknowledges(self):
+        message = "agent_message_chunk"
+        cancel = {"recv": {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess_demo"}}}
+        cancelled = {"send": {"jsonrpc": "2.0", "id": "$id:session/prompt", "result": {"stopReason": "cancelled"}}}
+        good = [update(sessionUpdate=message, content={"type": "image", "data": "AA==", "mimeType": "image/png"}),
+                update(sessionUpdate=message, content={"type": "audio", "data": "AA==", "mimeType": "audio/wav"}),
+                update(sessionUpdate=message, content={"type": "resource_link", "name": "a", "uri": "file:///a"}),
+                update(sessionUpdate=message, content={"type": "resource", "resource": {"uri": "file:///a", "text": "x"}}),
+                update(sessionUpdate=message, content={"type": "resource", "resource": {"uri": "file:///a", "blob": "AA=="}}),
+                update(sessionUpdate="plan", entries=[{"content": "x", "priority": "high", "status": "pending"}])]
+        for n, ok in enumerate(good):
+            with self.subTest(update=ok["params"]["update"]):
+                agent_id = await self.launch(f"g{n}", "antigravity", prompt, {"send": ok}, cancel, cancelled)
+                await self.hub.post(self.room, None, f"g{n}", "one")
+                await until(lambda: self.failures(agent_id) or self.hub.launches[agent_id].delivery.done())
+                # the prompt is unanswered (the fake waits for the cancel), so only the update can have acknowledged it
+                self.assertEqual((self.rows(agent_id), self.state(agent_id)), ((["delivered"], []), "running"))
+                await self.made[f"g{n}"].interrupt()
+                self.assertEqual(await self.finish(agent_id), (["delivered"], []))
+                await self.hub.stop_agent(agent_id)
 
 
 if __name__ == "__main__":

@@ -117,7 +117,12 @@ class CodexAdapter:
         if method == "turn/started" and isinstance(turn.get("id"), str) and turn["id"] not in ("", *self.finished):
             self.turn_id = turn["id"]
         elif method == "turn/completed":
-            self.finished.update(t for t in (self.turn_id, turn.get("id")) if isinstance(t, str))
+            done = turn.get("id")
+            # Only the current turn ends here, or, with none named yet, the one whose turn/start answer is still to
+            # come, which then stays retired. Any other completion is stale and leaves the current turn alone (R4).
+            if not isinstance(done, str) or not done or done in self.finished or self.turn_id not in (None, done):
+                return
+            self.finished.add(done)
             self.turn_id, reply, self.reply = None, self.reply, None
             if reply:
                 await self.emit({"type": "text", "text": reply})

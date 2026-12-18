@@ -21,15 +21,29 @@ TURN_UPDATES = ("agent_message_chunk", "agent_thought_chunk", "tool_call", "tool
 STOP_REASONS = ("end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled")  # StopReason of the pinned schema
 KINDS = {"execute": "command", "edit": "file_change", "delete": "file_change", "move": "file_change",
          "read": "file_read", "search": "file_read", "fetch": "network"}
+CONTENT = {"text": ("text",), "image": ("data", "mimeType"), "audio": ("data", "mimeType"),
+           "resource_link": ("name", "uri")}  # ContentBlock kinds of the pinned schema and their required text fields
+PLAN = {"priority": ("high", "medium", "low"), "status": ("pending", "in_progress", "completed")}  # of a PlanEntry
+
+
+def texts(value, *fields):
+    return isinstance(value, dict) and all(isinstance(value.get(f), str) for f in fields)
 
 
 def usable(kind, update):
-    """Whether a turn update has what the pinned schema requires of its kind; only such an update is evidence."""
+    """Whether a turn update has what the pinned schema requires of its kind, down to its content block or plan
+    entries; only such an update is evidence (R3, R5)."""
     if kind in ("agent_message_chunk", "agent_thought_chunk"):
-        return isinstance(update.get("content"), dict) and isinstance(update["content"].get("type"), str)
+        content = update.get("content")
+        block = content.get("type") if isinstance(content, dict) else None
+        if block == "resource":  # embedded contents: text or binary, each with its uri
+            resource = content.get("resource")
+            return texts(resource, "uri") and (texts(resource, "text") or texts(resource, "blob"))
+        return isinstance(block, str) and block in CONTENT and texts(content, *CONTENT[block])
     if kind in ("tool_call", "tool_call_update"):
         return isinstance(update.get("toolCallId"), str) and (kind == "tool_call_update" or isinstance(update.get("title"), str))
-    return kind == "plan" and isinstance(update.get("entries"), list)
+    return kind == "plan" and isinstance(update.get("entries"), list) and all(
+        texts(e, "content") and all(e.get(k) in v for k, v in PLAN.items()) for e in update["entries"])
 
 
 def classify(kind):

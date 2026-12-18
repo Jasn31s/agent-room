@@ -461,10 +461,18 @@ CASES = [
     ("R1a", "adapters.jsonrpc", "and not fut.done() for rid, fut in self._pending.items())", "for rid, fut in self._pending.items())"),
     ("R1b", "adapters.acp", 'if not self.rpc.waiting("session/prompt"):', "if not self.prompts:"),
     ("R2a", "adapters.codex", 'if not steer and turn["id"] not in self.finished:', "if not steer:"),
-    ("R2b", "adapters.codex", 'self.finished.update(t for t in (self.turn_id, turn.get("id")) if isinstance(t, str))', "pass"),
+    ("R2b", "adapters.codex", "self.finished.add(done)", "pass"),
     ("R3a", "adapters.acp", "if kind in TURN_UPDATES and not usable(kind, update):", "if False:"),
     ("R3b", "adapters.acp", 'prompt.result().get("stopReason") in STOP_REASONS:', 'isinstance(prompt.result().get("stopReason"), str):'),
     ("R3c", "adapters.codex", ' and turn["id"] != ""', ""),
+    # --- M2_REVERIFICATION_2.md (audit/m2-independent at 7f22802): the two blockers
+    ("R4a", "adapters.codex", " or done in self.finished", ""),
+    ("R4b", "adapters.codex", " or self.turn_id not in (None, done)", ""),
+    ("R5a", "adapters.acp", "return isinstance(block, str) and block in CONTENT and texts(content, *CONTENT[block])",
+     "return isinstance(block, str)"),
+    ("R5b", "adapters.acp", 'texts(e, "content") and all(e.get(k) in v for k, v in PLAN.items())', "True"),
+    ("R5c", "adapters.acp", 'return texts(resource, "uri") and (texts(resource, "text") or texts(resource, "blob"))',
+     "return True"),
 ]
 UNMUTATED = ("-", "hub", "import asyncio", "import asyncio")  # the control: nothing changed, so nothing may fail
 SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.remediation_m1",
