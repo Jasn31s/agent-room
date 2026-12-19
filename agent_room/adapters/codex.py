@@ -33,7 +33,8 @@ class CodexAdapter:
         self.binary, self.run, self.config_dir, self.cwd = binary, run, config_dir, cwd
         self.child = self.rpc = None
         self.thread_id = self.turn_id = self.reply = None
-        self.items, self.finished = {}, set()  # finished: turns Codex reported completed, never current again
+        self.items, self.finished = {}, set()  # finished: the turns this launch ended, a record only
+        self.held = None  # while a turn/start is unanswered: the turn ids completed meanwhile, else None
 
     def expected_config(self, mode):
         return {"version": VERSION, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode]}
@@ -74,6 +75,7 @@ class CodexAdapter:
             method, params = "turn/steer", {"threadId": self.thread_id, "expectedTurnId": self.turn_id, "input": params["input"]}
         else:
             method, params = "turn/start", {**params, "summary": "auto"}
+            self.held = []
         try:
             result = await asyncio.wait_for(self.rpc.call(method, params), self.ACK_TIMEOUT)
         except (NotRunning, RpcError):
@@ -81,12 +83,18 @@ class CodexAdapter:
         except Exception as e:  # sent, and no answer came: cannot tell
             await self.emit({"type": "exit", "detail": f"no answer to {method}"})
             raise Uncertain(method) from e
+        finally:
+            held, self.held = self.held, None  # answered or not, this turn/start waits no more
         turn = result.get("turn") if isinstance(result, dict) else None
         named = isinstance(turn, dict) and isinstance(turn.get("id"), str) and turn["id"] != ""
         if not isinstance(result, dict) or (not steer and not named):
             await self.emit({"type": "exit", "detail": f"unusable answer to {method}"})  # a success that names no turn
             raise Uncertain(method)
-        if not steer and turn["id"] not in self.finished:  # it may have run to completion before this answer was read
+        # Only this answer ties a turn to the send. A completion read before it was held: the one naming this turn
+        # means it ran to completion before its answer was read, and every other one is dropped (R6).
+        if not steer and turn["id"] in held:
+            await self._end(turn["id"])
+        elif not steer:
             self.turn_id = turn["id"]
 
     async def interrupt(self):
@@ -114,25 +122,29 @@ class CodexAdapter:
         params = params if isinstance(params, dict) else {}
         item = params.get("item") if isinstance(params.get("item"), dict) else {}
         turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
-        if method == "turn/started" and isinstance(turn.get("id"), str) and turn["id"] not in ("", *self.finished):
-            self.turn_id = turn["id"]
+        if method == "turn/started":
+            pass  # names no turn: only the turn/start answer does, matched to its request (R6)
         elif method == "turn/completed":
             done = turn.get("id")
-            # Only the current turn ends here, or, with none named yet, the one whose turn/start answer is still to
-            # come, which then stays retired. Any other completion is stale and leaves the current turn alone (R4).
-            if not isinstance(done, str) or not done or done in self.finished or self.turn_id not in (None, done):
-                return
-            self.finished.add(done)
-            self.turn_id, reply, self.reply = None, self.reply, None
-            if reply:
-                await self.emit({"type": "text", "text": reply})
-            await self.emit({"type": "state", "state": "idle"})
+            if self.turn_id and done == self.turn_id:
+                await self._end(done)
+            elif self.held is not None:
+                self.held.append(done)  # no turn is named yet: kept until the turn/start answer names one (R6)
+            # any other completion names no turn of this launch's: stale, and nothing changes (R4)
         elif method == "item/started" and isinstance(item.get("id"), str):
             self.items[item["id"]] = item  # a fileChange approval names its item; the item has the paths
         elif method == "item/completed":
             await self._completed(item)
         else:
             await self.emit({"type": "raw", "event": {"method": method, "params": params}})
+
+    async def _end(self, turn):
+        """The turn this launch runs is over: its reply is published once, and the agent is idle."""
+        self.finished.add(turn)
+        self.turn_id, reply, self.reply = None, self.reply, None
+        if reply:
+            await self.emit({"type": "text", "text": reply})
+        await self.emit({"type": "state", "state": "idle"})
 
     async def _completed(self, item):
         kind = item.get("type")

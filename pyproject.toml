@@ -3,7 +3,7 @@ name = "agent-room"
 version = "0.1.0"
 description = "Local hub where native coding-agent CLIs talk, share reasoning and ask one human for permission."
 requires-python = ">=3.12"
-dependencies = ["mcp>=2.3,<3"]
+dependencies = ["jsonschema>=4.26,<5", "mcp>=2.3,<3"]
 
 [tool.uv]
 package = false

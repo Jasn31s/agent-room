@@ -460,19 +460,29 @@ CASES = [
     # --- M2 remediation 2 (M2_REMEDIATION_2.md): the reverification's five failures
     ("R1a", "adapters.jsonrpc", "and not fut.done() for rid, fut in self._pending.items())", "for rid, fut in self._pending.items())"),
     ("R1b", "adapters.acp", 'if not self.rpc.waiting("session/prompt"):', "if not self.prompts:"),
-    ("R2a", "adapters.codex", 'if not steer and turn["id"] not in self.finished:', "if not steer:"),
-    ("R2b", "adapters.codex", "self.finished.add(done)", "pass"),
-    ("R3a", "adapters.acp", "if kind in TURN_UPDATES and not usable(kind, update):", "if False:"),
+    ("R2a", "adapters.codex", 'if not steer and turn["id"] in held:', "if False:"),  # moved (R6): a held completion
+    ("R2b", "adapters.codex", "self.finished.add(turn)", "pass"),                     # moved (R6): into _end
+    ("R3a", "adapters.acp", "if kind in TURN_UPDATES and not NOTIFICATION.is_valid(params):", "if False:"),  # moved (R7)
     ("R3b", "adapters.acp", 'prompt.result().get("stopReason") in STOP_REASONS:', 'isinstance(prompt.result().get("stopReason"), str):'),
     ("R3c", "adapters.codex", ' and turn["id"] != ""', ""),
     # --- M2_REVERIFICATION_2.md (audit/m2-independent at 7f22802): the two blockers
-    ("R4a", "adapters.codex", " or done in self.finished", ""),
-    ("R4b", "adapters.codex", " or self.turn_id not in (None, done)", ""),
-    ("R5a", "adapters.acp", "return isinstance(block, str) and block in CONTENT and texts(content, *CONTENT[block])",
-     "return isinstance(block, str)"),
-    ("R5b", "adapters.acp", 'texts(e, "content") and all(e.get(k) in v for k, v in PLAN.items())', "True"),
-    ("R5c", "adapters.acp", 'return texts(resource, "uri") and (texts(resource, "text") or texts(resource, "blob"))',
-     "return True"),
+    # R4 and R5 follow the round-4 rewrite (M2_REMEDIATION_4.md): each still undoes its round-3 correction
+    ("R4a", "adapters.codex", 'if not steer and turn["id"] in held:', "if not steer and held:"),
+    ("R4b", "adapters.codex", "if self.turn_id and done == self.turn_id:", "if self.turn_id and isinstance(done, str):"),
+    ("R5a", "adapters.acp", "not NOTIFICATION.is_valid(params)",
+     'not NOTIFICATION.is_valid(params) and not (isinstance(update.get("content"), dict) and '
+     'isinstance(update["content"].get("type"), str))'),
+    ("R5b", "adapters.acp", "not NOTIFICATION.is_valid(params)", 'not NOTIFICATION.is_valid(params) and kind != "plan"'),
+    ("R5c", "adapters.acp", "not NOTIFICATION.is_valid(params)",
+     'not NOTIFICATION.is_valid(params) and not (isinstance(update.get("content"), dict) and '
+     'update["content"].get("type") == "resource")'),
+    # --- M2_REVERIFICATION_3.md (audit/m2-independent at dfe17fd): the two blockers
+    ("R6a", "adapters.codex", "self.held.append(done)", "await self._end(done)"),
+    ("R6b", "adapters.codex", 'if method == "turn/started":\n            pass', 'if method == "turn/started":\n            self.turn_id = turn.get("id")'),
+    ("R7a", "adapters.acp", "not NOTIFICATION.is_valid(params)",
+     'not NOTIFICATION.is_valid(params) and not isinstance(update.get("toolCallId"), str)'),
+    ("R7b", "adapters.acp", 'if self.updated in done and self.rpc.waiting("session/prompt"):', "if self.updated in done:"),
+    ("R7c", "adapters.acp", "if reply and not (refused and self.acknowledging):", "if reply:"),
 ]
 UNMUTATED = ("-", "hub", "import asyncio", "import asyncio")  # the control: nothing changed, so nothing may fail
 SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.remediation_m1",

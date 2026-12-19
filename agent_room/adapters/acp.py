@@ -6,8 +6,13 @@ which no ACP message confirms (M2_IMPLEMENTATION.md and M2_REMEDIATION.md, assum
 prompt runs at a time, so an update can belong to no other: a steer waits for idle (§4).
 """
 import asyncio
+import hashlib
+import json
 import logging
 import sys
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
 
 from . import child_env, loopback
 from .jsonrpc import JsonRpc, RpcError
@@ -21,29 +26,18 @@ TURN_UPDATES = ("agent_message_chunk", "agent_thought_chunk", "tool_call", "tool
 STOP_REASONS = ("end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled")  # StopReason of the pinned schema
 KINDS = {"execute": "command", "edit": "file_change", "delete": "file_change", "move": "file_change",
          "read": "file_read", "search": "file_read", "fetch": "network"}
-CONTENT = {"text": ("text",), "image": ("data", "mimeType"), "audio": ("data", "mimeType"),
-           "resource_link": ("name", "uri")}  # ContentBlock kinds of the pinned schema and their required text fields
-PLAN = {"priority": ("high", "medium", "low"), "status": ("pending", "in_progress", "completed")}  # of a PlanEntry
+SCHEMA_SHA256 = "20733502ca057586f264ace225f4ce8145fbf2ad7eeef7634cdd09bc86223fd2"  # schema/v1 of @agentclientprotocol/sdk 2.15.0
 
 
-def texts(value, *fields):
-    return isinstance(value, dict) and all(isinstance(value.get(f), str) for f in fields)
+def _notification_validator():
+    """A validator of session/update params against the vendored, pinned ACP schema: only a valid update is evidence."""
+    schema = (Path(__file__).parent / "acp_schema.json").read_bytes()
+    if hashlib.sha256(schema).hexdigest() != SCHEMA_SHA256:
+        raise RuntimeError("the vendored ACP schema is not the pinned one")
+    return Draft202012Validator({"$defs": json.loads(schema)["$defs"], "$ref": "#/$defs/SessionNotification"})
 
 
-def usable(kind, update):
-    """Whether a turn update has what the pinned schema requires of its kind, down to its content block or plan
-    entries; only such an update is evidence (R3, R5)."""
-    if kind in ("agent_message_chunk", "agent_thought_chunk"):
-        content = update.get("content")
-        block = content.get("type") if isinstance(content, dict) else None
-        if block == "resource":  # embedded contents: text or binary, each with its uri
-            resource = content.get("resource")
-            return texts(resource, "uri") and (texts(resource, "text") or texts(resource, "blob"))
-        return isinstance(block, str) and block in CONTENT and texts(content, *CONTENT[block])
-    if kind in ("tool_call", "tool_call_update"):
-        return isinstance(update.get("toolCallId"), str) and (kind == "tool_call_update" or isinstance(update.get("title"), str))
-    return kind == "plan" and isinstance(update.get("entries"), list) and all(
-        texts(e, "content") and all(e.get(k) in v for k, v in PLAN.items()) for e in update["entries"])
+NOTIFICATION = _notification_validator()
 
 
 def classify(kind):
@@ -62,6 +56,7 @@ class AcpAdapter:
     def __init__(self, binary, run, config_dir, cwd):
         self.binary, self.run, self.config_dir, self.cwd = binary, run, config_dir, cwd
         self.child = self.rpc = self.session = self.mode_id = self.updated = None
+        self.acknowledging = False  # a send waits for its prompt's first update or answer
         self.prompts, self.asking, self.kinds, self.reply = set(), set(), {}, []
 
     def expected_config(self, mode):
@@ -104,13 +99,19 @@ class AcpAdapter:
             raise NotRunning("the CLI is not running")
         if self.prompts:
             raise RuntimeError("a prompt is running; ACP cannot acknowledge a second one, so it waits for idle")
-        self.updated = asyncio.get_running_loop().create_future()
+        self.updated, self.acknowledging = asyncio.get_running_loop().create_future(), True
         prompt = asyncio.create_task(self._prompt({"sessionId": self.session, "prompt": [{"type": "text", "text": text}]}))
         self.prompts.add(prompt)  # before any line can arrive: an update finds the prompt it belongs to
         prompt.add_done_callback(lambda task: task.cancelled() or task.exception())  # its outcome is read here or not at all
         done, _ = await asyncio.wait([prompt, self.updated], timeout=self.ACK_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
-        if self.updated in done:
+        self.acknowledging = False
+        if self.updated in done and self.rpc.waiting("session/prompt"):
             return  # accepted, by inference: unconfirmed until tier 3
+        if self.updated in done:  # the answer was read as well, before this send resumed: a refusal wins (R7)
+            await asyncio.wait([prompt])
+            if isinstance(prompt.exception(), RpcError):
+                raise prompt.exception()
+            return
         if prompt in done and isinstance(prompt.exception(), (NotRunning, RpcError)):
             raise prompt.exception()  # nothing was written, or the agent refused the prompt before any update
         if prompt in done and prompt.exception() is None and isinstance(prompt.result(), dict) \
@@ -120,13 +121,17 @@ class AcpAdapter:
         raise Uncertain("session/prompt")
 
     async def _prompt(self, params):
+        refused = True  # until a result is read
         try:
-            return await self.rpc.call("session/prompt", params)
+            answer = await self.rpc.call("session/prompt", params)
+            refused = False
+            return answer
         finally:
             self.prompts.discard(asyncio.current_task())
             if not self.prompts and self.rpc.closed is None:  # the last prompt is answered: the turn is over
                 reply, self.reply = "".join(self.reply), []
-                if reply:
+                # refused before its send resumed, the message goes back to the queue: its text is no reply (R7)
+                if reply and not (refused and self.acknowledging):
                     await self.emit({"type": "text", "text": reply})
                 await self.emit({"type": "state", "state": "idle"})
 
@@ -160,8 +165,8 @@ class AcpAdapter:
             return
         if not self.rpc.waiting("session/prompt"):
             return  # history that session/load replays, or output after the prompt was answered: no prompt's (B2, R1)
-        if kind in TURN_UPDATES and not usable(kind, update):
-            return  # malformed: neither evidence nor content; the prompt waits for a valid answer (R3)
+        if kind in TURN_UPDATES and not NOTIFICATION.is_valid(params):
+            return  # not valid by the pinned schema: neither evidence nor content; the prompt waits for its answer (R3, R7)
         if kind in TURN_UPDATES and self.updated and not self.updated.done():
             self.updated.set_result(None)
         if kind == "agent_message_chunk":

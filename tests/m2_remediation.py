@@ -13,6 +13,12 @@ b1960e6). Each frame grouping must give the same outcome, whether the CLI writes
 Class Reverification2: the two blockers of the second reverification (M2_REVERIFICATION_2.md, audit/m2-independent
 at 7f22802). R4: a Codex completion of an older turn leaves the current one. R5: an ACP update without what the
 pinned schema requires of its kind acknowledges nothing, so a refused message stays queued across a hub restart.
+
+Class Reverification3: the two blockers of the third reverification (M2_REVERIFICATION_3.md, audit/m2-independent
+at dfe17fd), from its independent probes A and B. R6: only the turn/start answer names a Codex turn; a completion read
+before it is held, and ends the turn only if it names that turn, also on a resumed thread whose adapter has retired
+nothing; a peer message waits for the real completion. R7: only an ACP update valid by the pinned schema is evidence,
+and a refusal read before the send resumes wins over it.
 """
 import asyncio
 import json
@@ -240,8 +246,8 @@ class Reverification(M2Case):
                 agent_id = await self.launch(name, provider, prompt, *steps, ping, pong)
                 await self.hub.post(self.room, None, name, "one")
                 launch = self.hub.launches[agent_id]
-                await until(lambda: self.failures(agent_id) or self.state(agent_id) == "stopped" or
-                            self.report(agent_id)["done"] == self.steps(agent_id) and launch.delivery.done())
+                await until(lambda: self.failures(agent_id) or (self.state(agent_id) == "stopped" if stopped else
+                            self.report(agent_id)["done"] == self.steps(agent_id) and launch.delivery.done()))
                 self.assertEqual(self.failures(agent_id), [])
                 self.assertEqual(self.rows(agent_id), (["queued"], []))  # offered again at the next opportunity
                 self.assertEqual(self.state(agent_id), "stopped" if stopped else "idle")
@@ -364,6 +370,170 @@ class Reverification2(M2Case):
                 self.assertEqual((self.rows(agent_id), self.state(agent_id)), ((["delivered"], []), "running"))
                 await self.made[f"g{n}"].interrupt()
                 self.assertEqual(await self.finish(agent_id), (["delivered"], []))
+                await self.hub.stop_agent(agent_id)
+
+
+def started(turn):
+    return {"method": "turn/started", "params": {"threadId": "thr_demo", "turn": {"id": turn}}}
+
+
+def agent_message(turn, text):
+    return {"method": "item/completed", "params": {"threadId": "thr_demo", "turnId": turn, "item": {
+        "type": "agentMessage", "id": f"msg_{turn}", "text": text}}}
+
+
+PEER = '<room-message id="m_[0-9]+" from="peer" role="agent" at="[^"]+">\nPEER\n</room-message>'
+peer_turn = [{"recv": {"jsonrpc": "2.0", "id": "*", "method": "turn/start", "params": {"threadId": "thr_demo", "input": [
+                 {"type": "text", "text": {"$re": PEER}}], "summary": "auto"}}},  # the peer message, as a new turn
+             {"send": {"id": "$id", "result": {"turn": {"id": "t3", "status": "inProgress", "items": []}}}},
+             {"send": completed("t3")}, ping, pong]
+
+
+class Reverification3(M2Case):
+    rows, settled, finish, restart = Remediation.rows, Remediation.settled, Remediation.finish, Remediation.restart
+
+    async def resumed(self, name):
+        """A Codex agent whose first launch ran t1 to completion, then a hub restart: its next start resumes thr_demo
+        with a fresh adapter that has retired no turn."""
+        agent_id = await self.launch(name, "codex", prompt, lines(*named("t1", 3)), ping, pong, lines(completed("t1")),
+                                     ping, pong)  # t1 is named, then completed: the setup needs no fast completion
+        await self.hub.post(self.room, None, name, "one")
+        self.assertEqual(await self.finish(agent_id), (["delivered"], []))
+        self.assertIn("t1", self.made[name].finished)
+        await self.restart()
+        self.assertFalse(self.hub.launches)
+        return agent_id
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.peer, _ = self.hub.create_agent(self.room, "peer", "claude", "sim", "strict")  # never started: it only posts
+
+    async def test_r6_a_completion_read_before_codex_names_the_turn_never_ends_another(self):
+        old, replay = completed("t1"), started("t1")  # what t1 sent, replayed after the resume
+        missing = completed("t1")
+        del missing["params"]["turn"]["id"]
+        answer, start = named("t2", 3)
+        item = agent_message("t2", "SECOND")
+        interrupt = {"recv": {"jsonrpc": "2.0", "id": "*", "method": "turn/interrupt",
+                              "params": {"threadId": "thr_demo", "turnId": "t2"}}}
+        cases = {"control": [answer, start, item], "named": [answer, start, item, old],
+                 "missing": [answer, start, item, missing], "pending": [old, answer, start, item],
+                 "answered": [answer, item, old, start], "replayed": [replay, old, answer, start, item]}
+        for case, frames in cases.items():
+            for grouping, writes in grouped(*frames):
+                name = case + grouping
+                with self.subTest(case=name):
+                    agent_id = await self.resumed(name)
+                    tail = [interrupt, {"send": {"id": "$id", "result": {}}},  # t2 completes twice: published once
+                            lines(completed("t2", "interrupted"), completed("t2", "interrupted")), *peer_turn]
+                    self.script(agent_id, prompt, *writes, ping, pong, *tail)
+                    await self.hub.start_agent(agent_id)
+                    adapter = self.made[name]
+                    self.assertEqual((adapter.thread_id, adapter.finished), ("thr_demo", set()))
+                    await self.hub.post(self.room, None, name, "two")
+                    await until(lambda: self.failures(agent_id) or self.report(agent_id)["done"] == self.steps(agent_id)
+                                - len(tail) and self.hub.launches[agent_id].delivery.done())
+                    self.assertEqual(self.failures(agent_id), [])  # the reader has read every frame up to the ping
+                    with self.subTest(check="running"):  # t2 is the turn, its reply buffered, the agent running
+                        self.assertEqual((adapter.turn_id, adapter.reply, "t2" in adapter.finished, self.state(agent_id),
+                                          self.rows(agent_id)), ("t2", "SECOND", False, "running", (["delivered"] * 2, [])))
+                    with self.subTest(check="peer"):
+                        launch = self.hub.launches[agent_id]
+                        await self.hub.post(self.room, self.peer, name, "PEER")  # t2 runs: a peer message waits
+                        await until(lambda: launch.delivery.done())
+                        self.assertEqual((self.rows(agent_id), self.failures(agent_id)),
+                                         ((["delivered", "delivered", "queued"], []), []))
+                        await asyncio.wait_for(adapter.interrupt(), 3)  # the fake asserts no turn/start came before it
+                        # t2's real completion publishes SECOND once; then the peer message goes out as turn t3
+                        self.assertEqual(await self.finish(agent_id), (["delivered"] * 3, ["SECOND"]))
+                    await self.hub.stop_agent(agent_id)
+
+    async def test_r6_a_resumed_turn_answered_after_its_own_completion_still_ends(self):
+        item = agent_message("t2", "SECOND")
+        answer, start = named("t2", 3)
+        for case, frames in {"early": [item, completed("t2"), answer, start],
+                             "quick": [answer, start, item, completed("t2")]}.items():
+            for grouping, writes in grouped(*frames):
+                name = case + grouping
+                with self.subTest(case=name):
+                    agent_id = await self.resumed(name)
+                    self.script(agent_id, prompt, *writes, ping, pong, *peer_turn)
+                    await self.hub.start_agent(agent_id)
+                    adapter = self.made[name]
+                    await self.hub.post(self.room, None, name, "two")
+                    await until(lambda: self.failures(agent_id) or self.report(agent_id)["done"] == self.steps(agent_id)
+                                - len(peer_turn) and self.state(agent_id) == "idle" and self.hub.launches[agent_id].delivery.done())
+                    self.assertEqual((adapter.turn_id, "t2" in adapter.finished, self.rows(agent_id)),
+                                     (None, True, (["delivered"] * 2, ["SECOND"])))
+                    with self.assertRaisesRegex(RuntimeError, "no turn to interrupt"):
+                        await adapter.interrupt()
+                    await self.hub.post(self.room, self.peer, name, "PEER")  # idle: the peer message is a new turn
+                    self.assertEqual(await self.finish(agent_id), (["delivered"] * 3, ["SECOND"]))
+                    await self.hub.stop_agent(agent_id)
+
+    async def test_r7_only_a_schema_valid_update_acknowledges_and_a_refusal_read_wins(self):
+        refusal = {"jsonrpc": "2.0", "id": 4, "error": {"code": -32602, "message": "invalid prompt"}}
+        text = {"type": "text", "text": "PARTIAL"}
+        # (case, the update, whether it is valid by the pinned schema)
+        cases = [("absent", update(sessionUpdate="tool_call_update", status="bogus"), False),
+                 ("bad", update(sessionUpdate="tool_call_update", toolCallId="i", status="bogus"), False),  # the audit's
+                 ("annotated", update(sessionUpdate="agent_message_chunk", content={**text, "annotations": 7}), False),
+                 ("plan", update(sessionUpdate="plan", entries=[{}]), False),  # R5's, apart as well: a refusal read
+                 ("resource", update(sessionUpdate="agent_message_chunk",       # with an update now wins either way
+                                     content={"type": "resource", "resource": {"text": "x"}}), False),
+                 ("minimal", update(sessionUpdate="tool_call_update", toolCallId="i"), True),
+                 ("text", update(sessionUpdate="agent_message_chunk", content=text), True)]
+        agents = []
+        for case, frame, valid in cases:
+            for grouping, steps in grouped(frame, refusal):
+                name = case + grouping
+                with self.subTest(case=name):
+                    agent_id = await self.launch(name, "antigravity", prompt, *steps, ping, pong)
+                    first = await self.hub.post(self.room, None, name, "FIRST")
+                    # a valid update read before the refusal acknowledged the prompt; read with it, the refusal wins
+                    acknowledged = valid and grouping == "apart"
+                    # its text is published only if the message stays delivered; requeued, it is no reply
+                    published = ["PARTIAL"] if acknowledged and case == "text" else []
+                    agents.append((name, agent_id, first, acknowledged, published))  # retried after the restart anyway
+                    self.assertEqual(await self.finish(agent_id), (["delivered" if acknowledged else "queued"], published))
+                    self.assertEqual(self.q("SELECT COUNT(*) FROM events WHERE agent_id=? AND type='tool'", agent_id)[0][0], 0)
+                    await self.hub.stop_agent(agent_id)
+        await self.restart()
+        for name, agent_id, first, acknowledged, published in agents:  # what was refused survives the restart and goes out again
+            with self.subTest(retry=name):
+                self.assertEqual([r["body"] for r in self.hub._queued(agent_id)], [] if acknowledged else ["FIRST"])
+                second = await self.hub.post(self.room, None, name, "SECOND")
+                envelope = '<room-message id="m_{}" [^>]*>\n{}\n</room-message>'
+                offered = ("" if acknowledged else envelope.format(first, "FIRST") + "\n\n") + envelope.format(second, "SECOND")
+                self.script(agent_id, prompt, chunk("RETRY"), end, ping, pong, text={"$re": offered})
+                await self.hub.start_agent(agent_id)  # the fake asserts what is offered
+                self.assertEqual(await self.finish(agent_id), (["delivered"] * 2, [*published, "RETRY"]))
+                await self.hub.stop_agent(agent_id)
+
+    async def test_r7_every_schema_valid_kind_still_acknowledges(self):
+        cancel = {"recv": {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "sess_demo"}}}
+        cancelled = {"send": {"jsonrpc": "2.0", "id": "$id:session/prompt", "result": {"stopReason": "cancelled"}}}
+        blocks = [{"type": "text", "text": "OK"}, {"type": "image", "data": "AA==", "mimeType": "image/png"},
+                  {"type": "audio", "data": "AA==", "mimeType": "audio/wav"},
+                  {"type": "resource_link", "name": "a", "uri": "file:///a"},
+                  {"type": "resource", "resource": {"uri": "file:///a", "text": "x"}},
+                  {"type": "resource", "resource": {"uri": "file:///a", "blob": "AA=="}}]
+        good = [update(sessionUpdate=kind, content=b) for kind in ("agent_message_chunk", "agent_thought_chunk") for b in blocks]
+        good += [update(sessionUpdate="plan", entries=[{"content": f"{p} {s}", "priority": p, "status": s}
+                                                       for p in ("high", "medium", "low")
+                                                       for s in ("pending", "in_progress", "completed")]),
+                 update(sessionUpdate="plan", entries=[]),
+                 update(sessionUpdate="tool_call", toolCallId="i", title="read a file"),
+                 update(sessionUpdate="tool_call_update", toolCallId="i")]  # the minimal tool update
+        for n, ok in enumerate(good):
+            with self.subTest(update=ok["params"]["update"]):
+                agent_id = await self.launch(f"v{n}", "antigravity", prompt, {"send": ok}, cancel, cancelled)
+                await self.hub.post(self.room, None, f"v{n}", "one")
+                await until(lambda: self.failures(agent_id) or self.hub.launches[agent_id].delivery.done())
+                # the prompt is unanswered (the fake waits for the cancel), so only the update can have acknowledged it
+                self.assertEqual((self.rows(agent_id), self.state(agent_id)), ((["delivered"], []), "running"))
+                await self.made[f"v{n}"].interrupt()
+                self.assertEqual(await self.finish(agent_id), (["delivered"], ["OK"] if n == 0 else []))
                 await self.hub.stop_agent(agent_id)
 
 
