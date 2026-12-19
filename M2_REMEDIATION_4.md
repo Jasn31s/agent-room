@@ -1,5 +1,12 @@
 # M2 remediation 4: the two blockers of the third reverification (AC-4, AC-6)
 
+> **Partly superseded by [M2_REMEDIATION_4B.md](M2_REMEDIATION_4B.md).**
+> - **Withdrawn:** the rule that a refusal read in the same chunk wins over an acknowledgement, the suppression of such
+>   a prompt's text, and mutation cases `R7b` and `R7c`. ACP acknowledgement is now decided by line order, and probe B
+>   passes all six subtests.
+> - **Extended:** Codex items are now tied to their turn as well.
+> - **Unchanged:** the rest of this report is the record of round 4 at `807b138` and `d3861ae`.
+
 Status: correction on branch `claude/loving-bell-ttkwly`, 2026-12-19. It answers the HOLD in
 [M2_REVERIFICATION_3.md](https://github.com/smalllimez-oss/agent-room/blob/dfe17fd/M2_REVERIFICATION_3.md)
 (`audit/m2-independent` at `dfe17fd`), which reverified `d3d135b`. The audit branch is unchanged. Nothing is merged
