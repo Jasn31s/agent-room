@@ -18,7 +18,8 @@ Class Reverification3: the two blockers of the third reverification (M2_REVERIFI
 at dfe17fd), from its independent probes A and B. R6: only the turn/start answer names a Codex turn; a completion read
 before it is held, and ends the turn only if it names that turn, also on a resumed thread whose adapter has retired
 nothing; a peer message waits for the real completion. R7: only an ACP update valid by the pinned schema is evidence,
-and a refusal read before the send resumes wins over it.
+and line order decides: such an update read before the prompt's answer acknowledges it, even if the answer is a
+refusal, in every grouping. R9 (M2_REMEDIATION_4B.md): a Codex item acts only for the turn it names.
 """
 import asyncio
 import json
@@ -59,6 +60,13 @@ class Remediation(M2Case):
         await until(lambda: self.failures(agent_id) or self.settled(agent_id))
         self.assertEqual(self.failures(agent_id), [])
         return self.rows(agent_id)
+
+    async def read_through(self, agent_id, rest=0):
+        """Wait until the fake has run all but its last `rest` steps and the delivery is over, then assert directly: a
+        state that never comes fails at once instead of in a poll (R2a)."""
+        await until(lambda: self.failures(agent_id) or self.report(agent_id)["done"] == self.steps(agent_id) - rest
+                    and self.hub.launches[agent_id].delivery.done())
+        self.assertEqual(self.failures(agent_id), [])
 
     async def restart(self):
         await self.hub.close()
@@ -190,7 +198,7 @@ def grouped(*frames):
 
 
 class Reverification(M2Case):
-    rows, settled, finish = Remediation.rows, Remediation.settled, Remediation.finish
+    rows, settled, finish, read_through = Remediation.rows, Remediation.settled, Remediation.finish, Remediation.read_through
 
     async def test_r1_acp_output_after_the_prompt_is_answered_is_no_part_of_it(self):
         refusal = {"jsonrpc": "2.0", "id": 4, "error": {"code": -32602, "message": "invalid prompt"}}
@@ -223,9 +231,8 @@ class Reverification(M2Case):
                 agent_id = await self.launch(name, "codex", prompt, *steps, ping, pong, prompt, *second)
                 adapter = self.made[name]
                 await self.hub.post(self.room, None, name, "one")
-                await until(lambda: self.failures(agent_id) or self.report(agent_id)["done"] == self.steps(agent_id) - 7
-                            and self.state(agent_id) == "idle" and self.hub.launches[agent_id].delivery.done())
-                self.assertIsNone(adapter.turn_id)  # t1 is over, whatever the order the lines were read in
+                await self.read_through(agent_id, 7)
+                self.assertEqual((adapter.turn_id, self.state(agent_id)), (None, "idle"))  # t1 is over, in either order
                 await self.hub.post(self.room, None, name, "two")
                 await until(lambda: self.failures(agent_id) or self.report(agent_id)["done"] >= self.steps(agent_id) - 6)
                 with self.assertRaisesRegex(RuntimeError, "no turn to interrupt"):  # t2 not named yet; t1 is retired
@@ -274,6 +281,7 @@ def update(**fields):
 
 class Reverification2(M2Case):
     rows, settled, finish, restart = Remediation.rows, Remediation.settled, Remediation.finish, Remediation.restart
+    read_through = Remediation.read_through
 
     async def test_r4_an_older_codex_completion_leaves_the_current_turn(self):
         item = {"method": "item/completed", "params": {"threadId": "thr_demo", "turnId": "t2", "item": {
@@ -316,8 +324,9 @@ class Reverification2(M2Case):
                 agent_id = await self.launch(grouping, "codex", prompt, *steps, ping, pong)
                 adapter = self.made[grouping]
                 await self.hub.post(self.room, None, grouping, "one")
-                self.assertEqual(await self.finish(agent_id), (["delivered"], []))
-                self.assertEqual((adapter.turn_id, "t1" in adapter.finished), (None, True))
+                await self.read_through(agent_id)
+                self.assertEqual((self.rows(agent_id), self.state(agent_id), adapter.turn_id, "t1" in adapter.finished),
+                                 ((["delivered"], []), "idle", None, True))
                 with self.assertRaisesRegex(RuntimeError, "no turn to interrupt"):
                     await adapter.interrupt()
                 await self.hub.stop_agent(agent_id)
@@ -391,6 +400,7 @@ peer_turn = [{"recv": {"jsonrpc": "2.0", "id": "*", "method": "turn/start", "par
 
 class Reverification3(M2Case):
     rows, settled, finish, restart = Remediation.rows, Remediation.settled, Remediation.finish, Remediation.restart
+    read_through = Remediation.read_through
 
     async def resumed(self, name):
         """A Codex agent whose first launch ran t1 to completion, then a hub restart: its next start resumes thr_demo
@@ -408,18 +418,13 @@ class Reverification3(M2Case):
         await super().asyncSetUp()
         self.peer, _ = self.hub.create_agent(self.room, "peer", "claude", "sim", "strict")  # never started: it only posts
 
-    async def test_r6_a_completion_read_before_codex_names_the_turn_never_ends_another(self):
-        old, replay = completed("t1"), started("t1")  # what t1 sent, replayed after the resume
-        missing = completed("t1")
-        del missing["params"]["turn"]["id"]
-        answer, start = named("t2", 3)
-        item = agent_message("t2", "SECOND")
+    async def turn_two(self, frames):
+        """Each grouping of `frames` as what Codex writes for turn t2 on the resumed thread; then t2 must be the running
+        turn with SECOND buffered and nothing of t1's stored, a peer message must wait for t2's real completion, and
+        that completion must publish SECOND once before the peer message goes out as turn t3."""
         interrupt = {"recv": {"jsonrpc": "2.0", "id": "*", "method": "turn/interrupt",
                               "params": {"threadId": "thr_demo", "turnId": "t2"}}}
-        cases = {"control": [answer, start, item], "named": [answer, start, item, old],
-                 "missing": [answer, start, item, missing], "pending": [old, answer, start, item],
-                 "answered": [answer, item, old, start], "replayed": [replay, old, answer, start, item]}
-        for case, frames in cases.items():
+        for case, frames in frames.items():
             for grouping, writes in grouped(*frames):
                 name = case + grouping
                 with self.subTest(case=name):
@@ -431,12 +436,12 @@ class Reverification3(M2Case):
                     adapter = self.made[name]
                     self.assertEqual((adapter.thread_id, adapter.finished), ("thr_demo", set()))
                     await self.hub.post(self.room, None, name, "two")
-                    await until(lambda: self.failures(agent_id) or self.report(agent_id)["done"] == self.steps(agent_id)
-                                - len(tail) and self.hub.launches[agent_id].delivery.done())
-                    self.assertEqual(self.failures(agent_id), [])  # the reader has read every frame up to the ping
+                    await self.read_through(agent_id, len(tail))  # the reader has read every frame up to the ping
                     with self.subTest(check="running"):  # t2 is the turn, its reply buffered, the agent running
                         self.assertEqual((adapter.turn_id, adapter.reply, "t2" in adapter.finished, self.state(agent_id),
-                                          self.rows(agent_id)), ("t2", "SECOND", False, "running", (["delivered"] * 2, [])))
+                                          self.rows(agent_id), self.q("SELECT COUNT(*) FROM messages WHERE kind='reasoning'"
+                                                                      " AND sender_agent_id=?", agent_id)[0][0]),
+                                         ("t2", "SECOND", False, "running", (["delivered"] * 2, []), 0))
                     with self.subTest(check="peer"):
                         launch = self.hub.launches[agent_id]
                         await self.hub.post(self.room, self.peer, name, "PEER")  # t2 runs: a peer message waits
@@ -447,6 +452,39 @@ class Reverification3(M2Case):
                         # t2's real completion publishes SECOND once; then the peer message goes out as turn t3
                         self.assertEqual(await self.finish(agent_id), (["delivered"] * 3, ["SECOND"]))
                     await self.hub.stop_agent(agent_id)
+
+    async def test_r6_a_completion_read_before_codex_names_the_turn_never_ends_another(self):
+        old, replay = completed("t1"), started("t1")  # what t1 sent, replayed after the resume
+        missing = completed("t1")
+        del missing["params"]["turn"]["id"]
+        answer, start = named("t2", 3)
+        item = agent_message("t2", "SECOND")
+        await self.turn_two({"control": [answer, start, item], "named": [answer, start, item, old],
+                             "missing": [answer, start, item, missing], "pending": [old, answer, start, item],
+                             "answered": [answer, item, old, start], "replayed": [replay, old, answer, start, item]})
+
+    async def test_r9_an_item_of_an_older_turn_never_changes_the_reply(self):
+        answer, start = named("t2", 3)
+        item, stale = agent_message("t2", "SECOND"), agent_message("t1", "STALE")  # STALE: t1's, replayed after the resume
+        thought = {"method": "item/completed", "params": {"threadId": "thr_demo", "turnId": "t1", "item": {
+            "type": "reasoning", "id": "rs_t1", "summary": ["OLD"]}}}
+        await self.turn_two({"after": [answer, start, item, stale, thought], "before": [stale, thought, answer, start, item],
+                             "answered": [answer, item, stale, thought, start]})
+
+    async def test_r9_a_read_only_violation_is_reported_whatever_turn_it_names(self):
+        change = {"method": "item/completed", "params": {"threadId": "thr_demo", "turnId": "t0", "item": {
+            "type": "fileChange", "id": "fc_0", "status": "completed", "changes": [{"path": "/w/a.py", "kind": "update"}]}}}
+        after = agent_message("t1", "AFTER")  # t1's own, after the change: buffered only if the launch went on
+        for case, frames in {"named": [*named("t1", 3), change, after], "pending": [change, *named("t1", 3), after]}.items():
+            for grouping, writes in grouped(*frames):
+                name = case + grouping
+                with self.subTest(case=name):  # the item names no turn of this launch's: a violation all the same (§9)
+                    agent_id = await self.launch(name, "codex", prompt, *writes, mode="read-only")
+                    adapter = self.made[name]
+                    await self.hub.post(self.room, None, name, "one")
+                    await until(lambda: self.failures(agent_id) or self.state(agent_id) == "refused" or adapter.reply)
+                    self.assertEqual((self.failures(agent_id), self.hub.agent(agent_id)["state_reason"]),
+                                     ([], "unsupervised action: a file was changed in read-only mode"))
 
     async def test_r6_a_resumed_turn_answered_after_its_own_completion_still_ends(self):
         item = agent_message("t2", "SECOND")
@@ -461,26 +499,25 @@ class Reverification3(M2Case):
                     await self.hub.start_agent(agent_id)
                     adapter = self.made[name]
                     await self.hub.post(self.room, None, name, "two")
-                    await until(lambda: self.failures(agent_id) or self.report(agent_id)["done"] == self.steps(agent_id)
-                                - len(peer_turn) and self.state(agent_id) == "idle" and self.hub.launches[agent_id].delivery.done())
-                    self.assertEqual((adapter.turn_id, "t2" in adapter.finished, self.rows(agent_id)),
-                                     (None, True, (["delivered"] * 2, ["SECOND"])))
+                    await self.read_through(agent_id, len(peer_turn))
+                    self.assertEqual((adapter.turn_id, "t2" in adapter.finished, self.state(agent_id), self.rows(agent_id)),
+                                     (None, True, "idle", (["delivered"] * 2, ["SECOND"])))
                     with self.assertRaisesRegex(RuntimeError, "no turn to interrupt"):
                         await adapter.interrupt()
                     await self.hub.post(self.room, self.peer, name, "PEER")  # idle: the peer message is a new turn
                     self.assertEqual(await self.finish(agent_id), (["delivered"] * 3, ["SECOND"]))
                     await self.hub.stop_agent(agent_id)
 
-    async def test_r7_only_a_schema_valid_update_acknowledges_and_a_refusal_read_wins(self):
+    async def test_r7_a_schema_valid_update_read_before_the_answer_acknowledges(self):
         refusal = {"jsonrpc": "2.0", "id": 4, "error": {"code": -32602, "message": "invalid prompt"}}
         text = {"type": "text", "text": "PARTIAL"}
         # (case, the update, whether it is valid by the pinned schema)
         cases = [("absent", update(sessionUpdate="tool_call_update", status="bogus"), False),
                  ("bad", update(sessionUpdate="tool_call_update", toolCallId="i", status="bogus"), False),  # the audit's
                  ("annotated", update(sessionUpdate="agent_message_chunk", content={**text, "annotations": 7}), False),
-                 ("plan", update(sessionUpdate="plan", entries=[{}]), False),  # R5's, apart as well: a refusal read
-                 ("resource", update(sessionUpdate="agent_message_chunk",       # with an update now wins either way
-                                     content={"type": "resource", "resource": {"text": "x"}}), False),
+                 ("plan", update(sessionUpdate="plan", entries=[{}]), False),  # R5's, in both groupings
+                 ("resource", update(sessionUpdate="agent_message_chunk", content={"type": "resource", "resource": {"text": "x"}}),
+                  False),
                  ("minimal", update(sessionUpdate="tool_call_update", toolCallId="i"), True),
                  ("text", update(sessionUpdate="agent_message_chunk", content=text), True)]
         agents = []
@@ -490,10 +527,9 @@ class Reverification3(M2Case):
                 with self.subTest(case=name):
                     agent_id = await self.launch(name, "antigravity", prompt, *steps, ping, pong)
                     first = await self.hub.post(self.room, None, name, "FIRST")
-                    # a valid update read before the refusal acknowledged the prompt; read with it, the refusal wins
-                    acknowledged = valid and grouping == "apart"
-                    # its text is published only if the message stays delivered; requeued, it is no reply
-                    published = ["PARTIAL"] if acknowledged and case == "text" else []
+                    # line order decides, never grouping: a valid update read before the refusal acknowledged the
+                    # prompt, and its text is the turn's; one that is not valid is nothing, so the refusal leaves it queued
+                    acknowledged, published = valid, ["PARTIAL"] if case == "text" else []
                     agents.append((name, agent_id, first, acknowledged, published))  # retried after the restart anyway
                     self.assertEqual(await self.finish(agent_id), (["delivered" if acknowledged else "queued"], published))
                     self.assertEqual(self.q("SELECT COUNT(*) FROM events WHERE agent_id=? AND type='tool'", agent_id)[0][0], 0)

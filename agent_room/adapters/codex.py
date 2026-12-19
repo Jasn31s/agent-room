@@ -34,7 +34,7 @@ class CodexAdapter:
         self.child = self.rpc = None
         self.thread_id = self.turn_id = self.reply = None
         self.items, self.finished = {}, set()  # finished: the turns this launch ended, a record only
-        self.held = None  # while a turn/start is unanswered: the turn ids completed meanwhile, else None
+        self.held = None  # while a turn/start is unanswered: the turn frames read meanwhile, else None
 
     def expected_config(self, mode):
         return {"version": VERSION, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode]}
@@ -90,12 +90,12 @@ class CodexAdapter:
         if not isinstance(result, dict) or (not steer and not named):
             await self.emit({"type": "exit", "detail": f"unusable answer to {method}"})  # a success that names no turn
             raise Uncertain(method)
-        # Only this answer ties a turn to the send. A completion read before it was held: the one naming this turn
-        # means it ran to completion before its answer was read, and every other one is dropped (R6).
-        if not steer and turn["id"] in held:
-            await self._end(turn["id"])
-        elif not steer:
+        # Only this answer ties a turn to the send. What was read before it was held: each frame acts now if it names
+        # this turn, in the order it came; a completion among them means the turn ran to completion already (R6, R9).
+        if not steer:
             self.turn_id = turn["id"]
+            for frame in held:
+                await self._owned(*frame)
 
     async def interrupt(self):
         if not self.turn_id:  # turn/start not answered yet, or no turn running: say so rather than drop it
@@ -124,19 +124,25 @@ class CodexAdapter:
         turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
         if method == "turn/started":
             pass  # names no turn: only the turn/start answer does, matched to its request (R6)
-        elif method == "turn/completed":
-            done = turn.get("id")
-            if self.turn_id and done == self.turn_id:
-                await self._end(done)
-            elif self.held is not None:
-                self.held.append(done)  # no turn is named yet: kept until the turn/start answer names one (R6)
-            # any other completion names no turn of this launch's: stale, and nothing changes (R4)
+        elif method in ("turn/completed", "item/completed"):
+            await self._actions(item)
+            if self.held is not None:
+                self.held.append((method, params))  # no turn is named yet: kept until the turn/start answer names one
+            else:
+                await self._owned(method, params)
         elif method == "item/started" and isinstance(item.get("id"), str):
             self.items[item["id"]] = item  # a fileChange approval names its item; the item has the paths
-        elif method == "item/completed":
-            await self._completed(item)
         else:
             await self.emit({"type": "raw", "event": {"method": method, "params": params}})
+
+    async def _owned(self, method, params):
+        """A turn's completion or item acts only if it names the turn this launch runs; any other is stale (R4, R9)."""
+        if method == "turn/completed":
+            done = params["turn"].get("id") if isinstance(params.get("turn"), dict) else None
+            if self.turn_id and done == self.turn_id:
+                await self._end(done)
+        elif self.turn_id and params.get("turnId") == self.turn_id:
+            await self._completed(params["item"] if isinstance(params.get("item"), dict) else {})
 
     async def _end(self, turn):
         """The turn this launch runs is over: its reply is published once, and the agent is idle."""
@@ -146,7 +152,16 @@ class CodexAdapter:
             await self.emit({"type": "text", "text": reply})
         await self.emit({"type": "state", "state": "idle"})
 
+    async def _actions(self, item):
+        """What the CLI reports it did is recorded on receipt, whatever turn it names: tying it to a turn could hide it."""
+        kind = item.get("type")
+        if kind in TOOLS:
+            await self.emit({"type": "tool", "action": classify(kind), "tool": kind})
+            if kind == "fileChange" and self.mode == "read-only" and item.get("status") == "completed":
+                await self.emit({"type": "violation", "detail": "a file was changed in read-only mode"})  # §9
+
     async def _completed(self, item):
+        """A turn's own output, once the item is tied to the turn this launch runs."""
         kind = item.get("type")
         if kind == "agentMessage" and isinstance(item.get("text"), str):
             self.reply = item["text"]  # the turn's answer is its last message, recorded when the turn ends
@@ -155,10 +170,6 @@ class CodexAdapter:
             text = "\n".join(s for s in summary if isinstance(s, str)) if isinstance(summary, list) else None
             if text:
                 await self.emit({"type": "reasoning", "text": text})  # the summary only, never `content` (§7)
-        elif kind in TOOLS:
-            await self.emit({"type": "tool", "action": classify(kind), "tool": kind})
-            if kind == "fileChange" and self.mode == "read-only" and item.get("status") == "completed":
-                await self.emit({"type": "violation", "detail": "a file was changed in read-only mode"})  # §9
 
     async def _request(self, method, params):
         """Approvals reach the broker through `ask`; the answer is one-shot, and anything else is a no (§9)."""

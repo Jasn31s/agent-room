@@ -56,7 +56,6 @@ class AcpAdapter:
     def __init__(self, binary, run, config_dir, cwd):
         self.binary, self.run, self.config_dir, self.cwd = binary, run, config_dir, cwd
         self.child = self.rpc = self.session = self.mode_id = self.updated = None
-        self.acknowledging = False  # a send waits for its prompt's first update or answer
         self.prompts, self.asking, self.kinds, self.reply = set(), set(), {}, []
 
     def expected_config(self, mode):
@@ -99,19 +98,13 @@ class AcpAdapter:
             raise NotRunning("the CLI is not running")
         if self.prompts:
             raise RuntimeError("a prompt is running; ACP cannot acknowledge a second one, so it waits for idle")
-        self.updated, self.acknowledging = asyncio.get_running_loop().create_future(), True
+        self.updated = asyncio.get_running_loop().create_future()
         prompt = asyncio.create_task(self._prompt({"sessionId": self.session, "prompt": [{"type": "text", "text": text}]}))
         self.prompts.add(prompt)  # before any line can arrive: an update finds the prompt it belongs to
         prompt.add_done_callback(lambda task: task.cancelled() or task.exception())  # its outcome is read here or not at all
         done, _ = await asyncio.wait([prompt, self.updated], timeout=self.ACK_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
-        self.acknowledging = False
-        if self.updated in done and self.rpc.waiting("session/prompt"):
+        if self.updated in done:  # set only by a valid update read before the answer: line order decides, not grouping
             return  # accepted, by inference: unconfirmed until tier 3
-        if self.updated in done:  # the answer was read as well, before this send resumed: a refusal wins (R7)
-            await asyncio.wait([prompt])
-            if isinstance(prompt.exception(), RpcError):
-                raise prompt.exception()
-            return
         if prompt in done and isinstance(prompt.exception(), (NotRunning, RpcError)):
             raise prompt.exception()  # nothing was written, or the agent refused the prompt before any update
         if prompt in done and prompt.exception() is None and isinstance(prompt.result(), dict) \
@@ -121,17 +114,13 @@ class AcpAdapter:
         raise Uncertain("session/prompt")
 
     async def _prompt(self, params):
-        refused = True  # until a result is read
         try:
-            answer = await self.rpc.call("session/prompt", params)
-            refused = False
-            return answer
+            return await self.rpc.call("session/prompt", params)
         finally:
             self.prompts.discard(asyncio.current_task())
             if not self.prompts and self.rpc.closed is None:  # the last prompt is answered: the turn is over
                 reply, self.reply = "".join(self.reply), []
-                # refused before its send resumed, the message goes back to the queue: its text is no reply (R7)
-                if reply and not (refused and self.acknowledging):
+                if reply:
                     await self.emit({"type": "text", "text": reply})
                 await self.emit({"type": "state", "state": "idle"})
 

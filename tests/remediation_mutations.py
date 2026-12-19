@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .superseded import SUPERSEDED
 
-SUITE_TIMEOUT = 60  # seconds; unmutated, the slowest suite takes about ten
+SUITE_TIMEOUT = 120  # seconds; unmutated, the slowest suite (m2_remediation) takes about 45 alone
 SCHEMA = "schema.sql"
 
 # label (the finding it belongs to), module, fragment, replacement
@@ -460,14 +460,15 @@ CASES = [
     # --- M2 remediation 2 (M2_REMEDIATION_2.md): the reverification's five failures
     ("R1a", "adapters.jsonrpc", "and not fut.done() for rid, fut in self._pending.items())", "for rid, fut in self._pending.items())"),
     ("R1b", "adapters.acp", 'if not self.rpc.waiting("session/prompt"):', "if not self.prompts:"),
-    ("R2a", "adapters.codex", 'if not steer and turn["id"] in held:', "if False:"),  # moved (R6): a held completion
+    ("R2a", "adapters.codex", "for frame in held:", "for frame in ():"),  # moved (R6, R9): what was held is reconciled
     ("R2b", "adapters.codex", "self.finished.add(turn)", "pass"),                     # moved (R6): into _end
     ("R3a", "adapters.acp", "if kind in TURN_UPDATES and not NOTIFICATION.is_valid(params):", "if False:"),  # moved (R7)
     ("R3b", "adapters.acp", 'prompt.result().get("stopReason") in STOP_REASONS:', 'isinstance(prompt.result().get("stopReason"), str):'),
     ("R3c", "adapters.codex", ' and turn["id"] != ""', ""),
     # --- M2_REVERIFICATION_2.md (audit/m2-independent at 7f22802): the two blockers
     # R4 and R5 follow the round-4 rewrite (M2_REMEDIATION_4.md): each still undoes its round-3 correction
-    ("R4a", "adapters.codex", 'if not steer and turn["id"] in held:', "if not steer and held:"),
+    ("R4a", "adapters.codex", "await self._owned(*frame)",
+     'await (self._end(self.turn_id) if frame[0] == "turn/completed" else self._owned(*frame))'),
     ("R4b", "adapters.codex", "if self.turn_id and done == self.turn_id:", "if self.turn_id and isinstance(done, str):"),
     ("R5a", "adapters.acp", "not NOTIFICATION.is_valid(params)",
      'not NOTIFICATION.is_valid(params) and not (isinstance(update.get("content"), dict) and '
@@ -477,12 +478,18 @@ CASES = [
      'not NOTIFICATION.is_valid(params) and not (isinstance(update.get("content"), dict) and '
      'update["content"].get("type") == "resource")'),
     # --- M2_REVERIFICATION_3.md (audit/m2-independent at dfe17fd): the two blockers
-    ("R6a", "adapters.codex", "self.held.append(done)", "await self._end(done)"),
+    ("R6a", "adapters.codex", "self.held.append((method, params))",
+     'await (self._end(turn.get("id")) if method == "turn/completed" else self._completed(item))'),
     ("R6b", "adapters.codex", 'if method == "turn/started":\n            pass', 'if method == "turn/started":\n            self.turn_id = turn.get("id")'),
     ("R7a", "adapters.acp", "not NOTIFICATION.is_valid(params)",
      'not NOTIFICATION.is_valid(params) and not isinstance(update.get("toolCallId"), str)'),
-    ("R7b", "adapters.acp", 'if self.updated in done and self.rpc.waiting("session/prompt"):', "if self.updated in done:"),
-    ("R7c", "adapters.acp", "if reply and not (refused and self.acknowledging):", "if reply:"),
+    # --- M2_REMEDIATION_4B.md: line order decides ACP acknowledgement, and a Codex item acts only for its own turn.
+    # R7b and R7c are withdrawn with the rule they checked (a refusal read in the same chunk won).
+    ("R8a", "adapters.acp", "if self.updated in done:  # set only by",
+     'if self.updated in done and self.rpc.waiting("session/prompt"):  # set only by'),
+    ("R9a", "adapters.codex", 'elif self.turn_id and params.get("turnId") == self.turn_id:', "elif True:"),
+    ("R9b", "adapters.codex", "await self._actions(item)",
+     'await self._actions(item if params.get("turnId") == self.turn_id else {})'),  # actions tied to the turn
 ]
 UNMUTATED = ("-", "hub", "import asyncio", "import asyncio")  # the control: nothing changed, so nothing may fail
 SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.remediation_m1",
