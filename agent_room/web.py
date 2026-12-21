@@ -1,0 +1,214 @@
+"""The human's page and the API behind it (ARCHITECTURE §9, M3_PLAN.md).
+
+Everything under /ui/<random>/ is answered here, and nothing else is. This file decides who may ask, not what
+is allowed: an action is one Hub method, and what the hub refuses reaches the page in the hub's own words.
+"""
+import asyncio
+import inspect
+import json
+import logging
+import secrets
+from pathlib import Path
+
+from starlette.requests import Request
+from starlette.responses import RedirectResponse, Response, StreamingResponse
+
+from .hub import REDACTED, Hub, HubError, _hash, _new_token
+from .sanitize import scrub
+
+log = logging.getLogger("agent_room")
+
+COOKIE = "agent_room_ui"
+STATIC = Path(__file__).parent / "static"
+FILES = {"": ("index.html", "text/html"), "app.js": ("app.js", "text/javascript"), "app.css": ("app.css", "text/css")}
+HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                               "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
+                               "require-trusted-types-for 'script'; trusted-types 'none'",
+    "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"}
+# The human's actions: a Hub method, and the arguments the page may give it.
+ACTIONS = {
+    "add_profile": {"provider", "name", "config_dir", "binary_path"},
+    "lock_provider": {"provider", "profile_name"},
+    "create_room": {"name", "project_path", "auto_turn_budget"},
+    "create_agent": {"room_id", "name", "provider", "profile_name", "mode", "kind"},
+    "start_agent": {"agent_id"},
+    "interrupt_agent": {"agent_id"},
+    "stop_agent": {"agent_id"},
+    "confirm_stopped": {"agent_id"},
+    "issue_attach_token": {"agent_id"},
+    "revoke_attach_token": {"agent_id"},
+    "post": {"room_id", "to", "text"},
+    "resume_room": {"room_id"},
+    "decide": {"rid", "allow", "remember", "note"},
+    "revoke_rule": {"rule_id"},
+}
+POLL = 0.2  # seconds between two looks at whether anything changed
+DECISIONS = 50
+REQUESTS = ("SELECT r.id, r.tool, r.subject, r.input_json, r.status, r.decided_by, r.reason, r.created_at, r.decided_at, "
+            "a.name AS agent, a.permission_mode AS mode, p.provider, o.name AS room FROM permission_requests r "
+            "JOIN agents a ON a.id=r.agent_id JOIN profiles p ON p.id=a.profile_id JOIN rooms o ON o.id=a.room_id ")
+
+
+def _json(value, status=200):
+    return Response(json.dumps(value), status, media_type="application/json")
+
+
+def _refuse(status, why):
+    return _json({"error": why}, status)
+
+
+class Ui:
+    """The ASGI app under `path`. Its path, its one-time token and its sessions live in memory and end with the hub.
+
+    The path is random and the cookie is limited to it, because a browser sends a cookie to every port of a
+    host: without that, an agent's dev server on 127.0.0.1 would be sent the cookie that approves requests.
+    """
+
+    def __init__(self, hub: Hub):
+        self.hub = hub
+        self.path = f"/ui/{secrets.token_urlsafe(16)}/"
+        self.login = None      # hash of the one-time token that has been printed and not used
+        self.sessions = set()  # hashes of the cookies given out
+        self.ending = False    # the server is exiting: an open stream would keep it from doing so
+
+    def invite(self):
+        """A URL that signs one browser in, once. It replaces an earlier one that was not used."""
+        token = _new_token()
+        self.login = _hash(token)
+        return f"{self.hub.base_url}{self.path}?token={token}"
+
+    async def __call__(self, scope, receive, send):
+        request = Request(scope, receive)
+        try:
+            response = await self._answer(request, scope["path"][len(self.path):])
+        except HubError as e:  # already scrubbed
+            response = _refuse(409, str(e))
+        except Exception as e:
+            log.error("UI request failed: %s", scrub(repr(e)))
+            response = _refuse(500, "internal error")
+        response.headers.update(HEADERS)
+        await response(scope, receive, send)
+
+    async def _answer(self, request, name):
+        if request.headers.getlist("host") != [self.hub.base_url.removeprefix("http://")]:
+            return _refuse(403, "wrong Host")
+        if request.method == "GET" and name in FILES:  # the page itself holds nothing: only the API does
+            if "token" in request.query_params:
+                return self._sign_in(request.query_params["token"])
+            file, kind = FILES[name]
+            return Response((STATIC / file).read_bytes(), media_type=kind)
+        if not self._signed_in(request):
+            return _refuse(401, "not signed in")
+        if request.method == "GET" and name == "api/state":
+            return _json(self._state(request.query_params))
+        if request.method == "GET" and name == "api/changes":
+            return StreamingResponse(self._changes(), media_type="text/event-stream")
+        if request.method == "POST" and name.removeprefix("api/") in ACTIONS and name.startswith("api/"):
+            if request.headers.getlist("origin") != [self.hub.base_url]:  # another port is the same site to SameSite
+                return _refuse(403, "wrong Origin")
+            return await self._act(name.removeprefix("api/"), await request.body())
+        return _refuse(404, "nothing here")
+
+    def _sign_in(self, token):
+        if self.login is None or _hash(token) != self.login:
+            return Response("This address has been used or replaced. Press Enter in Agent Room's terminal for a new one.\n",
+                            401, media_type="text/plain")
+        self.login = None  # used up before the cookie exists
+        cookie = _new_token()
+        self.sessions.add(_hash(cookie))
+        response = RedirectResponse(self.path, 303)
+        response.set_cookie(COOKIE, cookie, path=self.path, httponly=True, samesite="strict")
+        return response
+
+    def _signed_in(self, request):
+        # Every cookie of that name is looked at: another local server can set one too, and must not lock the human out.
+        sent = [part.strip().partition("=") for line in request.headers.getlist("cookie") for part in line.split(";")]
+        return any(name == COOKIE and _hash(value) in self.sessions for name, _, value in sent)
+
+    async def _act(self, action, body):
+        try:
+            args = json.loads(body)
+        except (ValueError, RecursionError):
+            args = None
+        if not isinstance(args, dict):
+            return _refuse(400, "the arguments must be a JSON object")
+        if args.keys() - ACTIONS[action]:
+            return _refuse(400, f"{action} does not take every argument it was given")
+        if action == "post":
+            args["sender_id"] = None  # the human
+        method = getattr(self.hub, action)
+        try:
+            inspect.signature(method).bind(**args)
+        except TypeError as e:
+            return _refuse(400, f"{action}: {scrub(str(e))}")
+        result = method(**args)
+        return _json({"result": await result if inspect.isawaitable(result) else result})
+
+    # ---- what the page shows ---------------------------------------------------------------
+
+    async def _changes(self):
+        """One event each time there may be something new to read. It carries nothing itself.
+        shortcut: polls; add notifications if more than a few tabs are ever open."""
+        seen = None
+        while not (self.ending or self.hub.closing):
+            now = self.hub.db.total_changes, *self.hub.pending
+            if now != seen:
+                seen = now
+                yield "data: changed\n\n"
+            await asyncio.sleep(POLL)
+
+    def _state(self, query):
+        """Everything the page shows. No token, token hash, session id or event payload is ever part of it.
+
+        `room` is the room shown, `limit` how many of its messages, and `cards` the requests that are on screen,
+        so that one that has been decided can show its outcome where it stands.
+        """
+        def rows(sql, *args):
+            return [dict(r) for r in self.hub.db.execute(sql, args)]
+
+        def number(name, default):
+            value = query.get(name, "")
+            return int(value) if value.isascii() and value.isdigit() and len(value) < 19 else default
+
+        rooms = rows("SELECT id, name, project_path, auto_turn_budget, auto_turns_left, paused FROM rooms ORDER BY id")
+        room = number("room", 0)
+        if room not in [r["id"] for r in rooms]:
+            room = rooms[0]["id"] if rooms else None
+        limit = number("limit", 200)
+        messages = rows("SELECT m.id, m.sender_kind, a.name AS sender, m.kind, m.source, m.body, m.created_at FROM messages m "
+                        "LEFT JOIN agents a ON a.id=m.sender_agent_id WHERE m.room_id=? ORDER BY m.id DESC LIMIT ?",
+                        room, limit + 1)
+        shown = messages[:limit][::-1]
+        deliveries = rows("SELECT d.message_id, a.name, d.state FROM deliveries d JOIN agents a ON a.id=d.agent_id "
+                          "WHERE a.room_id=? AND d.message_id>=? ORDER BY a.id", room, shown[0]["id"] if shown else 0)
+        for message in shown:
+            message["to"] = [(d["name"], d["state"]) for d in deliveries if d["message_id"] == message["id"]]
+        cards = {int(c) for c in query.get("cards", "").split(",") if c.isascii() and c.isdigit() and len(c) < 19}
+        ids = ",".join(map(str, sorted(cards | self.hub.pending.keys())))  # whole numbers, checked above
+        return {
+            "rooms": rooms, "room": room,
+            "profiles": rows("SELECT p.id, p.provider, p.name, p.config_dir, p.binary_path, l.provider IS NOT NULL AS locked "
+                             "FROM profiles p LEFT JOIN provider_locks l ON l.profile_id=p.id ORDER BY p.provider, p.id"),
+            "agents": [{**a, "launched": a["id"] in self.hub.launches} for a in rows(
+                "SELECT a.id, a.name, a.kind, a.permission_mode AS mode, a.state, a.state_reason AS reason, a.exit_confirmed, "
+                "a.attach_token_hash IS NOT NULL AS has_token, p.provider, p.name AS profile FROM agents a "
+                "JOIN profiles p ON p.id=a.profile_id WHERE a.room_id=? ORDER BY a.id", room)],
+            "messages": shown, "older": len(messages) > limit,
+            "requests": [self._request(r) for r in rows(f"{REQUESTS} WHERE r.id IN ({ids}) ORDER BY r.id")],
+            "decisions": [self._request(r) for r in rows(
+                f"{REQUESTS} WHERE a.room_id=? AND r.status!='pending' ORDER BY r.decided_at DESC, r.id DESC LIMIT ?",
+                room, DECISIONS)],
+            "rules": rows("SELECT r.id, r.scope, r.tool, r.subject, r.decision, COALESCE(a.name, o.name) AS name, "
+                          "h.name AS home FROM permission_rules r "
+                          "LEFT JOIN rooms o ON r.scope='room' AND o.id=r.scope_id "
+                          "LEFT JOIN agents a ON r.scope='agent' AND a.id=r.scope_id LEFT JOIN rooms h ON h.id=a.room_id "
+                          "WHERE NOT (r.scope='agent' AND r.scope_id IS NULL) ORDER BY r.id"),
+        }
+
+    def _request(self, row):
+        """One permission request. Each field of its input is given as text, exactly: a browser would round a long number."""
+        fields = json.loads(row.pop("input_json"))
+        return {**row, "waiting": row["id"] in self.hub.pending, "redacted": REDACTED in row.pop("subject"),
+                "input": [(k, v if isinstance(v, str) else json.dumps(v, indent=2, ensure_ascii=False))
+                          for k, v in (fields.items() if isinstance(fields, dict) else ())]}

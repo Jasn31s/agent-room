@@ -1,4 +1,4 @@
-"""The hub's MCP endpoints over Streamable HTTP (ARCHITECTURE §8). 127.0.0.1 only."""
+"""The hub's HTTP server: the MCP endpoints over Streamable HTTP (ARCHITECTURE §8), and the human's page (web.py). 127.0.0.1 only."""
 import asyncio
 import json
 import logging
@@ -12,6 +12,7 @@ from starlette.applications import Starlette
 
 from .hub import Hub, HubError
 from .sanitize import scrub
+from .web import Ui
 
 log = logging.getLogger("agent_room")
 
@@ -120,8 +121,11 @@ class _Server(uvicorn.Server):
     """uvicorn waits for open requests before it exits, and a blocked approval is an open request."""
 
     hub: Hub
+    ui: Ui
 
     async def shutdown(self, sockets=None):
+        self.ui.ending = True  # an open change stream is an open request too
+
         async def deny():  # again and again: a request that was in flight may only now begin to wait
             while True:
                 if not self.hub.closing:
@@ -141,8 +145,13 @@ async def serve(hub: Hub, port: int = 0):
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind(("127.0.0.1", port))
     hub.base_url = f"http://127.0.0.1:{sock.getsockname()[1]}"
-    server = _Server(uvicorn.Config(build_app(hub), log_level="warning", lifespan="on"))
-    server.hub = hub
+    ui, agents = Ui(hub), build_app(hub)
+
+    async def app(scope, receive, send):  # the page's path is the human's; every other path needs an agent's token
+        await (ui if scope["type"] == "http" and scope["path"].startswith(ui.path) else agents)(scope, receive, send)
+
+    server = _Server(uvicorn.Config(app, log_level="warning", lifespan="on"))
+    server.hub, server.ui = hub, ui
     task = asyncio.create_task(server.serve(sockets=[sock]))
     while not server.started:
         if task.done():

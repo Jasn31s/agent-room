@@ -5,5 +5,8 @@ description = "Local hub where native coding-agent CLIs talk, share reasoning an
 requires-python = ">=3.12"
 dependencies = ["jsonschema>=4.26,<5", "mcp>=2.3,<3"]
 
+[dependency-groups]
+ui = ["playwright==1.63.0"]  # tests/m3_ui.py only
+
 [tool.uv]
 package = false
