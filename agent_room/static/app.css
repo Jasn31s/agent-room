@@ -12,7 +12,7 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
-body { background: var(--desk); color: var(--ink); font: 15px/1.5 var(--prose); }
+body { background: var(--desk); color: var(--ink); font: 15px/1.5 var(--prose); overflow-wrap: anywhere; }
 h1, h2, h3, summary, label, button, select, .state, .strip-head, .delivery, .help, .empty, .choice, time, nav, #count, #credits, #to, #simulated, .authorized { font-family: var(--label); }
 ul, ol, dl, dd { margin: 0; padding: 0; list-style: none; }
 h1, h2, h3, p { margin: 0; }
@@ -50,7 +50,7 @@ input, textarea { font-family: var(--code); font-size: 13px; }
 .agent[data-state=idle], .agent[data-state=attached] { border-left-color: var(--allow); }
 .agent[data-state=refused], .agent[data-state=lost] { border-left-color: var(--deny); }
 .agent h3 { display: inline; margin-right: 8px; font-size: 17px; }
-.state { font-size: 13px; font-weight: 600; }
+.state { display: inline-block; font-size: 13px; font-weight: 600; }
 .about, .reason { color: var(--dim); font: 13px/1.4 var(--label); overflow-wrap: anywhere; }
 .reason:not(:empty) { margin-top: 3px; color: var(--ink); }
 .buttons { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }

@@ -900,14 +900,22 @@ class Lasting(UiCase):
                 demo.kill()
 
     async def test_ac13_nothing_scrolls_sideways(self):
-        agent_id = await self.launch("c", "codex")
-        long = "x" * 3000
+        # Names of 32 characters, as many as one may have, with nowhere to break. The first is the report's (M3_VERIFICATION.md).
+        named, wide_name, long = "documentationintegrationreviewer", "m" * 32, "x" * 3000
+        self.hub.create_agent(self.room, named, "codex", "sim")
+        self.hub.add_profile("codex", wide_name)
+        self.hub.create_room(wide_name, self.dir, 10)
+        agent_id = await self.launch(wide_name, "codex")
         await self.hub.post(self.room, agent_id, ["human"], long)
         self.hub.share_reasoning(agent_id, "claim", long[:1500], [long[:900]], [], None)
         self.hub.add_rule("global", None, "commandExecution", long, "deny")
         await self.answer(agent_id, "commandExecution", {"command": long})
         await self.request(agent_id, command=long + "y", cwd="/" + long)
         await self.page.set_viewport_size({"width": 1024, "height": 768})
+        for name, status in ((named, "stopped"), (wide_name, "idle")):
+            shown = self.agent_box(name).get_by_text(status, exact=True)
+            await expect(shown).to_be_in_viewport(ratio=1)
+            self.assertEqual(await shown.evaluate("e => e.getClientRects().length"), 1)  # on one line, not "id" and "le"
         await self.page.locator("summary").evaluate_all("all => all.forEach(s => s.parentElement.open = true)")
         wide = await self.page.evaluate("""() => [document.documentElement, ...document.querySelectorAll('#crew, main, #log, #bay, #strips, #records')]
             .filter(e => e.scrollWidth > e.clientWidth).map(e => e.id || e.tagName)""")
