@@ -29,7 +29,8 @@ from agent_room.server import serve
 from .m2_util import FAKE, M2Case
 from .util import until
 
-COOKIE = "agent_room_ui"
+COOKIE, SECRET = "agent_room_ui", "X-Agent-Room-Secret"
+MINE = f"headers: {{'{SECRET}': sessionStorage.getItem('secret')}}"  # what the page's own script sends with each request
 SPOKEN = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}
 
 
@@ -48,7 +49,7 @@ class UiCase(M2Case):
         self.addAsyncCleanup(playwright.stop)
         self.browser = await playwright.chromium.launch()
         self.addAsyncCleanup(self.browser.close)
-        self.attacker = await playwright.request.new_context()  # no cookies; it can forge every header
+        self.attacker = await playwright.request.new_context(timeout=5000)  # no cookies; it can forge every header
         self.addAsyncCleanup(self.attacker.dispose)
         self.asked, self.broken = [], []
         self.page = await self.sign_in()
@@ -61,11 +62,12 @@ class UiCase(M2Case):
     def ui(self):
         return self.hub.base_url + self.server.ui.path
 
-    async def sign_in(self):
-        """A new browser, signed in with a new one-time address."""
-        context = await self.browser.new_context(viewport={"width": 1280, "height": 800})
-        context.set_default_timeout(5000)
-        context.on("request", lambda request: self.asked.append(request.url))
+    async def sign_in(self, context=None):
+        """A new browser, or a new tab of the one given, signed in with a new one-time address."""
+        if context is None:
+            context = await self.browser.new_context(viewport={"width": 1280, "height": 800})
+            context.set_default_timeout(5000)
+            context.on("request", lambda request: self.asked.append(request.url))
         page = await context.new_page()
         page.on("pageerror", lambda error: self.broken.append(str(error)))
         page.on("console", lambda m: "Content Security Policy" in m.text and self.broken.append(m.text))
@@ -128,6 +130,9 @@ class UiCase(M2Case):
     async def cookie(self):
         return next(c for c in await self.page.context.cookies([self.ui]) if c["name"] == COOKIE)["value"]
 
+    async def secret(self, page=None):
+        return await (page or self.page).evaluate("sessionStorage.getItem('secret')") or ""
+
 
 class Access(UiCase):
     async def test_ac1_every_wrong_way_in_is_refused(self):
@@ -135,11 +140,19 @@ class Access(UiCase):
         token = self.report(agent_id)["env"]["AGENT_ROOM_TOKEN"]
         _, attach = self.hub.create_agent(self.room, "desk", "codex", "sim", kind="attached")
         cookie, before = await self.cookie(), self.dump()
-        good = {"Cookie": f"{COOKIE}={cookie}", "Origin": self.hub.base_url}
+        good = {"Cookie": f"{COOKIE}={cookie}", "Origin": self.hub.base_url, SECRET: await self.secret()}
+        cookie_only = {"Cookie": good["Cookie"], "Origin": good["Origin"]}
+        other = await self.secret(await self.sign_in())  # another browser's: right, but not with this cookie
         body = {"room_id": self.room, "to": ["a"], "text": "hello"}
         port = self.hub.base_url.rsplit(":", 1)[1]
         for what, headers, status in (
-                ("no cookie", {"Origin": good["Origin"]}, 401),
+                ("nothing", {"Origin": good["Origin"]}, 401),
+                ("no cookie", {"Origin": good["Origin"], SECRET: good[SECRET]}, 401),
+                ("no secret", cookie_only, 401),
+                ("an empty secret", {**good, SECRET: ""}, 401),
+                ("a wrong secret", {**good, SECRET: "\u00e9"}, 401),
+                ("the cookie as the secret", {**good, SECRET: cookie}, 401),
+                ("another session's secret", {**good, SECRET: other}, 401),
                 ("a wrong cookie", {**good, "Cookie": f"{COOKIE}=x"}, 401),
                 ("an agent's token as the cookie", {**good, "Cookie": f"{COOKIE}={token}"}, 401),
                 ("an agent's token", {"Origin": good["Origin"], "Authorization": f"Bearer {token}"}, 401),
@@ -149,11 +162,12 @@ class Access(UiCase):
                 ("a foreign Origin", {**good, "Origin": "http://evil.example"}, 403),
                 ("another port's Origin", {**good, "Origin": "http://127.0.0.1:1"}, 403),
                 ("a null Origin", {**good, "Origin": "null"}, 403),
-                ("no Origin", {"Cookie": good["Cookie"]}, 403)):
+                ("no Origin", {"Cookie": good["Cookie"], SECRET: good[SECRET]}, 403)):
             with self.subTest(what):
                 answer = await self.attacker.post(self.ui + "api/post", headers=headers, data=body)
                 self.assertEqual(answer.status, status)
-        for what, headers in (("no cookie", {}), ("an agent's token", {"Authorization": f"Bearer {token}"}),
+        for what, headers in (("nothing", {}), ("no cookie", {SECRET: good[SECRET]}), ("no secret", cookie_only),
+                              ("another session's secret", {**good, SECRET: other}), ("an agent's token", {"Authorization": f"Bearer {token}"}),
                               ("a foreign Host", {**good, "Host": "evil.example"})):
             for name in ("api/state", "api/changes"):
                 with self.subTest(what, read=name):
@@ -182,16 +196,37 @@ class Access(UiCase):
         self.assertEqual((await self.attacker.get(unused)).status, 401)  # replaced by the later one
         self.assertEqual((await self.attacker.get(url, headers={"Host": "evil.example"})).status, 403)
         first = await self.attacker.get(url, max_redirects=0)
-        self.assertEqual((first.status, first.headers["location"]), (303, self.server.ui.path))
+        self.assertEqual(first.status, 200)
+        self.assertEqual(len(re.findall('<meta name="secret" content="aroom_[^"]{43}">', await first.text())), 1)
         self.assertIn(f"Path={self.server.ui.path}", first.headers["set-cookie"])
         self.assertIn("HttpOnly", first.headers["set-cookie"])
         self.assertIn("samesite=strict", first.headers["set-cookie"].lower())
         again = await self.attacker.get(url, max_redirects=0)
-        self.assertEqual((again.status, "set-cookie" in again.headers), (401, False))
+        self.assertEqual((again.status, "set-cookie" in again.headers, "aroom_" in await again.text()), (401, False, False))
         for token in ("", "x", "\u00e9"):
             self.assertEqual((await self.attacker.get(self.ui, params={"token": token})).status, 401)
         self.assertEqual(await self.page.evaluate("document.cookie"), "")
-        self.assertEqual(await self.page.evaluate("fetch('api/state').then(r => r.status)"), 200)  # the first browser is still in
+        self.assertEqual(await self.page.evaluate("fetch('api/state', {%s}).then(r => r.status)" % MINE), 200)  # the first browser is still in
+
+    async def test_ac1_every_tab_has_a_secret_of_its_own(self):
+        first, secret = self.page, await self.secret()
+        self.assertEqual(first.url, self.ui)  # the used token is not left in the address, nor the secret in the page
+        self.assertNotIn(secret, await first.content())
+        await first.reload()
+        await expect(first.get_by_label("Message", exact=True)).to_be_enabled()
+
+        bare = await first.context.new_page()  # the same browser, so the cookie; but no secret
+        await bare.goto(self.ui)
+        await self.seen(bare.get_by_role("alert").first, "This tab is not signed in")
+        await expect(bare.get_by_label("Message", exact=True)).to_be_disabled()
+
+        second = await self.sign_in(first.context)
+        await expect(second.get_by_label("Message", exact=True)).to_be_enabled()
+        self.assertNotIn(await self.secret(second), ("", secret))
+        for tab in (first, second):  # signing the second one in did not strand the first
+            await tab.reload()
+            await expect(tab.get_by_label("Message", exact=True)).to_be_enabled()
+            self.assertEqual(await tab.evaluate("fetch('api/create_room', {method: 'POST', %s, body: '{}'}).then(r => r.status)" % MINE), 400)
 
     async def test_ac1_the_program_prints_the_address_and_ends_on_ctrl_c(self):
         with tempfile.TemporaryDirectory() as home:
@@ -215,7 +250,7 @@ class Access(UiCase):
                     pages.append(page)
                     program.stdin.write(b"\n")
                 for page in pages:
-                    self.assertEqual(await page.evaluate("fetch('api/state').then(r => r.status)"), 200)
+                    self.assertEqual(await page.evaluate("fetch('api/state', {%s}).then(r => r.status)" % MINE), 200)
                 program.send_signal(signal.SIGINT)  # with two tabs open
                 out, _ = await asyncio.wait_for(program.communicate(), 10)
                 self.assertEqual(program.returncode, 0, out.decode())
@@ -251,7 +286,7 @@ class Access(UiCase):
         page.on("response", lambda r: r.url.endswith("api/decide") and not sent.done() and sent.set_result(r.status))
         await page.evaluate("""([url, rid]) => fetch(url + 'api/decide', {method: 'POST', mode: 'no-cors', credentials: 'include',
                                body: JSON.stringify({rid, allow: true})}).catch(() => 0)""", [self.ui, rid])
-        self.assertEqual(await asyncio.wait_for(sent, 5), 403)
+        self.assertEqual(await asyncio.wait_for(sent, 5), 401)
         self.assertIn(rid, self.hub.pending)
         self.assertEqual(self.q("SELECT status FROM permission_requests")[0][0], "pending")
 
@@ -259,6 +294,24 @@ class Access(UiCase):
                                f.src = url; document.body.append(f) })""", self.ui)
         self.assertEqual([await f.locator("h1").count() for f in page.frames[1:]], [0])  # the frame shows no Agent Room
         self.assertTrue(waiting and not waiting.done())
+
+        # The server uses the cookie it was sent, from outside a browser: with the right Host and Origin, and everything it can guess.
+        stolen = {"Cookie": re.search(r"(?im)^cookie: (.+?)\r$", heard[0])[1], "Origin": self.hub.base_url}
+        self.assertEqual(stolen["Cookie"], f"{COOKIE}={await self.cookie()}")
+        for tried in ({}, {SECRET: ""}, {SECRET: "null"}, {SECRET: await self.cookie()}, {SECRET: await self.secret(await self.sign_in())}):
+            with self.subTest("the stolen cookie", secret=tried):
+                for action, args in (("decide", {"rid": rid, "allow": True}), ("start_agent", {"agent_id": agent_id}),
+                                     ("issue_attach_token", {"agent_id": agent_id})):
+                    self.assertEqual((await self.attacker.post(f"{self.ui}api/{action}", headers=stolen | tried, data=args)).status, 401)
+                for name in ("state", "changes"):
+                    self.assertEqual((await self.attacker.get(f"{self.ui}api/{name}", headers=stolen | tried)).status, 401)
+        for where in ("", "?token=", "?token=x", f"?token={await self.cookie()}", "app.js"):  # nor does it get a secret, or a new session
+            with self.subTest("the stolen cookie", where=where):
+                answer = await self.attacker.get(self.ui + where, headers=stolen)
+                self.assertEqual(("aroom_" in await answer.text(), "set-cookie" in answer.headers), (False, False))
+        self.assertIn(rid, self.hub.pending)
+        await self.press(self.card(rid), "Allow")  # and the human's own tab, which has both, still decides
+        self.assertIs((await asyncio.wait_for(waiting, 5))[0], True)
 
 
 class Setup(UiCase):
@@ -366,7 +419,7 @@ class Conversation(UiCase):
         self.assertEqual([[await m.locator("b").inner_text(), await m.locator(".body").inner_text()] for m in await chat.all()],
                          [["You", "Build the parser."], ["a", "Please review the parser."], ["a", "Asked b for a review."],
                           ["b", "Looks good."], ["b", "Reviewed."], ["a", "Done; the push was not allowed."]])
-        self.assertEqual(len([url for url in self.asked if url == self.ui]), 1)  # never reloaded
+        self.assertEqual(len([url for url in self.asked if url.split("?")[0] == self.ui]), 1)  # never reloaded
         provider, own = await self.page.locator("#messages details").all()
         for record, texts in ((provider, ["Summary", "The tests pass."]),
                               (own, ["Claim", "The parser is ready.", "Why", "b reviewed it and the tests pass.", "Evidence", "b's reply",
@@ -557,16 +610,15 @@ class Decisions(UiCase):
 
     async def test_ac9_a_decision_shows_in_every_tab_and_stands(self):
         agent_id = await self.launch("c", "codex")
-        other = await self.page.context.new_page()
-        await other.goto(self.ui)
+        other = await self.sign_in(self.page.context)
         waiting, rid, card = await self.request(agent_id, command="make")
         await expect(self.card(rid, other).get_by_role("button", name="Allow")).to_be_enabled()
         await self.press(card, "Deny")
         await self.seen(self.card(rid, other), "Denied", timeout=2000)
         await expect(self.card(rid, other).get_by_role("button")).to_have_count(0)
         before = self.record(rid)
-        self.assertEqual(await other.evaluate("""rid => fetch('api/decide', {method: 'POST',
-            body: JSON.stringify({rid, allow: true})}).then(r => r.status)""", rid), 409)
+        self.assertEqual(await other.evaluate("""rid => fetch('api/decide', {method: 'POST', %s,
+            body: JSON.stringify({rid, allow: true})}).then(r => r.status)""" % MINE, rid), 409)
         self.assertEqual((self.record(rid), (await waiting)[0]), (before, False))
 
     async def test_ac9_a_newer_deny_rule_binds_an_older_request(self):
@@ -731,8 +783,8 @@ class Controls(UiCase):
             box, start = self.agent_box("a"), self.agent_box("a").get_by_role("button", name="Start")
             await self.seen(box, "could not see this agent's process end")
             await expect(start).to_be_disabled()
-            self.assertEqual(await self.page.evaluate("""id => fetch('api/start_agent', {method: 'POST',
-                body: JSON.stringify({agent_id: id})}).then(r => r.status)""", self.q("SELECT id FROM agents WHERE name='a'")[0][0]), 409)
+            self.assertEqual(await self.page.evaluate("""id => fetch('api/start_agent', {method: 'POST', %s,
+                body: JSON.stringify({agent_id: id})}).then(r => r.status)""" % MINE, self.q("SELECT id FROM agents WHERE name='a'")[0][0]), 409)
             await self.press(box, "Confirm it exited")
             await expect(start).to_be_enabled()
             await self.seen(box, "confirmed stopped by the human")
@@ -808,13 +860,13 @@ class Lasting(UiCase):
         await expect(old.get_by_label("Message", exact=True)).to_be_disabled()
 
         port = int(self.hub.base_url.rsplit(":", 1)[1])
-        old_api, old_cookie = self.ui + "api/", await self.cookie()
+        old_api, known = self.ui + "api/", {"Cookie": f"{COOKIE}={await self.cookie()}", SECRET: await self.secret()}
         self.hub = Hub(self.dir, self.make)
         self.server, self.server_task = await serve(self.hub, port)  # even on the same port, the old address is worth nothing
         await asyncio.sleep(3)
         await expect(old.get_by_role("button", name="Send")).to_be_disabled()
         for url in (old_api + "post", self.ui + "api/post"):
-            answer = await self.attacker.post(url, headers={"Cookie": f"{COOKIE}={old_cookie}", "Origin": self.hub.base_url},
+            answer = await self.attacker.post(url, headers={**known, "Origin": self.hub.base_url},
                                               data={"room_id": self.room, "to": ["c"], "text": "late"})
             self.assertEqual(answer.status, 401)
         self.assertEqual((self.hub.launches, self.report(agent_id)["pid"], gone(pid)), ({}, pid, True))

@@ -57,7 +57,20 @@ function time(at) {
 // ---- talking to the hub ----------------------------------------------------------------
 
 let state = null, room = Number(location.hash.slice(1)) || 0, limit = 200;
-let source = null, reading = false, again = false;
+let connected = false, reading = false, again = false;
+
+// The one-time address gives this tab a secret beside the browser's cookie, and the hub wants both: the browser sends the
+// cookie to any local server that is opened under this path, and the secret to none.
+const given = document.querySelector("meta[name=secret]");
+if (given.content) {
+  sessionStorage.setItem("secret", given.content);
+  history.replaceState(null, "", location.pathname + location.hash);  // the token is used up: a reload is without it
+}
+given.remove();
+
+function call(path, options) {
+  return fetch(`api/${path}`, { ...options, headers: { "X-Agent-Room-Secret": sessionStorage.getItem("secret") ?? "" } });
+}
 
 function offline(why) {
   $("live").disabled = Boolean(why);
@@ -67,15 +80,22 @@ function offline(why) {
 
 const LOST = "Disconnected. What you see may be out of date, and nothing on this page can be used. "
   + "If Agent Room was restarted, open the new address in its terminal.";
-const STRANGER = "This browser is not signed in. Open the address in Agent Room's terminal; press Enter there for a new one.";
+const STRANGER = "This tab is not signed in. Open the address in Agent Room's terminal; press Enter there for a new one.";
 
-function listen() {
-  source = new EventSource("api/changes");
-  source.onmessage = refresh;
-  source.onerror = () => {
+async function listen() {  // not an EventSource, which cannot send the secret
+  for (;;) {
+    try {
+      const answer = await call("changes");
+      if (answer.ok) {
+        const stream = answer.body.getReader();
+        connected = true;
+        while (!(await stream.read()).done) refresh();
+      }
+    } catch { /* cut off, or no answer */ }
+    connected = false;
     offline(state ? LOST : STRANGER);
-    if (source.readyState === EventSource.CLOSED) setTimeout(listen, 2000);  // refused: the browser does not retry by itself
-  };
+    await new Promise((resume) => setTimeout(resume, 2000));
+  }
 }
 
 async function refresh() {
@@ -87,10 +107,10 @@ async function refresh() {
     const cards = [...$("cards").children].map((el) => el.dataset.key);
     let next = null;
     try {
-      const answer = await fetch(`api/state?room=${room}&limit=${limit}&cards=${cards}`);
+      const answer = await call(`state?room=${room}&limit=${limit}&cards=${cards}`);
       if (answer.ok) next = await answer.json();
-    } catch { /* the stream's own error says so */ }
-    if (source.readyState !== EventSource.OPEN) continue;  // its error has been shown; it reads again once it is back
+    } catch { /* the end of the stream says so */ }
+    if (!connected) continue;  // that has been shown; it reads again once the stream is back
     if (next) render(next);
     else setTimeout(refresh, 2000);
     offline(next ? "" : LOST);
@@ -102,8 +122,7 @@ async function refresh() {
 async function act(action, args, error) {
   put(error, "");
   try {
-    const answer = await fetch(`api/${action}`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(args) });
+    const answer = await call(action, { method: "POST", body: JSON.stringify(args) });
     const said = await answer.json();
     if (answer.ok) return said;
     put(error, said.error);

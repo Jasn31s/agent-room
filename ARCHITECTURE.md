@@ -1070,14 +1070,19 @@ register, receive a turn or overwrite a later one, however late its startup comp
 **UI and API authentication.** The API that answers permission requests must not be reachable by
 an agent running `curl` or by a web page. The hub generates a token at startup, prints a one-time
 URL to the terminal that started it (as Jupyter does), and sets an `HttpOnly`, `SameSite=Strict`
-cookie on first visit. Enter in that terminal prints another. All of it is held in memory only.
-Every request must carry the exact `Host`, every API request the cookie, and every POST the hub's
-own `Origin`; a missing one is refused.
+cookie on first visit. The same answer gives the tab a secret, in the body and never in an address,
+which the page keeps in `sessionStorage` and sends as a header. Enter in that terminal prints another
+URL; every tab needs one. All of it is held in memory only. Every request must carry the exact
+`Host`, every API request, the change stream included, both the cookie and a secret given out with
+it, and every POST the hub's own `Origin`; a missing one is refused.
 
 The UI lives under `/ui/<random>/` and the cookie is limited to that path. Browsers ignore the port
 when they send a cookie, and `SameSite` counts another port as the same site, so without the path an
-agent's dev server on `127.0.0.1` would receive the cookie as soon as the human opened it, and could
-approve its own requests. The path is not a strong secret: it is in the browser's history. The page
+agent's dev server on `127.0.0.1` would receive the cookie as soon as the human opened it. The path is
+not a strong secret: it is in the browser's history, and a server opened on that very path does receive
+the cookie. That is why the cookie is not enough: the browser never sends the secret by itself, and
+only the one-time token leads to one. A program that can read the browser's own storage or memory has
+both; that stays outside what this can prevent (threat model, below). The page
 cannot be framed, loads nothing from outside the hub, and sets agent text as text, never as markup.
 
 **Threat model, stated plainly.** All agents run as the same macOS user as the hub. Supervision

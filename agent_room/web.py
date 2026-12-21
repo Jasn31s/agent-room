@@ -11,14 +11,14 @@ import secrets
 from pathlib import Path
 
 from starlette.requests import Request
-from starlette.responses import RedirectResponse, Response, StreamingResponse
+from starlette.responses import Response, StreamingResponse
 
 from .hub import REDACTED, Hub, HubError, _hash, _new_token
 from .sanitize import scrub
 
 log = logging.getLogger("agent_room")
 
-COOKIE = "agent_room_ui"
+COOKIE, SECRET = "agent_room_ui", "X-Agent-Room-Secret"
 STATIC = Path(__file__).parent / "static"
 FILES = {"": ("index.html", "text/html"), "app.js": ("app.js", "text/javascript"), "app.css": ("app.css", "text/css")}
 HEADERS = {
@@ -62,18 +62,20 @@ class Ui:
     """The ASGI app under `path`. Its path, its one-time token and its sessions live in memory and end with the hub.
 
     The path is random and the cookie is limited to it, because a browser sends a cookie to every port of a
-    host: without that, an agent's dev server on 127.0.0.1 would be sent the cookie that approves requests.
+    host: without that, an agent's dev server on 127.0.0.1 would be sent the cookie. A server that learnt the path
+    still is, so the cookie is not enough: signing in also gives the tab a secret, which its script sends as a
+    header with every request and the browser never sends by itself. Only the one-time token leads to a secret.
     """
 
     def __init__(self, hub: Hub):
         self.hub = hub
         self.path = f"/ui/{secrets.token_urlsafe(16)}/"
         self.login = None      # hash of the one-time token that has been printed and not used
-        self.sessions = set()  # hashes of the cookies given out
+        self.sessions = {}     # hash of a cookie given out -> hashes of the secrets of the tabs that signed in with it
         self.ending = False    # the server is exiting: an open stream would keep it from doing so
 
     def invite(self):
-        """A URL that signs one browser in, once. It replaces an earlier one that was not used."""
+        """A URL that signs one tab in, once. It replaces an earlier one that was not used."""
         token = _new_token()
         self.login = _hash(token)
         return f"{self.hub.base_url}{self.path}?token={token}"
@@ -95,7 +97,7 @@ class Ui:
             return _refuse(403, "wrong Host")
         if request.method == "GET" and name in FILES:  # the page itself holds nothing: only the API does
             if "token" in request.query_params:
-                return self._sign_in(request.query_params["token"])
+                return self._sign_in(request)
             file, kind = FILES[name]
             return Response((STATIC / file).read_bytes(), media_type=kind)
         if not self._signed_in(request):
@@ -110,21 +112,28 @@ class Ui:
             return await self._act(name.removeprefix("api/"), await request.body())
         return _refuse(404, "nothing here")
 
-    def _sign_in(self, token):
-        if self.login is None or _hash(token) != self.login:
+    def _sign_in(self, request):
+        if self.login is None or _hash(request.query_params["token"]) != self.login:
             return Response("This address has been used or replaced. Press Enter in Agent Room's terminal for a new one.\n",
                             401, media_type="text/plain")
         self.login = None  # used up before the cookie exists
-        cookie = _new_token()
-        self.sessions.add(_hash(cookie))
-        response = RedirectResponse(self.path, 303)
+        # A browser that is signed in keeps its cookie: another one would shut out the tabs it has open.
+        cookie = next((c for c in self._cookies(request) if _hash(c) in self.sessions), None) or _new_token()
+        secret = _new_token()
+        self.sessions.setdefault(_hash(cookie), set()).add(_hash(secret))
+        page = (STATIC / "index.html").read_text().replace('name="secret" content=""', f'name="secret" content="{secret}"')
+        response = Response(page, media_type="text/html")
         response.set_cookie(COOKIE, cookie, path=self.path, httponly=True, samesite="strict")
         return response
 
-    def _signed_in(self, request):
+    def _cookies(self, request):
         # Every cookie of that name is looked at: another local server can set one too, and must not lock the human out.
         sent = [part.strip().partition("=") for line in request.headers.getlist("cookie") for part in line.split(";")]
-        return any(name == COOKIE and _hash(value) in self.sessions for name, _, value in sent)
+        return [value for name, _, value in sent if name == COOKIE]
+
+    def _signed_in(self, request):
+        secret = _hash(request.headers.get(SECRET, ""))
+        return any(secret in self.sessions.get(_hash(cookie), ()) for cookie in self._cookies(request))
 
     async def _act(self, action, body):
         try:

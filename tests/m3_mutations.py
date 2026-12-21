@@ -5,6 +5,7 @@
 
 The method, the catalogue and the thirteen suites are those of tests/remediation_mutations.py. M3's own cases run
 against tests.m3_ui, and the catalogue's three cases in what M3 changed in server.py against the thirteen suites.
+W9 and W10 came with M3_REMEDIATION.md; the plan's AC-15 names the other 14.
 Unlike there, a suite that hangs has not noticed anything, and the tests that noticed are named.
 """
 import os
@@ -30,6 +31,11 @@ CASES = [
     ("W6", "web", "path=self.path, httponly=True", 'path="/", httponly=True'),
     ("W7", "web", "frame-ancestors 'none'; ", ""),
     ("W8", "web", "if args.keys() - ACTIONS[action]:", "if False:"),
+    # M3_REMEDIATION.md: the tab's secret
+    ("W9", "web", "return any(secret in self.sessions.get(_hash(cookie), ()) for cookie in self._cookies(request))",
+     "return any(_hash(cookie) in self.sessions for cookie in self._cookies(request))"),  # the cookie is enough
+    ("W10", "web", "secret in self.sessions.get(_hash(cookie), ())",
+     "_hash(cookie) in self.sessions and any(secret in known for known in self.sessions.values())"),  # any session's secret will do
     # --- what an interrupt does to approvals and launches (hub.py)
     ("I1", "hub", 'self._deny(rid, INTERRUPTED, "expired")', "pass"),
     ("I2", "hub", """if exits and agent_id in self._relaunch and launch.ending and await asyncio.shield(launch.ending) \\

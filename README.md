@@ -26,7 +26,7 @@ uv run --locked python -m agent_room
 ```
 
 It keeps its data in `~/.agent-room` (or `AGENT_ROOM_HOME`) and prints the address of the page, which signs one
-browser in, once. Enter prints another address, and Ctrl-C stops every agent and quits. Only simulated CLIs can
+tab in, once. Enter prints another address, for another tab or browser, and Ctrl-C stops every agent and quits. Only simulated CLIs can
 start, and they follow a script. To see the page at work, run the demo and do what it prints:
 
 ```bash
@@ -128,4 +128,4 @@ not pass.
 The last three commands change one fragment of the source in memory at a time and report which suite
 notices. `tests.remediation_mutations` runs every case against the thirteen M1 and M2 suites, which takes
 several hours; name cases to run some of them (`python -m tests.remediation_mutations G1a G1b`).
-`tests.m3_mutations` runs M3's 14 cases (`MUTATION_JOBS=4` runs four suites at a time).
+`tests.m3_mutations` runs M3's 16 cases (`MUTATION_JOBS=4` runs four suites at a time).
