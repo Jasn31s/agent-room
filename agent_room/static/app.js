@@ -223,8 +223,9 @@ function showToken(token) {
   $("issued").showModal();
 }
 
-$("issued-done").onclick = () => $("issued").close();
-$("issued").onclose = () => { $("issued-config").textContent = ""; };
+const forget = () => { $("issued-config").textContent = ""; };
+$("issued").onclose = forget;  // Escape closes it too
+$("issued-done").onclick = () => { forget(); $("issued").close(); };  // the close event comes only later
 
 function renderForms() {
   const locked = state.profiles.filter((p) => p.locked);

@@ -782,6 +782,9 @@ class Controls(UiCase):
         renewed = tomllib.loads(await dialog.locator("pre").inner_text())["mcp_servers"]["agent-room"]["http_headers"]["Authorization"][7:]
         self.assertNotEqual(renewed, token)
         self.assertNotEqual(await self.status("room", renewed), 401)
+        await self.page.keyboard.press("Escape")
+        await expect(dialog).to_be_hidden()
+        await expect(self.page.locator("#issued-config")).to_have_text("")
 
 
 class Lasting(UiCase):
@@ -846,6 +849,55 @@ class Lasting(UiCase):
             self.assertIs((await asyncio.wait_for(waiting, 5))[0], answer == "Allow")
             await self.seen(card, "Allowed" if answer == "Allow" else "Denied")
             await expect(card.locator(".outcome")).to_be_focused()  # not lost, and not on the next request's button
+
+    async def test_the_demo_can_be_followed(self):
+        """Step 6: what tests.m3_demo prints is what happens."""
+        demo = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "tests.m3_demo", stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        try:
+            url = None
+            while not url:
+                line = await asyncio.wait_for(demo.stdout.readline(), 10)
+                self.assertTrue(line, "the demo ended")
+                url = re.search(rb"http://127\.0\.0\.1:\d+/ui/\S+", line)
+            await self.page.goto(url[0].decode())
+            boxes = self.page.get_by_role("group", name="To").get_by_role("checkbox")
+            await expect(boxes).to_have_count(3)
+
+            async def write(text, to):
+                for name in "abc":
+                    await self.page.get_by_role("checkbox", name=name, exact=True).set_checked(name == to)
+                await self.page.get_by_label("Message", exact=True).fill(text)
+                await self.press(self.page, "Send")
+
+            for name in "abc":
+                await self.press(self.agent_box(name), "Start")
+                await self.seen(self.agent_box(name), "idle")
+            await write("Build the parser.", "a")
+            for name, command, answer in (("b", "pytest -q", "Allow"), ("a", "git push origin main", "Deny")):
+                card = self.page.get_by_role("listitem", name=re.compile(f"^Request .* from {name}$"))
+                await self.seen(card, command)
+                await self.press(card, answer)
+            await self.seen(self.page.locator("#messages"), "Done; the push was not allowed.")
+            await expect(self.page.locator("#messages details")).to_have_count(2)
+            await write("Go.", "c")
+            card = self.page.get_by_role("listitem", name=re.compile("^Request .* from c$"))
+            await self.seen(card, "sleep 1")
+            await self.press(self.agent_box("c"), "Interrupt")
+            await self.seen(card, "Withdrawn")
+            await self.seen(self.agent_box("c"), "idle")
+            await write("Go on.", "c")
+            await self.seen(self.page.locator("#messages"), "Parsed it.")
+            for name in "abc":
+                await self.seen(self.agent_box(name), "idle")
+            demo.send_signal(signal.SIGINT)
+            out, _ = await asyncio.wait_for(demo.communicate(), 10)
+            self.assertEqual(demo.returncode, 0, out.decode())
+            self.assertNotIn("Traceback", out.decode())
+        finally:
+            if demo.returncode is None:
+                demo.kill()
 
     async def test_ac13_nothing_scrolls_sideways(self):
         agent_id = await self.launch("c", "codex")

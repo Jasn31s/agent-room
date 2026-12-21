@@ -1,0 +1,50 @@
+"""Try the page by hand, with simulated agents that follow a script (M3_PLAN.md, step 6).
+
+    uv run --locked python -m tests.m3_demo
+
+It prepares a temporary home and runs the program itself on it, `python -m agent_room`. Everything is gone when it ends.
+"""
+import asyncio
+import os
+import tempfile
+from pathlib import Path
+
+from agent_room.__main__ import main
+from agent_room.adapters import FAKES, adapter_for
+from agent_room.hub import Hub
+
+from .m2_util import FAKE, scenario, substitutions, write_scenario
+
+AGENTS = {"a": ("claude", "e2e"), "b": ("codex", "e2e"), "c": ("antigravity", "interrupt", "turn")}
+STEPS = """Three simulated agents wait in the room "demo". They follow a script and understand nothing you write.
+
+  1. Press Start on a, b and c.
+  2. Send "Build the parser." (exactly that) to a only. a asks b for a review.
+  3. b asks to run pytest: Allow. a then asks to push: Deny.
+  4. Open the reasoning that a and b shared.
+  5. Send anything to c only. It asks to run a command: leave that, and press Interrupt on c.
+  6. Send anything to c again. It answers.
+
+Any other answer or message is not in the script, and that simulated CLI exits: its box says so.
+To begin again, quit and run this once more."""
+
+
+async def prepare(home):
+    hub = Hub(home, adapter_for)
+    for provider, fake in FAKE.items():
+        hub.add_profile(provider, "simulated", binary_path=str(FAKES / fake))
+        hub.lock_provider(provider, "simulated")
+    room = hub.create_room("demo", home, 10)
+    for name, (provider, *parts) in AGENTS.items():
+        agent_id, _ = hub.create_agent(room, name, provider, "simulated", "strict")
+        write_scenario(hub.home / "run" / str(agent_id) / "home",
+                       scenario(provider, ["start", *parts], substitutions(provider, "strict")))
+    await hub.close()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as home:
+        os.environ["AGENT_ROOM_HOME"] = str(Path(home) / "hub")
+        asyncio.run(prepare(os.environ["AGENT_ROOM_HOME"]))
+        print(STEPS + "\n", flush=True)
+        asyncio.run(main())
