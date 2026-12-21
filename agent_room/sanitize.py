@@ -102,6 +102,7 @@ SUMMARY_LIMIT, DETAIL_LIMIT, SESSION_ID_LIMIT = 2000, 500, 200
 # A tool run an adapter classified (§3, §9): its action type from this list, and the tool's name if it is an identifier.
 _TOOL_ACTIONS = ("command", "file_change", "file_read", "network", "mcp_tool", "other")
 _TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}")
+_DIGEST = re.compile(r"[0-9a-f]{64}")  # a tool event's `ref`: a SHA-256 naming the item it reports, never its ids
 
 
 class _RawReasoning(Exception):
@@ -254,9 +255,11 @@ def persistable(event):
     if kind in ("violation", "exit"):
         return {"type": kind, "detail": _text(event.get("detail"), DETAIL_LIMIT) or ""}
     if kind == "tool":  # a classified tool run: what ran, never its input or output; unclassified, nothing
-        action, name = event.get("action"), event.get("tool")
+        action, name, ref = event.get("action"), event.get("tool"), event.get("ref")
         named = isinstance(name, str) and _TOOL_NAME.fullmatch(name) and scrub(name) == name
-        return {"type": kind, "action": action, **({"tool": name} if named else {})} if action in _TOOL_ACTIONS else None
+        digest = isinstance(ref, str) and _DIGEST.fullmatch(ref)
+        return {"type": kind, "action": action, **({"ref": ref} if digest else {}),
+                **({"tool": name} if named else {})} if action in _TOOL_ACTIONS else None
     if kind in ("usage", "raw"):
         summaries, usage = [], {}
         _harvest(event if kind == "raw" else {"usage": event}, summaries, usage)

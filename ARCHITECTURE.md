@@ -704,7 +704,7 @@ only known fields of known event types are kept and everything else is discarded
 | `text`, `reasoning` | the text, redacted by shape and capped in length |
 | `violation`, `exit` | a short detail, redacted by shape |
 | `usage` | numeric values under known counter names |
-| `tool` | the §9 action type an adapter classified it as, and the tool's name if it is a plain identifier; never its input or output |
+| `tool` | the §9 action type an adapter classified it as, the tool's name if it is a plain identifier, and `ref`, a SHA-256 naming the reported item where the provider identifies it (a Codex item by its thread id, item id, type and status); never its input or output, nor the ids themselves |
 | `raw` (an unclassified provider event) | explicit reasoning summaries and usage, from recognized places only |
 | any other type | nothing |
 
@@ -947,6 +947,11 @@ The rule is the same for all of them:
   fences that launch before the call returns: its token stops working, nothing more is delivered
   to it, its waiting approvals are denied and the agent shows as `refused`. Only stopping the
   process is deferred.
+  An action is reported once. A Codex item that names its thread and its own id, and whose `tool`
+  record (its `ref`, §7) the agent already has, from this launch or an earlier one, is a replay
+  (`thread/resume` may send it again after a hub restart): nothing new is recorded and nothing is
+  refused. An item that is not on record, one that lacks either id, or one whose record cannot be
+  read is reported as it is read, at startup and before a turn is named included.
 - `doctor` findings that would let actions bypass the broker (provider allow rules, auto-approved
   MCP servers) are reported, and the agent can only be started after the human acknowledges them.
 - Attached sessions cannot be verified at all, so they get messaging only (§3.4).

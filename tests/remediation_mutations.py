@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .superseded import SUPERSEDED
 
-SUITE_TIMEOUT = 120  # seconds; unmutated, the slowest suite (m2_remediation) takes about 45 alone
+SUITE_TIMEOUT = 180  # seconds; unmutated, the slowest suite (m2_remediation) takes about 62 alone
 SCHEMA = "schema.sql"
 
 # label (the finding it belongs to), module, fragment, replacement
@@ -488,8 +488,17 @@ CASES = [
     ("R8a", "adapters.acp", "if self.updated in done:  # set only by",
      'if self.updated in done and self.rpc.waiting("session/prompt"):  # set only by'),
     ("R9a", "adapters.codex", 'elif self.turn_id and params.get("turnId") == self.turn_id:', "elif True:"),
-    ("R9b", "adapters.codex", "await self._actions(item)",
-     'await self._actions(item if params.get("turnId") == self.turn_id else {})'),  # actions tied to the turn
+    ("R9b", "adapters.codex", "await self._actions(params, item)",  # moved (R10): _actions takes the params too
+     'await self._actions(params, item if params.get("turnId") == self.turn_id else {})'),  # actions tied to the turn
+    # --- M2_REVERIFICATION_4.md (audit/m2-independent at 6ee6444): a Codex action already reported is reported once.
+    # Regression R10 of m2_remediation; RP (replay), as R10a and R10b are M1 labels
+    ("RPa", "adapters.codex", "if all(isinstance(i, str) and i for i in ids) else None", "if False else None"),  # no ref
+    ("RPb", "adapters.codex", "is False:\n                return", "is False:\n                pass"),  # replay reported
+    ("RPc", "adapters.codex", 'ids = params.get("threadId"), item.get("id")', 'ids = params.get("threadId"), "item"'),
+    ("RPd", "hub", 'if kind == "tool" and "ref" in clean and self._reported(agent_id, clean["ref"]):', "if False:"),
+    ("RPe", "hub", 'agent_id, type(e).__name__)\n            return False', 'agent_id, type(e).__name__)\n            return True'),
+    ("RPf", "sanitize", '**({"ref": ref} if digest else {}),', ""),  # the digest is not stored: nothing is on record
+    ("RPg", "sanitize", "digest = isinstance(ref, str) and _DIGEST.fullmatch(ref)", "digest = ref is not None"),
 ]
 UNMUTATED = ("-", "hub", "import asyncio", "import asyncio")  # the control: nothing changed, so nothing may fail
 SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.remediation_m1",

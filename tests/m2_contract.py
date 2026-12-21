@@ -446,7 +446,9 @@ class Contract(M2Case):
                         self.assertEqual(self.failures(agent_id), [])
                     tools = [json.loads(r[0]) for r in self.q(
                         "SELECT payload_json FROM events WHERE agent_id=? AND type='tool' ORDER BY id", agent_id)]
+                    refs = [t.pop("ref") for t in tools if "ref" in t]  # Codex names each item it reports by digest
                     self.assertEqual(tools, [{"type": "tool", "action": a, "tool": t} for a, t in expected[provider]])
+                    self.assertEqual(len(set(refs)), 2 if provider == "codex" else 0)
                     if mode == "read-only":
                         self.assertEqual(self.hub.agent(agent_id)["state_reason"],
                                          "unsupervised action: a file was changed in read-only mode")
@@ -456,7 +458,7 @@ class Contract(M2Case):
 
 
 class ToolEvents(unittest.TestCase):
-    """AC-7: a `tool` event keeps its action type and the tool's name, nothing else (§7)."""
+    """AC-7: a `tool` event keeps its action type, the tool's name and the digest naming its item, nothing else (§7)."""
 
     def test_only_the_action_and_a_plain_name_are_kept(self):
         from agent_room.sanitize import persistable
@@ -469,7 +471,12 @@ class ToolEvents(unittest.TestCase):
                 ({"type": "tool", "action": "file_read", "tool": "two words"}, {"type": "tool", "action": "file_read"}),
                 ({"type": "tool", "action": "rm -rf /", "tool": "mcp__room__send_message"}, None),  # unclassified
                 ({"type": "tool", "action": ["command"], "tool": "Bash"}, None),
-                ({"type": "tool", "tool": 7, "output": "CANARY"}, None)):
+                ({"type": "tool", "tool": 7, "output": "CANARY"}, None),
+                ({"type": "tool", "action": "file_change", "tool": "fileChange", "ref": "0f" * 32},  # a SHA-256 is kept
+                 {"type": "tool", "action": "file_change", "tool": "fileChange", "ref": "0f" * 32}),
+                *(({"type": "tool", "action": "file_change", "ref": ref}, {"type": "tool", "action": "file_change"})
+                  for ref in ("fc_9", "0F" * 32, "0f" * 31, "0f" * 33, None, 7, ["0f" * 32])),  # anything else is not
+                ({"type": "tool", "ref": "0f" * 32}, None)):
             self.assertEqual(persistable(event), kept)
 
 

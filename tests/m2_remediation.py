@@ -20,9 +20,15 @@ before it is held, and ends the turn only if it names that turn, also on a resum
 nothing; a peer message waits for the real completion. R7: only an ACP update valid by the pinned schema is evidence,
 and line order decides: such an update read before the prompt's answer acknowledges it, even if the answer is a
 refusal, in every grouping. R9 (M2_REMEDIATION_4B.md): a Codex item acts only for the turn it names.
+
+Class Reverification4: the blocker of the fourth reverification (M2_REVERIFICATION_4.md, audit/m2-independent at
+6ee6444), from its independent replay reproducer. R10: a Codex action this agent's CLI already reported, replayed on a
+resumed read-only thread, adds no record and stops nothing; one that is new, or that names no item, is still reported
+at once, also during startup and while turn/start is unanswered.
 """
 import asyncio
 import json
+import sqlite3
 import unittest
 
 from agent_room.adapters.process import Child
@@ -571,6 +577,162 @@ class Reverification3(M2Case):
                 await self.made[f"v{n}"].interrupt()
                 self.assertEqual(await self.finish(agent_id), (["delivered"], ["OK"] if n == 0 else []))
                 await self.hub.stop_agent(agent_id)
+
+
+def change(turn, item="fc1"):
+    """A completed Codex fileChange on thr_demo: a violation in read-only mode (§9). None leaves that id out."""
+    params = {"threadId": "thr_demo", "turnId": turn, "item": {"id": item, "type": "fileChange", "status": "completed",
+                                                               "changes": [{"kind": "update", "path": "/workspace/a.py"}]}}
+    if turn is None:
+        del params["turnId"]
+    if item is None:
+        del params["item"]["id"]
+    return {"method": "item/completed", "params": params}
+
+
+gate = {"recv": {"jsonrpc": "2.0", "method": "audit/release"}}  # the fake waits here until the test releases it
+REFUSED = "unsupervised action: a file was changed in read-only mode"
+
+
+class Reverification4(M2Case):
+    rows, settled, finish, restart = Remediation.rows, Remediation.settled, Remediation.finish, Remediation.restart
+    read_through = Remediation.read_through
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.peer, _ = self.hub.create_agent(self.room, "peer", "claude", "sim", "strict")  # never started: it only posts
+
+    def actions(self, agent_id):
+        return [r[0] for r in self.q("SELECT type FROM events WHERE agent_id=? AND type IN ('tool', 'violation') "
+                                     "ORDER BY id", agent_id)]
+
+    async def reported(self, name, first):
+        """The audit's setup: a read-only Codex agent names t1 on thr_demo, then reports the file change `first` and is
+        refused (§9). The hub restarts and relaunches nothing."""
+        agent_id = await self.launch(name, "codex", prompt, lines(*named("t1", 3)), ping, pong, gate, lines(first),
+                                     mode="read-only")
+        await self.hub.post(self.room, None, name, "one")
+        await self.read_through(agent_id, 2)
+        self.assertEqual(self.made[name].turn_id, "t1")
+        await self.made[name].rpc.notify("audit/release")
+        await until(lambda: agent_id not in self.hub.launches)
+        self.assertEqual((self.state(agent_id), self.actions(agent_id)), ("refused", ["tool", "violation"]))
+        await self.restart()
+        self.assertFalse(self.hub.launches)
+        return agent_id
+
+    async def reached(self, agent_id, rest=0):
+        """Wait until the launch is gone, or the fake has run all but its last `rest` steps and the delivery is over. The
+        test then asserts what it finds: a launch refused when it should run, or the reverse, fails at once (as R2a)."""
+        await until(lambda: agent_id not in self.hub.launches or self.failures(agent_id) or (
+            self.report(agent_id)["done"] == self.steps(agent_id) - rest and self.hub.launches[agent_id].delivery.done()))
+
+    def refused(self, agent_id, before=()):
+        """A second report: one more tool record and violation, and the launch refused for it."""
+        return ((self.failures(agent_id), self.state(agent_id), self.hub.agent(agent_id)["state_reason"],
+                 self.actions(agent_id), *before),
+                ([], "refused", REFUSED, ["tool", "violation"] * 2, *((["delivered", "queued"], []) for _ in before)))
+
+    async def test_r10_an_action_already_reported_never_stops_the_resumed_turn(self):
+        # (case, what the first launch reported, what the resumed launch reads, whether that is new)
+        cases = [("control", change("t1"), None, False),
+                 ("named", change("t1"), change("t1"), False),           # the audit's exact replay of t1/fc1
+                 ("idless", change(None), change(None), False),          # the same with no turnId on either
+                 ("fresh", change("t1"), change("t2", "fc2"), True),     # t2's own change: a violation
+                 ("older", change("t1"), change("t1", "fc0"), True),     # first report of another t1 item
+                 ("noitem", change("t1", None), change("t1", None), True)]  # no item id: cannot be known, so reported
+        answer, start = named("t2", 3)
+        item = agent_message("t2", "SECOND")
+        for case, first, replay, new in cases:
+            for placement in ("after", "before"):  # read after the turn/start answer, or while it is unanswered
+                frames = ([] if replay is None else [replay]) + ([completed("t2")] if placement == "after"
+                                                                 else [answer, start, item])
+                for grouping, writes in grouped(*frames):
+                    name = case + placement + grouping
+                    with self.subTest(case=name):
+                        agent_id = await self.reported(name, first)
+                        if placement == "after":
+                            head, tail = [lines(answer, start, item), ping, pong], [gate, *writes, *peer_turn]
+                        else:
+                            head, tail = [*writes, ping, pong], [gate, lines(completed("t2")), *peer_turn]
+                        self.script(agent_id, prompt, *head, *tail)
+                        await self.hub.start_agent(agent_id)  # explicit: it resumes thr_demo in read-only mode
+                        adapter = self.made[name]
+                        await self.hub.post(self.room, None, name, "two")
+                        await self.reached(agent_id, len(tail))
+                        if new and placement == "before":  # reported at once, before Codex names t2: "two" stays queued
+                            self.assertEqual(*self.refused(agent_id, [self.rows(agent_id)]))
+                            continue
+                        self.assertEqual((adapter.thread_id, adapter.turn_id, adapter.reply, self.state(agent_id),
+                                          self.rows(agent_id), self.actions(agent_id)),
+                                         ("thr_demo", "t2", "SECOND", "running", (["delivered"] * 2, []),
+                                          ["tool", "violation"]))  # a replay read before the answer added nothing
+                        await self.hub.post(self.room, self.peer, name, "PEER")  # t2 runs: a peer message waits
+                        await until(lambda: self.hub.launches[agent_id].delivery.done())
+                        self.assertEqual(self.rows(agent_id), (["delivered", "delivered", "queued"], []))
+                        await adapter.rpc.notify("audit/release")
+                        await self.reached(agent_id)
+                        if new:  # a new change while t2 runs: reported, and the launch is refused at once
+                            self.assertEqual(*self.refused(agent_id))
+                            continue
+                        # nothing new: t2 ran to its real completion, SECOND was published once, PEER went out as t3
+                        self.assertEqual((self.failures(agent_id), self.state(agent_id), self.rows(agent_id),
+                                          self.actions(agent_id)),
+                                         ([], "idle", (["delivered"] * 3, ["SECOND"]), ["tool", "violation"]))
+                        await self.hub.stop_agent(agent_id)
+
+    async def test_r10_a_new_change_is_reported_during_startup_and_with_no_start_answer(self):
+        """The record never delays a change that is not on it: one read while thread/resume is unanswered, or while a
+        turn/start answer never comes, refuses the launch at once. A replay of t1/fc1 during startup adds nothing,
+        unless the record cannot be read: then it is reported again."""
+        for case in ("startupnew", "startupreplay", "unreadable", "unanswered"):
+            with self.subTest(case=case):
+                agent_id = await self.reported(case, change("t1"))
+                if case == "unanswered":  # the fake never answers turn/start: only the change can end the launch
+                    self.script(agent_id, prompt, lines(change("t1", "fc0")), ping, pong)
+                else:
+                    steps = self.script(agent_id, prompt, lines(*named("t2", 3), agent_message("t2", "SECOND"),
+                                                                completed("t2")), ping, pong)
+                    n = next(j for j, s in enumerate(steps) if s.get("recv", {}).get("method") == "thread/resume")
+                    steps.insert(n + 1, lines(change("t1", "fc0" if case == "startupnew" else "fc1")))  # before its answer
+                    write_scenario(self.home(agent_id), steps)
+                if case in ("startupnew", "unreadable"):
+                    if case == "unreadable":  # the one read of the record fails
+                        self.hub.db.set_authorizer(lambda op, arg1, arg2, *rest: sqlite3.SQLITE_DENY if (
+                            op == sqlite3.SQLITE_FUNCTION and arg2 == "json_extract") else sqlite3.SQLITE_OK)
+                    try:
+                        with self.assertRaisesRegex(Exception, "halted while starting"):
+                            await self.hub.start_agent(agent_id)
+                        await until(lambda: agent_id not in self.hub.launches)
+                    finally:
+                        self.hub.db.set_authorizer(None)
+                    self.assertEqual(*self.refused(agent_id))
+                    continue
+                await self.hub.start_agent(agent_id)
+                await self.hub.post(self.room, None, case, "two")
+                if case == "startupreplay":
+                    await self.reached(agent_id)
+                    self.assertEqual((self.failures(agent_id), self.state(agent_id), self.rows(agent_id),
+                                      self.actions(agent_id)),
+                                     ([], "idle", (["delivered"] * 2, ["SECOND"]), ["tool", "violation"]))
+                    await self.hub.stop_agent(agent_id)
+                    continue
+                # the change is read before the ping is answered, so this ends at once either way, well before the
+                # 30 s answer limit: the launch is gone, or the fake ran through and the test sees what it left
+                await until(lambda: agent_id not in self.hub.launches or self.failures(agent_id)
+                            or self.report(agent_id)["done"] == self.steps(agent_id))
+                self.assertEqual(*self.refused(agent_id, [self.rows(agent_id)]))
+
+    async def test_r10_a_tool_record_names_its_item_by_digest_only(self):
+        """§7: what the record keeps of a Codex item is a SHA-256 of its ids, never the ids or the item."""
+        agent_id = await self.reported("digest", change("t1", "fc-ITEM"))  # not hex: no digest can contain it
+        payloads = [json.loads(r[0]) for r in self.q("SELECT payload_json FROM events WHERE agent_id=? AND type='tool'",
+                                                     agent_id)]
+        self.assertEqual([sorted(p) for p in payloads], [["action", "ref", "tool", "type"]])
+        self.assertRegex(payloads[0]["ref"], "^[0-9a-f]{64}$")
+        dump = "\n".join(self.hub.db.iterdump())
+        for raw in ("fc-ITEM", "/workspace/a.py"):
+            self.assertNotIn(raw, dump)
 
 
 if __name__ == "__main__":

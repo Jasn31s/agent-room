@@ -1,5 +1,7 @@
 """Codex: one `codex app-server` per agent, JSON-RPC 2.0 over stdio (ARCHITECTURE §3.2)."""
 import asyncio
+import hashlib
+import json
 import logging
 import re
 import sys
@@ -125,7 +127,7 @@ class CodexAdapter:
         if method == "turn/started":
             pass  # names no turn: only the turn/start answer does, matched to its request (R6)
         elif method in ("turn/completed", "item/completed"):
-            await self._actions(item)
+            await self._actions(params, item)
             if self.held is not None:
                 self.held.append((method, params))  # no turn is named yet: kept until the turn/start answer names one
             else:
@@ -152,11 +154,20 @@ class CodexAdapter:
             await self.emit({"type": "text", "text": reply})
         await self.emit({"type": "state", "state": "idle"})
 
-    async def _actions(self, item):
-        """What the CLI reports it did is recorded on receipt, whatever turn it names: tying it to a turn could hide it."""
+    async def _actions(self, params, item):
+        """What the CLI reports it did is recorded on receipt, whatever turn it names: tying it to a turn could hide it.
+
+        Once: an item that names its thread and its own id carries `ref`, a digest of those with its type and status.
+        The hub answers False for a ref it holds already, as when thread/resume replays an item an earlier launch
+        reported (AC-6); then nothing more is said of it. An item without both ids cannot be known, so it is reported
+        each time it is read."""
         kind = item.get("type")
         if kind in TOOLS:
-            await self.emit({"type": "tool", "action": classify(kind), "tool": kind})
+            ids = params.get("threadId"), item.get("id")
+            ref = hashlib.sha256(json.dumps([*ids, kind, item.get("status")]).encode()).hexdigest() \
+                if all(isinstance(i, str) and i for i in ids) else None
+            if await self.emit({"type": "tool", "action": classify(kind), "tool": kind, "ref": ref}) is False:
+                return
             if kind == "fileChange" and self.mode == "read-only" and item.get("status") == "completed":
                 await self.emit({"type": "violation", "detail": "a file was changed in read-only mode"})  # §9
 
