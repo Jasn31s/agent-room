@@ -1,5 +1,8 @@
 # M3 implementation: the web UI against simulated CLIs
 
+**Followed by [M3_REMEDIATION.md](M3_REMEDIATION.md)**, which corrects AC-13 and the cookie risk listed at the end. This
+report describes `8929f73` and is otherwise unchanged.
+
 Status: implemented on branch `claude/serene-ramanujan-f97d00`, 2026-12-21, following [M3_PLAN.md](M3_PLAN.md) as
 approved at `9eb8885`. All 15 acceptance criteria pass at `8929f73`, with one approved exception to AC-14 (below).
 **Live provider execution stays disabled:** M3 does not touch the M2 gate, and the page has no way around it.
