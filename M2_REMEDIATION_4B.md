@@ -1,5 +1,9 @@
 # M2 remediation 4B: ACP acknowledgement by line order, Codex items tied to their turn
 
+> **One limitation is superseded by [M2_REMEDIATION_5.md](M2_REMEDIATION_5.md).** A Codex item that an earlier launch
+> already reported is no longer recorded again when it is replayed: each of its records is made once, and a replay
+> raises no second violation.
+
 Status: correction on branch `claude/loving-bell-ttkwly`, 2026-12-19. It follows
 [M2_REMEDIATION_4.md](M2_REMEDIATION_4.md) and replaces one of its rules. That report answered the HOLD in
 [M2_REVERIFICATION_3.md](https://github.com/smalllimez-oss/agent-room/blob/dfe17fd/M2_REVERIFICATION_3.md)

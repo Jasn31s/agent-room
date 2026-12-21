@@ -506,7 +506,7 @@ CASES = [
      '[*ids, kind, item.get("status")]'),  # the turn is not part of the ref: fc1 under t2 passes for t1's fc1
     ("RPi", "hub", 'if "ref" in clean and self._reported', 'if kind == "tool" and "ref" in clean and self._reported'),
     ("RPj", "hub", 'self._reported(agent_id, kind, clean["ref"])',
-     'self._reported(agent_id, "tool", clean["ref"])'),  # any record is judged by the tool record (716335d's rule)
+     'self._reported(agent_id, "tool", clean["ref"])'),  # a violation is judged by the tool record: never made
     ("RPk", "sanitize", 'ref = {"ref": ref} if kind in ("tool", "violation") and',
      'ref = {"ref": ref} if kind == "tool" and'),  # a violation's ref is not kept: a replay is refused again
 ]
