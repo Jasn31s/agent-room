@@ -946,7 +946,8 @@ class Boundary(HubCase):
                    "issue_attach_token": (desk,), "revoke_attach_token": (desk,), "start_agent": (a,),
                    "post": (self.room, None, ["a"], "x"), "resume_room": (self.room,), "read_messages": (a,),
                    "share_reasoning": (a, "c", "w"), "decide": (1, True), "add_rule": ("global", None, "Bash", "ls", "deny"),
-                   "agent": (a,), "caller": ("a-token",), "stop_agent": (a,)}  # a stop that would stop nothing says so
+                   "agent": (a,), "caller": ("a-token",), "stop_agent": (a,),  # a stop that would stop nothing says so
+                   "interrupt_agent": (a,), "revoke_rule": (1,)}
         harmless = {"deny_pending": ("late",), "emit": (a, {"type": "text", "text": "late"}),
                     "agent_for_token": ("a-token",), "close": ()}
         public = {name for name, value in vars(Hub).items() if callable(value) and not name.startswith("_")}
