@@ -157,19 +157,19 @@ class CodexAdapter:
     async def _actions(self, params, item):
         """What the CLI reports it did is recorded on receipt, whatever turn it names: tying it to a turn could hide it.
 
-        Once: an item that names its thread and its own id carries `ref`, a digest of those with its type and status.
-        The hub answers False for a ref it holds already, as when thread/resume replays an item an earlier launch
-        reported (AC-6); then nothing more is said of it. An item without both ids cannot be known, so it is reported
-        each time it is read."""
+        Once: an item that names its thread and its own id gets `ref`, a digest of those with its turn, type and
+        status, and each record it makes (its tool, a violation) carries it. The hub makes no record twice (§9), so an
+        item that thread/resume replays after an earlier launch reported it adds nothing and stops nothing (AC-6),
+        while a record that was never made, such as a violation lost after its tool record, is made now. An item
+        without both ids cannot be known, so it is reported each time it is read."""
         kind = item.get("type")
         if kind in TOOLS:
             ids = params.get("threadId"), item.get("id")
-            ref = hashlib.sha256(json.dumps([*ids, kind, item.get("status")]).encode()).hexdigest() \
+            ref = hashlib.sha256(json.dumps([*ids, params.get("turnId"), kind, item.get("status")]).encode()).hexdigest() \
                 if all(isinstance(i, str) and i for i in ids) else None
-            if await self.emit({"type": "tool", "action": classify(kind), "tool": kind, "ref": ref}) is False:
-                return
+            await self.emit({"type": "tool", "action": classify(kind), "tool": kind, "ref": ref})
             if kind == "fileChange" and self.mode == "read-only" and item.get("status") == "completed":
-                await self.emit({"type": "violation", "detail": "a file was changed in read-only mode"})  # §9
+                await self.emit({"type": "violation", "detail": "a file was changed in read-only mode", "ref": ref})  # §9
 
     async def _completed(self, item):
         """A turn's own output, once the item is tied to the turn this launch runs."""

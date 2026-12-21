@@ -24,7 +24,8 @@ refusal, in every grouping. R9 (M2_REMEDIATION_4B.md): a Codex item acts only fo
 Class Reverification4: the blocker of the fourth reverification (M2_REVERIFICATION_4.md, audit/m2-independent at
 6ee6444), from its independent replay reproducer. R10: a Codex action this agent's CLI already reported, replayed on a
 resumed read-only thread, adds no record and stops nothing; one that is new, or that names no item, is still reported
-at once, also during startup and while turn/start is unanswered.
+at once, also during startup and while turn/start is unanswered. Each record is made once (M2_REMEDIATION_5.md): a
+violation whose record was lost after its tool record is reported again, and an item id read under another turn is new.
 """
 import asyncio
 import json
@@ -627,11 +628,11 @@ class Reverification4(M2Case):
         await until(lambda: agent_id not in self.hub.launches or self.failures(agent_id) or (
             self.report(agent_id)["done"] == self.steps(agent_id) - rest and self.hub.launches[agent_id].delivery.done()))
 
-    def refused(self, agent_id, before=()):
-        """A second report: one more tool record and violation, and the launch refused for it."""
+    def refused(self, agent_id, before=(), actions=("tool", "violation") * 2):
+        """A second report: one more tool record and violation (or only the `actions` given), and the launch refused."""
         return ((self.failures(agent_id), self.state(agent_id), self.hub.agent(agent_id)["state_reason"],
                  self.actions(agent_id), *before),
-                ([], "refused", REFUSED, ["tool", "violation"] * 2, *((["delivered", "queued"], []) for _ in before)))
+                ([], "refused", REFUSED, list(actions), *((["delivered", "queued"], []) for _ in before)))
 
     async def test_r10_an_action_already_reported_never_stops_the_resumed_turn(self):
         # (case, what the first launch reported, what the resumed launch reads, whether that is new)
@@ -640,7 +641,9 @@ class Reverification4(M2Case):
                  ("idless", change(None), change(None), False),          # the same with no turnId on either
                  ("fresh", change("t1"), change("t2", "fc2"), True),     # t2's own change: a violation
                  ("older", change("t1"), change("t1", "fc0"), True),     # first report of another t1 item
-                 ("noitem", change("t1", None), change("t1", None), True)]  # no item id: cannot be known, so reported
+                 ("noitem", change("t1", None), change("t1", None), True),  # no item id: cannot be known, so reported
+                 ("reused", change("t1"), change("t2"), True),           # fc1's id under t2: not the item on record
+                 ("lost", change("t1"), change("t1"), "lost")]           # the replay of an item whose violation was lost
         answer, start = named("t2", 3)
         item = agent_message("t2", "SECOND")
         for case, first, replay, new in cases:
@@ -651,6 +654,10 @@ class Reverification4(M2Case):
                     name = case + placement + grouping
                     with self.subTest(case=name):
                         agent_id = await self.reported(name, first)
+                        if new == "lost":  # what a hub that died between t1/fc1's tool record and its violation leaves
+                            self.hub.db.execute("DELETE FROM events WHERE agent_id=? AND type='violation'", (agent_id,))
+                        kept = ["tool"] if new == "lost" else ["tool", "violation"]  # on record from the first launch
+                        made = kept + ["violation"] if new == "lost" else kept * 2  # a second report adds what is missing
                         if placement == "after":
                             head, tail = [lines(answer, start, item), ping, pong], [gate, *writes, *peer_turn]
                         else:
@@ -661,19 +668,19 @@ class Reverification4(M2Case):
                         await self.hub.post(self.room, None, name, "two")
                         await self.reached(agent_id, len(tail))
                         if new and placement == "before":  # reported at once, before Codex names t2: "two" stays queued
-                            self.assertEqual(*self.refused(agent_id, [self.rows(agent_id)]))
+                            self.assertEqual(*self.refused(agent_id, [self.rows(agent_id)], made))
                             continue
                         self.assertEqual((adapter.thread_id, adapter.turn_id, adapter.reply, self.state(agent_id),
                                           self.rows(agent_id), self.actions(agent_id)),
                                          ("thr_demo", "t2", "SECOND", "running", (["delivered"] * 2, []),
-                                          ["tool", "violation"]))  # a replay read before the answer added nothing
+                                          kept))  # a replay read before the answer added nothing
                         await self.hub.post(self.room, self.peer, name, "PEER")  # t2 runs: a peer message waits
                         await until(lambda: self.hub.launches[agent_id].delivery.done())
                         self.assertEqual(self.rows(agent_id), (["delivered", "delivered", "queued"], []))
                         await adapter.rpc.notify("audit/release")
                         await self.reached(agent_id)
                         if new:  # a new change while t2 runs: reported, and the launch is refused at once
-                            self.assertEqual(*self.refused(agent_id))
+                            self.assertEqual(*self.refused(agent_id, actions=made))
                             continue
                         # nothing new: t2 ran to its real completion, SECOND was published once, PEER went out as t3
                         self.assertEqual((self.failures(agent_id), self.state(agent_id), self.rows(agent_id),
@@ -724,12 +731,13 @@ class Reverification4(M2Case):
                 self.assertEqual(*self.refused(agent_id, [self.rows(agent_id)]))
 
     async def test_r10_a_tool_record_names_its_item_by_digest_only(self):
-        """§7: what the record keeps of a Codex item is a SHA-256 of its ids, never the ids or the item."""
+        """§7: what the records keep of a Codex item is a SHA-256 of its ids, never the ids or the item."""
         agent_id = await self.reported("digest", change("t1", "fc-ITEM"))  # not hex: no digest can contain it
-        payloads = [json.loads(r[0]) for r in self.q("SELECT payload_json FROM events WHERE agent_id=? AND type='tool'",
-                                                     agent_id)]
-        self.assertEqual([sorted(p) for p in payloads], [["action", "ref", "tool", "type"]])
+        payloads = [json.loads(r[0]) for r in self.q("SELECT payload_json FROM events WHERE agent_id=? AND type IN "
+                                                     "('tool', 'violation') ORDER BY id", agent_id)]
+        self.assertEqual([sorted(p) for p in payloads], [["action", "ref", "tool", "type"], ["detail", "ref", "type"]])
         self.assertRegex(payloads[0]["ref"], "^[0-9a-f]{64}$")
+        self.assertEqual(payloads[1]["ref"], payloads[0]["ref"])  # the violation names the same item
         dump = "\n".join(self.hub.db.iterdump())
         for raw in ("fc-ITEM", "/workspace/a.py"):
             self.assertNotIn(raw, dump)

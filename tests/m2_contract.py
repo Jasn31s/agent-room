@@ -458,7 +458,8 @@ class Contract(M2Case):
 
 
 class ToolEvents(unittest.TestCase):
-    """AC-7: a `tool` event keeps its action type, the tool's name and the digest naming its item, nothing else (§7)."""
+    """AC-7: a `tool` event keeps its action type, the tool's name and the digest naming its item, nothing else; a
+    violation keeps that digest too (§7)."""
 
     def test_only_the_action_and_a_plain_name_are_kept(self):
         from agent_room.sanitize import persistable
@@ -476,7 +477,11 @@ class ToolEvents(unittest.TestCase):
                  {"type": "tool", "action": "file_change", "tool": "fileChange", "ref": "0f" * 32}),
                 *(({"type": "tool", "action": "file_change", "ref": ref}, {"type": "tool", "action": "file_change"})
                   for ref in ("fc_9", "0F" * 32, "0f" * 31, "0f" * 33, None, 7, ["0f" * 32])),  # anything else is not
-                ({"type": "tool", "ref": "0f" * 32}, None)):
+                ({"type": "tool", "ref": "0f" * 32}, None),
+                ({"type": "violation", "detail": "d", "ref": "0f" * 32},  # a violation names its item the same way
+                 {"type": "violation", "detail": "d", "ref": "0f" * 32}),
+                ({"type": "violation", "detail": "d", "ref": "fc_9"}, {"type": "violation", "detail": "d"}),
+                ({"type": "exit", "detail": "d", "ref": "0f" * 32}, {"type": "exit", "detail": "d"})):  # an exit does not
             self.assertEqual(persistable(event), kept)
 
 

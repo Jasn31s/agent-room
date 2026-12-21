@@ -880,8 +880,9 @@ class Hub:
         its stop cannot touch the next one. Only the allowlisted part of an event is stored (§7).
         A violation or an exit fences the launch before anything is stored. A storage failure is
         never raised into the adapter: the hub ends a launch it cannot keep a record of.
-        A `tool` event whose `ref` is already on record for the agent, from this launch or an earlier
-        one, is a replay: nothing is stored and the answer is False, so the adapter reports nothing more of it.
+        An event that carries a `ref` (§9) is a replay if the agent already has a record of its type with
+        that ref, from this launch or an earlier one: nothing is stored or acted on. So each record of an
+        item is made once, and one that was never made (a violation after its tool record) is made now.
         """
         current = self.launches.get(agent_id)
         if self.closing or current is None or current.halted or launch not in (None, current):
@@ -890,8 +891,8 @@ class Hub:
         if clean is None:
             return
         kind, news = clean["type"], False
-        if kind == "tool" and "ref" in clean and self._reported(agent_id, clean["ref"]):
-            return False
+        if "ref" in clean and self._reported(agent_id, kind, clean["ref"]):
+            return
         if kind == "violation":
             self._end(current, "refused", ("unsupervised action: " + clean["detail"]).rstrip(": "))
         elif kind == "exit":
@@ -923,14 +924,15 @@ class Hub:
         if kind == "state" and clean["state"] == "idle" and news and not current.offering:
             await self._kick(agent_id)
 
-    def _reported(self, agent_id, ref):
-        """Whether the agent's events hold a tool record with this ref. A read that fails is a no: report it again.
-        shortcut: scans the events table for each identified tool item; index it if event volume makes that slow."""
+    def _reported(self, agent_id, kind, ref):
+        """Whether the agent's events hold a record of this type with this ref. A read that fails is a no: report
+        it again.
+        shortcut: scans the agent's events for each identified record; index it if event volume makes that slow."""
         try:
-            return self.db.execute("SELECT 1 FROM events WHERE agent_id=? AND type='tool' AND "
-                                   "json_extract(payload_json, '$.ref')=? LIMIT 1", (agent_id, ref)).fetchone() is not None
+            return self.db.execute("SELECT 1 FROM events WHERE agent_id=? AND type=? AND json_extract(payload_json, "
+                                   "'$.ref')=? LIMIT 1", (agent_id, kind, ref)).fetchone() is not None
         except Exception as e:
-            log.error("storage: could not read the tool records of agent %s (%s)", agent_id, type(e).__name__)
+            log.error("storage: could not read the %s records of agent %s (%s)", kind, agent_id, type(e).__name__)
             return False
 
     # ---- messages and routing (§4) -----------------------------------------------------------

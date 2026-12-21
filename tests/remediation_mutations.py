@@ -491,14 +491,24 @@ CASES = [
     ("R9b", "adapters.codex", "await self._actions(params, item)",  # moved (R10): _actions takes the params too
      'await self._actions(params, item if params.get("turnId") == self.turn_id else {})'),  # actions tied to the turn
     # --- M2_REVERIFICATION_4.md (audit/m2-independent at 6ee6444): a Codex action already reported is reported once.
-    # Regression R10 of m2_remediation; RP (replay), as R10a and R10b are M1 labels
+    # Regression R10 of m2_remediation; RP (replay), as R10a and R10b are M1 labels. M2_REMEDIATION_5.md: each record
+    # (tool, violation) carries the ref and is made once, and the ref names the item's turn; RPb is redefined for that.
     ("RPa", "adapters.codex", "if all(isinstance(i, str) and i for i in ids) else None", "if False else None"),  # no ref
-    ("RPb", "adapters.codex", "is False:\n                return", "is False:\n                pass"),  # replay reported
+    ("RPb", "adapters.codex", '"a file was changed in read-only mode", "ref": ref}',
+     '"a file was changed in read-only mode"}'),  # the violation names no item: a replay is refused again
     ("RPc", "adapters.codex", 'ids = params.get("threadId"), item.get("id")', 'ids = params.get("threadId"), "item"'),
-    ("RPd", "hub", 'if kind == "tool" and "ref" in clean and self._reported(agent_id, clean["ref"]):', "if False:"),
-    ("RPe", "hub", 'agent_id, type(e).__name__)\n            return False', 'agent_id, type(e).__name__)\n            return True'),
-    ("RPf", "sanitize", '**({"ref": ref} if digest else {}),', ""),  # the digest is not stored: nothing is on record
-    ("RPg", "sanitize", "digest = isinstance(ref, str) and _DIGEST.fullmatch(ref)", "digest = ref is not None"),
+    ("RPd", "hub", 'if "ref" in clean and self._reported(agent_id, kind, clean["ref"]):', "if False:"),  # no record read
+    ("RPe", "hub", 'kind, agent_id, type(e).__name__)\n            return False',
+     'kind, agent_id, type(e).__name__)\n            return True'),  # a record that cannot be read counts as made
+    ("RPf", "sanitize", 'ref = {"ref": ref} if kind in ("tool", "violation")', 'ref = {} if kind in ("tool", "violation")'),
+    ("RPg", "sanitize", 'isinstance(ref, str) and _DIGEST.fullmatch(ref) else {}', "ref is not None else {}"),
+    ("RPh", "adapters.codex", '[*ids, params.get("turnId"), kind, item.get("status")]',
+     '[*ids, kind, item.get("status")]'),  # the turn is not part of the ref: fc1 under t2 passes for t1's fc1
+    ("RPi", "hub", 'if "ref" in clean and self._reported', 'if kind == "tool" and "ref" in clean and self._reported'),
+    ("RPj", "hub", 'self._reported(agent_id, kind, clean["ref"])',
+     'self._reported(agent_id, "tool", clean["ref"])'),  # any record is judged by the tool record (716335d's rule)
+    ("RPk", "sanitize", 'ref = {"ref": ref} if kind in ("tool", "violation") and',
+     'ref = {"ref": ref} if kind == "tool" and'),  # a violation's ref is not kept: a replay is refused again
 ]
 UNMUTATED = ("-", "hub", "import asyncio", "import asyncio")  # the control: nothing changed, so nothing may fail
 SUITES = {"original": None, "audit": "tests.audit_m1", "remediation": "tests.remediation_m1",
