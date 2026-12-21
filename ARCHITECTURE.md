@@ -1,13 +1,14 @@
 # Agent Room V1 — Architecture
 
-Status: 2026-12-17. M1 is implemented. It failed an independent audit ([AUDIT_M1.md](AUDIT_M1.md)),
+Status: 2026-12-21. M1 is implemented. It failed an independent audit ([AUDIT_M1.md](AUDIT_M1.md)),
 was corrected ([M1_REMEDIATION.md](M1_REMEDIATION.md)), failed re-verification
 ([M1_REVERIFICATION.md](M1_REVERIFICATION.md)), was corrected again
 ([M1_REMEDIATION_2.md](M1_REMEDIATION_2.md)), failed re-verification a second time
 ([M1_REVERIFICATION_2.md](M1_REVERIFICATION_2.md)) and has been corrected a third time
 ([M1_REMEDIATION_3.md](M1_REMEDIATION_3.md)), which also removed the migration of experimental
 databases (§7). It passed independent functional acceptance at `1b4e33c`; the two follow-ups that review raised
-(F1, F2) are addressed in [M1_FOLLOWUP.md](M1_FOLLOWUP.md). M2–M5 are design only; [M2_PLAN.md](M2_PLAN.md) plans M2. Nothing here has been run against
+(F1, F2) are addressed in [M1_FOLLOWUP.md](M1_FOLLOWUP.md). M2, the adapters, is accepted at `8bfb7bf`. M3, the web UI, is
+implemented ([M3_IMPLEMENTATION.md](M3_IMPLEMENTATION.md)). M4 and M5 are design only. Nothing here has been run against
 a logged-in CLI or a model. [Appendix A](#appendix-a--what-was-verified-and-how) sorts every vendor
 claim into three groups: checked against the real binary in the cloud, read in vendor docs
 only, or still to be confirmed on the Mac once Remote Control is connected.
@@ -639,7 +640,7 @@ deliveries(message_id, agent_id, state, delivered_at,  PRIMARY KEY(message_id, a
 permission_requests(id, agent_id, tool, subject, input_json, status,   -- pending|allowed|denied|expired
                     decided_by,                  -- human | rule:<id> | builtin
                     reason, created_at, decided_at)
-permission_rules(id, scope, scope_id,            -- global | room | agent
+permission_rules(id, scope, scope_id,            -- global | room | agent; revoked: agent with a NULL scope_id
                  tool, subject, decision, created_at)
 test_runs(id, room_id, requested_by_agent_id, commit_sha, command,
           exit_code, duration_ms, output_tail, started_at)
@@ -907,7 +908,8 @@ sequenceDiagram
 
 The broker only ever picks one-shot answers. It never sends Codex's `acceptForSession` or an
 ACP "always" option, because remembered approvals live in the hub's own rules, where the human
-can see and revoke them. At the gate, nothing but the broker's explicit `True` becomes an allow.
+can see and revoke them. A revoked rule is rescoped to an agent that cannot exist, so it matches
+nothing; its row stays, because recorded decisions name it (`rule:<id>`). At the gate, nothing but the broker's explicit `True` becomes an allow.
 
 **Per-agent modes.** Three, mapped onto each provider's native controls. There is no fourth.
 
@@ -1056,6 +1058,9 @@ register, receive a turn or overwrite a later one, however late its startup comp
   and any rule it creates are stored in one transaction before the agent is answered; if they
   cannot be stored, the answer is deny. A request whose waiting call was cancelled is expired,
   not decided. No MCP tool approves a request, and the UI's API is authenticated (below).
+- An interrupt withdraws what the agent is waiting for before the CLI is told, and until the turn
+  has ended the agent is allowed nothing. Claude Code's interrupt ends its process; it is started
+  again only after that very exit, and not if it was stopped, refused or shut down meanwhile.
 - Provider-native allow rules that already exist in a profile or project still apply inside
   the CLI and never reach the broker: a `permissions.allow` entry in a Claude settings file, a
   Codex execution-policy rule, an Antigravity `permissions.allow` list. The hub logs those tool
@@ -1065,8 +1070,15 @@ register, receive a turn or overwrite a later one, however late its startup comp
 **UI and API authentication.** The API that answers permission requests must not be reachable by
 an agent running `curl` or by a web page. The hub generates a token at startup, prints a one-time
 URL to the terminal that started it (as Jupyter does), and sets an `HttpOnly`, `SameSite=Strict`
-cookie on first visit. The token is held in memory only. Every API request must carry the cookie
-and pass `Host` and `Origin` checks.
+cookie on first visit. Enter in that terminal prints another. All of it is held in memory only.
+Every request must carry the exact `Host`, every API request the cookie, and every POST the hub's
+own `Origin`; a missing one is refused.
+
+The UI lives under `/ui/<random>/` and the cookie is limited to that path. Browsers ignore the port
+when they send a cookie, and `SameSite` counts another port as the same site, so without the path an
+agent's dev server on `127.0.0.1` would receive the cookie as soon as the human opened it, and could
+approve its own requests. The path is not a strong secret: it is in the browser's history. The page
+cannot be framed, loads nothing from outside the hub, and sets agent text as text, never as markup.
 
 **Threat model, stated plainly.** All agents run as the same macOS user as the hub. Supervision
 is a control on what agents are *permitted* to do, backed by each vendor's own permission engine
@@ -1162,7 +1174,8 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
 
 ## 11. Running on the Mac
 
-- Start: `uv run agent-room` in a terminal. It prints the UI URL and opens it. Stopping the hub
+- Start: `uv run --locked python -m agent_room` in a terminal. It prints the UI's one-time URL and does
+  not open it, which would put the token on a command line. Stopping the hub (Ctrl-C)
   stops the agents; the human starts them again, and each resumes its provider session.
 - Footprint: the hub is one small Python process. Each agent is one CLI process plus whatever it
   spawns (shells, language servers, test runs). A default cap of 6 concurrently running agents
