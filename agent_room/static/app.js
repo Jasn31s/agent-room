@@ -192,7 +192,7 @@ function makeAgent(a) {
   });
   const buttons = a.kind === "attached"
     ? { issue: on("issue_attach_token", "New token", showToken), revoke: on("revoke_attach_token", "Revoke token") }
-    : { start: on("start_agent", "Start"), stop: on("stop_agent", "Stop"),
+    : { start: on("start_agent", "Start"), interrupt: on("interrupt_agent", "Interrupt"), stop: on("stop_agent", "Stop"),
         confirm: on("confirm_stopped", "Confirm it exited") };
   const el = h("li", { className: "agent", ariaLabel: `Agent ${a.name}` },
     h("h3", {}, a.name), h("span", { className: "state" }),
@@ -209,9 +209,10 @@ function updateAgent(el, a) {
   put(el.querySelector(".reason"), lost
     ? "Agent Room could not see this agent's process end. Check that it is gone, then confirm it: only then can the agent start."
     : a.reason ?? "");
-  const { start, stop, confirm, revoke } = el.buttons;
+  const { start, interrupt, stop, confirm, revoke } = el.buttons;
   if (revoke) return enable(revoke, a.has_token);
   enable(start, !a.launched && !lost && ["stopped", "refused"].includes(a.state));
+  enable(interrupt, a.state === "running");
   enable(stop, a.launched);
   enable(confirm, lost);
   confirm.hidden = !lost;
@@ -416,7 +417,7 @@ function renderRecords() {
     const subject = h("code", { className: "subject" });
     subject.append(visible(r.subject));
     return h("li", { ariaLabel: `Rule ${r.id}` }, h("p", {}, h("strong", { className: r.decision }, r.decision === "allow" ? "Allow" : "Deny"), ` ${scope}: `, tool(r)),
-      subject);
+      subject, button("Revoke", () => act("revoke_rule", { rule_id: r.id }, $("rules-error"))));
   });
 }
 

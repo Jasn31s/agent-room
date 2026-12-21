@@ -48,6 +48,8 @@ MAX_TEXT = 20_000
 MAX_BUDGET = 1000
 NOTE_LIMIT = 500
 STOP_TIMEOUT = 10  # seconds close() waits for adapters to confirm they stopped
+INTERRUPT_TIMEOUT = 10  # seconds an interrupted turn has to end
+INTERRUPTED = "the human interrupted the turn"
 REASONING_LIMITS = {"claim": 500, "why": 2000, "ask": 1000}
 LIST_LIMIT, ITEM_LIMIT = 10, 1000
 PEER_REASONING = 5
@@ -113,6 +115,7 @@ class Launch:
         self.ending = None      # task confirming exit; None again after a failed stop so it can be retried
         self.requests = set()   # ids of its pending permission requests
         self.offering = False   # a new turn is being sent to it right now
+        self.interrupting = False  # the human is ending its turn: it is allowed nothing and delivered nothing
 
 
 def _failed(e) -> bool:
@@ -427,6 +430,7 @@ class Hub:
         self._delivering = {}         # Launch -> "look again" flag of its one delivery task
         self._resets = defaultdict(int)  # room_id -> number of human budget resets, to void stale refunds
         self._held = defaultdict(set)    # room_id -> inboxes the pause turned away, offered a returned credit once
+        self._relaunch = set()           # agent_ids whose CLI exited because of an interrupt, and that nobody stopped since
         self._attached = {}              # sha256(attach token) -> agent_id, for the attach tokens in force
         self._db = None
         try:
@@ -801,6 +805,7 @@ class Hub:
         """Human action. Returns once the adapter has confirmed the stop; raises if it did not."""
         if type(agent_id) is not int:  # as in agent(): the text '1' is not the key of launch 1
             raise HubError(f"no agent {agent_id!r}")
+        self._relaunch.discard(agent_id)  # also between an interrupted launch and the next one
         launch = self.launches.get(agent_id)
         if launch is None:  # nothing to stop; that is only fine for an agent that is known to be stopped
             a = self.agent(agent_id)
@@ -813,6 +818,47 @@ class Hub:
             raise HubError(f"agent {self.agent(agent_id)['name']} did not confirm it stopped; "
                            "its account stays reserved. Stop it again to retry.")
 
+    async def interrupt_agent(self, agent_id):
+        """Human action: end the agent's running turn. What it asked for is withdrawn first, in memory (§7).
+
+        Codex and Antigravity then go idle in the same process. Claude Code's interrupt is a SIGINT, which ends
+        the process (§3.1), so it is started again and resumes its session: but only after that very exit, and
+        not if the agent was stopped, refused or shut down meanwhile. Raises if the turn did not end; the agent
+        then keeps running and can be stopped.
+        """
+        self._open()
+        a = self.agent(agent_id)
+        launch, exits = self.launches.get(agent_id), a["provider"] == "claude"
+        if a["state"] != "running" or launch is None or not launch.verified or launch.halted:
+            raise HubError(f"agent {a['name']} has no turn to interrupt")
+        if launch.interrupting or (exits and launch.offering):  # ended before it took the turn, it would be offered it again
+            raise HubError(f"agent {a['name']} is " + ("being interrupted already" if launch.interrupting else
+                                                       "only being handed its turn; try again in a moment"))
+        launch.interrupting, problem = True, None
+        try:
+            for rid in list(launch.requests):
+                self._deny(rid, INTERRUPTED, "expired")
+            async with asyncio.timeout(INTERRUPT_TIMEOUT):
+                await launch.adapter.interrupt()
+                while not (launch.halted or (not exits and self.agent(agent_id)["state"] == "idle")):
+                    await asyncio.sleep(0.05)
+        except TimeoutError:
+            problem = f"did not end its turn within {INTERRUPT_TIMEOUT} seconds"
+        except Exception as e:
+            log.error("agent %s was not interrupted: %s", a["name"], scrub(repr(e)))
+            problem = f"did not take the interrupt ({type(e).__name__})"
+        finally:
+            launch.interrupting = False
+        if launch.halted:
+            if exits and agent_id in self._relaunch and launch.ending and await asyncio.shield(launch.ending) \
+                    and agent_id in self._relaunch:  # asked again: a stop that came meanwhile is the human's last word
+                self._relaunch.discard(agent_id)
+                await self.start_agent(agent_id)
+            return
+        await self._kick(agent_id)  # what was held back meanwhile
+        if problem and self.agent(agent_id)["state"] == "running":
+            raise HubError(f"agent {a['name']} {problem}; it keeps running. Try again, or stop it.")
+
     def _end(self, launch, final, reason):
         """Fence a launch at once and return the one task that confirms its exit.
 
@@ -820,6 +866,7 @@ class Hub:
         delivered nothing, has no pending approvals, and its events are ignored. Recording that
         comes after and is best effort. Only the cleanup is deferred: its tasks and its process.
         """
+        self._relaunch.discard(launch.agent_id)  # whatever ends a launch means it to stay ended (see emit for the one exception)
         fenced_here = not launch.halted
         if fenced_here:
             launch.halted, launch.final, launch.reason = True, final, reason
@@ -896,7 +943,10 @@ class Hub:
         if kind == "violation":
             self._end(current, "refused", ("unsupervised action: " + clean["detail"]).rstrip(": "))
         elif kind == "exit":
+            interrupted = current.interrupting
             self._end(current, "stopped", ("CLI exited: " + clean["detail"]).rstrip(": "))
+            if interrupted:
+                self._relaunch.add(agent_id)
         try:
             with self._tx():  # the event and what it changes in the room are stored together
                 self._write("INSERT INTO events(agent_id, type, payload_json) VALUES (?,?,?)",
@@ -1093,7 +1143,7 @@ class Hub:
         A credit is spent only by a turn that is recorded as delivered: a send that fails, or that
         is cut short because the launch was fenced, returns it.
         """
-        if not launch.verified or launch.halted:
+        if not launch.verified or launch.halted or launch.interrupting:
             return
         agent_id = launch.agent_id
         a = self.agent(agent_id)
@@ -1281,6 +1331,8 @@ class Hub:
             action, subject, clean, problem, tool_input = _identify(tool, tool_input)
             if not (launch and launch.verified and not launch.halted):
                 problem = "the agent has no verified launch"
+            elif launch.interrupting:
+                problem = INTERRUPTED
             rid = self._write(
                 "INSERT INTO permission_requests(agent_id, tool, subject, input_json) VALUES (?,?,?,?)",
                 (agent_id, scrub(str(tool))[:128], "" if problem else subject, json.dumps(clean))).lastrowid
@@ -1328,6 +1380,8 @@ class Hub:
         """
         if launch.halted:
             return f"agent {launch.final}"
+        if launch.interrupting:
+            return INTERRUPTED
         if self.closing:
             return "the hub is shutting down"
         ruled = self._decide_by_rule(*call)
@@ -1419,6 +1473,17 @@ class Hub:
                 raise HubError("an allow rule must name one exact action; this one contains a credential or a redaction")
         return self._write("INSERT INTO permission_rules(scope, scope_id, tool, subject, decision) VALUES (?,?,?,?,?)",
                            (scope, scope_id, safe_tool, safe_subject, decision)).lastrowid
+
+    def revoke_rule(self, rule_id):
+        """Human action: put a remembered rule out of force. It is rescoped to an agent that cannot exist, so it
+        matches nothing and add_rule() cannot write one like it; its row stays, because decisions name it."""
+        self._open()
+        if not _ref(rule_id) or not self.db.execute("SELECT 1 FROM permission_rules WHERE id=? AND NOT "
+                                                    "(scope='agent' AND scope_id IS NULL)", (rule_id,)).fetchone():
+            raise HubError(f"no rule {rule_id!r}")
+        self._write("UPDATE permission_rules SET scope='agent', scope_id=NULL WHERE id=?", (rule_id,))
+        if not self._holds("permission_rules", rule_id, scope="agent", scope_id=None):
+            raise sqlite3.IntegrityError("the rule is still in force on record")
 
     # ---- shutdown (§7) -----------------------------------------------------------------------
 

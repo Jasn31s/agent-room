@@ -585,6 +585,26 @@ class Decisions(UiCase):
         self.assertEqual(self.record(older), ("denied", "rule:1", "remembered rule"))
         await self.done(ida)
 
+    async def test_ac9_rules_are_listed_and_can_be_revoked(self):
+        agent_id = await self.launch("c", "codex")
+        await self.page.get_by_text("Remembered rules").click()
+        for n, (answer, scope, shown) in enumerate((("Allow", "for c", "Allow for c in demo"), ("Deny", "everywhere", "Deny everywhere"),
+                                                    ("Allow", "in demo", "Allow in demo")), 1):
+            with self.subTest(answer=answer, scope=scope):
+                waiting, _, card = await self.request(agent_id, command=f"make {n}")
+                await card.get_by_label("Remember").select_option(label=scope)
+                await self.press(card, answer)
+                self.assertIs((await asyncio.wait_for(waiting, 5))[0], answer == "Allow")
+                self.assertIs((await self.answer(agent_id, "commandExecution", {"command": f"make {n}"}))[0], answer == "Allow")
+                rule = self.page.get_by_role("listitem", name=f"Rule {n}")
+                for text in (shown, "commandExecution", f'{{"command": "make {n}"}}'):
+                    await self.seen(rule, text)
+                await self.press(rule, "Revoke")
+                await expect(rule).to_have_count(0)
+                waiting, _, card = await self.request(agent_id, command=f"make {n}")  # the human is asked again
+                await self.press(card, "Deny")
+                self.assertIs((await asyncio.wait_for(waiting, 5))[0], False)
+        self.assertEqual(self.q("SELECT COUNT(*) FROM permission_rules")[0][0], 3)  # the history still has them
 
 
 class Controls(UiCase):
@@ -603,9 +623,104 @@ class Controls(UiCase):
                 await self.seen(self.agent_box(provider), "stopped by the human")
                 self.assertTrue(gone(self.report(agent_id)["pid"]))
 
+    async def test_ac10_interrupt(self):
+        """The turn ends, what it waited for is withdrawn, and what was queued goes out next."""
+        peer, _ = self.hub.create_agent(self.room, "peer", "codex", "sim")
+        gate = {"mcp": ["gate", "permission_prompt", {"tool_name": "Bash", "input": {"command": "sleep 1"}}], "expect": {"behavior": "deny", "message": "*"}}
+        codex = [("approvals", 0, 4),
+                 {"recv": {"jsonrpc": "2.0", "id": "*", "method": "turn/interrupt", "params": {"threadId": "thr_demo", "turnId": "turn_1"}}},
+                 {"recv": {"jsonrpc": "2.0", "id": 101, "result": {"decision": "decline"}}},
+                 {"send": {"id": "$id:turn/interrupt", "result": {}}},
+                 {"send": {"method": "turn/completed", "params": {"threadId": "thr_demo", "turn": {"id": "turn_1", "status": "interrupted"}}}}]
+        for provider, first in (("codex", codex), ("antigravity", ["interrupt"]), ("claude", [("turn", 0, 2), gate])):
+            with self.subTest(provider=provider):
+                agent_id = await self.running(provider, provider, *first, *(["turn"] if provider != "claude" else []))
+                await until(lambda: self.hub.pending or self.failures(agent_id))
+                rid, pid = min(self.hub.pending), self.report(agent_id)["pid"]
+                await expect(self.card(rid).get_by_role("button", name="Allow")).to_be_enabled()
+                await self.hub.post(self.room, peer, [provider], "Next, please.")
+                self.assertEqual(self.q("SELECT state FROM deliveries WHERE agent_id=? ORDER BY message_id DESC", agent_id)[0][0], "queued")
+                if provider == "claude":  # what its next launch will be asked to do
+                    session = self.hub.agent(agent_id)["provider_session_id"]
+                    self.script(agent_id, "turn", resume=session)
+                await self.press(self.agent_box(provider), "Interrupt")
+                await self.seen(self.card(rid), "Withdrawn")
+                await until(lambda: self.failures(agent_id) or not self.q("SELECT 1 FROM deliveries WHERE agent_id=? AND state='queued'", agent_id))
+                await self.done(agent_id)
+                self.assertEqual(self.record(rid)[0], "expired")
+                self.assertEqual(self.report(agent_id)["pid"] == pid, provider != "claude")
+                if provider == "claude":
+                    self.assertTrue(gone(pid))
+                    self.assertEqual(self.report(agent_id)["argv"][7:9], ["--resume", session])
+                await self.seen(self.agent_box(provider), "idle")
+                self.assertEqual(self.hub.pending, {})
+                self.assertEqual(await self.agent_box(provider).get_by_role("alert").inner_text(), "")
 
+    async def test_ac10_an_agent_stopped_or_refused_meanwhile_is_not_started_again(self):
+        deaf = [("turn", 0, 2), {"ignore": "SIGINT"}]
+        edit = [{"send": {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Edit", "input": {}}]}}}, {"sleep": 1.5},
+                {"send": {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}}]
+        for name, parts, mode, reason in (("stopped", deaf, "strict", "stopped by the human"),
+                                          ("refused", deaf + edit, "read-only", "unsupervised action")):
+            with self.subTest(name):
+                agent_id = await self.running(name, "claude", *parts, mode=mode)
+                await until(lambda: self.report(agent_id)["done"] >= self.steps(agent_id) - (2 if mode == "read-only" else 0))
+                pid = self.report(agent_id)["pid"]
+                await self.press(self.agent_box(name), "Interrupt")
+                await until(lambda: self.hub.launches[agent_id].interrupting)
+                if name == "stopped":
+                    await self.press(self.agent_box(name), "Stop")
+                await self.seen(self.agent_box(name), reason)
+                await until(lambda: agent_id not in self.hub.launches)
+                await asyncio.sleep(0.5)
+                self.assertEqual((self.state(agent_id), self.report(agent_id)["pid"], gone(pid)), (name, pid, True))
+                self.assertNotIn(agent_id, self.hub.launches)
 
+    async def test_ac10_a_stop_after_the_interrupted_exit_is_the_last_word(self):
+        agent_id = await self.running("c", "claude", ("turn", 0, 2))
+        adapter, held = self.made["c"], asyncio.Event()
+        stop = adapter.stop
 
+        async def slow():
+            await held.wait()
+            await stop()
+
+        adapter.stop = slow  # the CLI has exited, and the hub is not done confirming it
+        self.addCleanup(held.set)
+        await self.press(self.agent_box("c"), "Interrupt")
+        await until(lambda: self.hub.launches[agent_id].halted)
+        await self.press(self.agent_box("c"), "Stop")
+        await asyncio.sleep(0.3)
+        held.set()
+        await until(lambda: agent_id not in self.hub.launches)
+        await asyncio.sleep(0.5)
+        self.assertEqual((self.state(agent_id), self.hub.launches, len(self.made)), ("stopped", {}, 1))
+
+    async def test_ac10_an_interrupt_that_does_not_take_is_said(self):
+        agent_id = await self.running("early", "codex", ("interrupt", 0, 1), {"sleep": 1.5}, ("interrupt", 1, None))
+        box = self.agent_box("early")
+        await self.press(box, "Interrupt")  # Codex has not named the turn yet
+        await self.seen(box.get_by_role("alert"), "did not take the interrupt")
+        self.assertEqual(self.state(agent_id), "running")
+        await until(lambda: self.made["early"].turn_id)
+        await self.press(box, "Interrupt")
+        await self.done(agent_id)
+
+        with mock.patch("agent_room.hub.INTERRUPT_TIMEOUT", 0.5):
+            agent_id = await self.running("deaf", "claude", ("turn", 0, 2), {"ignore": "SIGINT"})
+            await until(lambda: self.report(agent_id)["done"] == self.steps(agent_id))
+            box = self.agent_box("deaf")
+            await self.press(box, "Interrupt")
+            await self.seen(box.get_by_role("alert"), "did not end its turn")
+        self.assertEqual(self.state(agent_id), "running")
+        os.kill(self.report(agent_id)["pid"], signal.SIGKILL)  # an exit later on is not the interrupt's
+        await self.seen(box, "CLI exited")
+        await asyncio.sleep(0.5)
+        self.assertEqual((self.state(agent_id), agent_id in self.hub.launches), ("stopped", False))
+
+        agent_id = await self.running("stoppable", "claude", ("turn", 0, 2), {"ignore": "SIGINT"})
+        await self.press(self.agent_box("stoppable"), "Stop")
+        await self.seen(self.agent_box("stoppable"), "stopped by the human")
 
     async def test_ac10_an_agent_of_a_dead_hub_waits_for_the_human(self):
         with tempfile.TemporaryDirectory() as home:
