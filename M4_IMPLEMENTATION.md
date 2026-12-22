@@ -2,7 +2,8 @@
 
 Status: steps 1 to 4 of [M4_PLAN.md](M4_PLAN.md) are built on branch `claude/inspiring-dijkstra-kq6xbp`, 2026-12-22. Step 5,
 the page, is not: `agent_room/static` and `agent_room/web.py` are untouched. AC-1 to AC-20 pass at `78f3410`; the
-commits after it change documents only. AC-21 is still being run and has no result yet. **Live provider execution stays disabled:** M4 does not touch the M2 gate.
+commits after it change documents only. AC-21 is not met
+yet: a first full run noticed 87 of 91 cases (below). **Live provider execution stays disabled:** M4 does not touch the M2 gate.
 
 ## What was built
 
@@ -54,7 +55,7 @@ Runtime: Linux x86-64, CPython 3.12.13, SQLite 3.53.1, git 2.43.0, as root.
 |---|---|---|
 | AC-1 to AC-19 | `tests.m4_verify` | 55 run, 55 passed |
 | AC-20 | The thirteen M1 and M2 suites; `tests.m3_ui`; `tests.superseded`; `tests.audit_mutations` | 313 run, 303 passed, exactly the 10 superseded errors; 31 of 31; both programs exit 0 |
-| AC-21 | `MUTATION_JOBS=4 … -m tests.m4_mutations` | Still running: no result yet |
+| AC-21 | `MUTATION_JOBS=4 … -m tests.m4_mutations` | First run, at `78f3410`: 87 of 91. Two cases survived and two did not finish. `4626d6e` corrects the tests; the full run on it has no result yet |
 
 ## Limits and risks
 
