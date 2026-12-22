@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import m3_mutations, remediation_mutations as catalogue
 
-SUITE_TIMEOUT = 400  # seconds; unmutated, m4_verify takes about 50 alone
+SUITE_TIMEOUT = 400  # seconds; unmutated, m4_verify takes about 60 alone
 CASES = [
     # AC-1 to AC-4: an agent's worktree
     ("A1a", "adapters", "cwd = hub._workdir(agent)", 'cwd = agent["worktree_path"] or hub._project(agent["room_id"])[0]'),
@@ -28,27 +28,31 @@ CASES = [
     ("A2b", "hub", "and self._leads_to_protected(a, tool, tool_input):", "and False:"),
     ("A2c", "hub", "[os.path.normpath(path), os.path.realpath(path)]", "[os.path.normpath(path)]"),
     ("A2d", "hub", "[os.path.normpath(path), os.path.realpath(path)]", "[os.path.realpath(path)]"),
-    ("A3a", "verify", """if await _git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=project, check=False):""", "if False:"),
-    ("A3b", "verify", "if os.path.lexists(path):", "if False:"),
+    ("A3a", "verify", """if await _git(f"--git-dir={view}", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=view, check=False):""", "if False:"),
+    ("A3b", "verify", "if os.path.lexists(there):", "if False:"),
     ("A3c", "hub", """if a["worktree_path"] and not os.path.isdir(path):""", "if False:"),
     ("A3d", "hub", "if repository else (path, False)", 'if os.path.lexists(path + "/.git") else (path, False)'),
-    ("A3e", "verify", 'where = Path(home) / "verify"\n    if where', 'where = Path(home) / "kept"\n    if where'),
+    ("A3e", "verify", '_try_delete(Path(home) / "verify")', '_try_delete(Path(home) / "kept")'),
     ("A4a", "verify", "await _whole(undo())", "pass"),
-    ("A4b", "verify", """        await _git("update-ref", "-d", f"refs/heads/{branch}", base, cwd=project, check=False)  # only if it is still there\n""", ""),
+    ("A4b", "verify", """await _git(ref, "update-ref", "-d", f"refs/heads/{branch}", base, cwd=view)""", "pass"),
+    ("A4c", "verify", "if branching.exception() is None:", "if True:"),
+    ("A4d", "verify", ', base, "0" * 40, cwd=view))', ", base, cwd=view))"),
+    ("A4e", "verify", "await _whole(branching)", "await asyncio.shield(branching)"),
+    ("A4f", "verify", "cwd, limit=LOOK, check=True", "cwd, limit=None, check=True"),
     # AC-5: what the hub's git runs, and what a run can reach
     ("A5a", "verify", '"-c", "core.hooksPath=/dev/null", ', ""),
-    ("A5b", "verify", '"--quiet", "--no-checkout", "-b"', '"--quiet", "-b"'),
-    ("A5c", "verify", '"GIT_ALLOW_PROTOCOL": protocol, ', ""),
-    ("A5d", "hub", 'git.head(project, a["worktree_path"])', 'git.commit(a["worktree_path"], "HEAD")'),
+    ("A5b", "verify", "    return view\n", "    return shared\n"),
+    ("A5c", "verify", '"origin", str(_view(home, project)), str(repo)', '"origin", project, str(repo)'),
+    ("A5d", "hub", 'git.head(self.home, project, a["branch"])', 'git.commit(self.home, a["worktree_path"], "HEAD")'),
     ("A5e", "verify", 'env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": os.path.expanduser("~"), "LC_ALL"', 'env = {**os.environ, "LC_ALL"'),
     ("A5f", "verify", 'env = {"PATH": os.environ.get("PATH", os.defpath), "LANG"', 'env = {**os.environ, "LANG"'),
     ("A5g", "verify", """await _git("remote", "remove", "origin", cwd=repo, limit=left())  # the tested code could push to it""", "pass"),
-    ("A5h", "verify", """await _git("clone", "--quiet", "--shared", "--no-checkout", "--", project, str(repo), cwd=where, limit=left(), protocol="file")
+    ("A5h", "verify", """await _git("clone", "--quiet", "--shared", "--no-checkout", "--origin", "origin", str(_view(home, project)), str(repo), cwd=where, limit=left())
             await _git("remote", "remove", "origin", cwd=repo, limit=left())  # the tested code could push to it""",
-     """await _git("worktree", "add", "--quiet", "--force", "--detach", str(repo), sha, cwd=project)"""),
+     """await _git(f"--git-dir={_view(home, project)}", "worktree", "add", "--quiet", "--force", "--detach", str(repo), sha, cwd=where, limit=left())"""),
     # AC-6 to AC-8: requests and approvals
     ("A6a", "hub", 'allowed, reason = await self.request_permission(a["id"], "verify", call, asking=run.launch, own=True)', "allowed, reason = True, None"),
-    ("A6b", "hub", 'return {"run": run_id, "commit": sha}', 'await run.task\n        return {"run": run_id, "commit": sha}'),
+    ("A6b", "hub", 'return {"run": run_id, "commit": sha}', 'return {"run": run_id}'),
     ("A7a", "hub", "if not tests.strip():", "if False:"),
     ("A7b", "hub", "if not repository:\n            raise", "if False:\n            raise"),
     ("A7c", "hub", 'if a and not own and ref.startswith(("HEAD", "@")):', "if False:"),
@@ -58,29 +62,31 @@ CASES = [
                                  (agent_id,)).fetchone():""", "if False:"),
     ("A7g", "schema.sql", "CREATE UNIQUE INDEX test_runs_unfinished", "CREATE INDEX test_runs_unfinished"),
     ("A7h", "hub", """self._permit(self.agent(agent_id), "request_verification", {"ref": ref})""", "self.agent(agent_id)"),
-    ("A7i", "hub", "if a and self._asker(agent_id, room_id, ref)[1] is not launch:", "if False:"),
+    ("A7i", "hub", "if a and (self._asker(agent_id, room_id, ref)[1] is not launch or launch.interrupts != turn):", "if a and launch.interrupts != turn:"),
     ("A7j", "hub", 'if tool == "verify" and not own:', "if False:"),
     ("A7k", "hub", "if not (_plain(test_command) and _plain(setup_command)):", "if not (isinstance(test_command, str) and isinstance(setup_command, str)):"),
+    ("A7l", "hub", ' and (name, value) != ("ref", "HEAD"):', ":"),
     ("A8a", "hub", 'for k, v in clean.items() if k != "commit"}', "for k, v in clean.items()}"),
     ("A8b", "hub", 'for k, v in clean.items() if k != "commit"}', 'for k, v in clean.items() if k == "setup_command"}'),
     ("A8c", "hub", 'if tool == "verify":  # else', "if False:  # else"),
     # AC-9 and AC-10: results
     ("A9a", "verify", "await _whole(asyncio.to_thread(tidy, home))", "pass"),
-    ("A9b", "verify", """    if where.is_symlink():
-        where.unlink()
-    elif where.exists():""", "    if where.exists():"),
-    ("A9c", "verify", "os.path.islink(inside) or os.chmod(inside, 0o700)", "pass"),
+    ("A9b", "verify", "if os.path.isdir(path) and not os.path.islink(path):", "if os.path.isdir(path):"),
+    ("A9c", "verify", 'subprocess.run(["chmod", "-R", "u+rwx", "--", str(path)], stderr=subprocess.DEVNULL)', "pass"),
     ("A9d", "hub", "async with self._turn:", "async with asyncio.Lock():"),
-    ("A9e", "hub", """*("| " + line for line in output.splitlines()), verdict]""", """*output.splitlines(), verdict]"""),
-    ("A9f", "hub", """*("| " + line for line in output.splitlines()), verdict]""", """*("| " + line for line in output.splitlines())]"""),
+    ("A9e", "hub", """*("| " + line for line in output.splitlines()),""", """*output.splitlines(),"""),
+    ("A9f", "hub", """"End of what it printed.", verdict])""", """"End of what it printed."])"""),
     ("A9g", "verify", "    text = scrub(text)\n    return text[EDGE if cut else 0:][-OUTPUT:]", "    return scrub(text[EDGE if cut else 0:][-OUTPUT:])"),
     ("A9h", "verify", "text[EDGE if cut else 0:]", "text[0:]"),
     ("A9i", "verify", "(bytes(tail.kept), True) if tail.cut else (raw + bytes(tail.kept), cut)", "(raw + bytes(tail.kept), cut or not raw and tail.cut)"),
     ("A9j", "verify", "del self.kept[:-RAW]", "pass"),
     ("A9k", "verify", """text = text.replace(f"{here}/repo", ".").replace(here, "<run>")""", "pass"),
+    ("A9l", "verify", "await _whole(asyncio.to_thread(_delete, where))", "pass"),
+    ("A9m", "hub", """"End of what it printed.", verdict])""", "verdict])"),
     ("A10", "hub", 'return r["sender_kind"] == "agent" or r["kind"] == "test"', 'return r["sender_kind"] == "agent"'),
     # AC-11 to AC-19: how a run ends
-    ("A11", "verify", "code = await process.wait()  #", "code = await process.wait() + 0 * bool(await tail.closed)  #"),
+    ("A11a", "verify", "code = await process.wait()  #", "code = await process.wait() + 0 * bool(await tail.closed)  #"),
+    ("A11b", "verify", "( (exec >/dev/null 2>&1; cat <&3; kill -KILL 0) & ); exec", "(exec >/dev/null 2>&1; cat <&3; kill -KILL 0) & exec"),
     ("A12a", "verify", "                if code != 0:", '                if code != 0 and (code is None or step == "tests"):'),
     ("A12b", "verify", "return code if code is None or code >= 0 else 128 - code, tail", "return code, tail"),
     ("A13a", "verify", "async with asyncio.timeout(limit):", "async with asyncio.timeout(None):"),
@@ -93,9 +99,10 @@ CASES = [
     ("A15e", "hub", "stale = self._stale(run.launch, judged)", "stale = None"),
     ("A15f", "hub", "if not stale and ruled and not self._decide_by_rule(*judged):", "if False:"),
     ("A15g", "hub", "if run.launch is launch and not run.begun and run.stopped is None:", "if run.launch is launch and run.stopped is None:"),
+    ("A15h", "hub", " or launch.interrupts != turn):", "):"),
     ("A16", "hub", "            run.stopped = CANCELLED\n            run.task.cancel()", "            run.stopped = CANCELLED"),
     ("A17", "hub", """result, ending, run.told = None, ("interrupted", "the hub was shut down"), False""", """result, ending = None, ("cancelled", None)"""),
-    ("A18a", "verify", "(exec >/dev/null 2>&1; cat <&3; kill -KILL 0) & ", ""),
+    ("A18a", "verify", "( (exec >/dev/null 2>&1; cat <&3; kill -KILL 0) & ); ", ""),
     ("A18b", "hub", "            self._settle_runs()\n            git.tidy(self.home)", "            git.tidy(self.home)"),
     ("A18c", "hub", """if told:
                 self._write("INSERT INTO deliveries""", """told = row["requested_by_agent_id"]

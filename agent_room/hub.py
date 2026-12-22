@@ -120,6 +120,7 @@ class Launch:
         self.ending = None      # task confirming exit; None again after a failed stop so it can be retried
         self.requests = set()   # ids of its pending permission requests
         self.offering = False   # a new turn is being sent to it right now
+        self.interrupts = 0     # how often the human has ended a turn of it
         self.interrupting = False  # the human is ending its turn: it is allowed nothing and delivered nothing
 
 
@@ -227,7 +228,7 @@ def _room_call(tool, args):
             value = value if isinstance(parsed, (str, int, float)) else parsed  # as the MCP SDK reads it
         if name == "to" and isinstance(value, str):
             value = [value]
-        if value is not None and value is not False:
+        if value is not None and value is not False and (name, value) != ("ref", "HEAD"):  # that is its default
             call[name] = value
     return call
 
@@ -896,6 +897,7 @@ class Hub:
             raise HubError(f"agent {a['name']} is " + ("being interrupted already" if launch.interrupting else
                                                        "only being handed its turn; try again in a moment"))
         launch.interrupting, problem = True, None
+        launch.interrupts += 1
         self._withdraw(launch, INTERRUPTED)
         try:
             for rid in list(launch.requests):
@@ -1346,6 +1348,7 @@ class Hub:
         self._open()
         self._room(room_id)
         a, launch = (None, None) if agent_id is None else self._asker(agent_id, room_id, ref)
+        turn = launch and launch.interrupts
         project, repository = self._project(room_id)
         if not repository:
             raise HubError("nothing can be verified here: the project was not a git repository when the room was made")
@@ -1355,11 +1358,11 @@ class Hub:
         if a and not own and ref.startswith(("HEAD", "@")):  # the project would read it as its own checkout
             raise HubError("of the refs that begin with HEAD or @, only HEAD itself can be used; name a branch or a commit")
         try:  # in the project's repository, never in the agent's worktree
-            sha = await (git.head(project, a["worktree_path"]) if own else git.commit(project, ref))
+            sha = await (git.head(self.home, project, a["branch"]) if own else git.commit(self.home, project, ref))
         except (git.GitError, OSError) as e:
             raise HubError(f"git could not read this room's project ({type(e).__name__})") from None
         self._open()
-        if a and self._asker(agent_id, room_id, ref)[1] is not launch:  # git took its time
+        if a and (self._asker(agent_id, room_id, ref)[1] is not launch or launch.interrupts != turn):  # git took its time
             raise HubError("the agent has been stopped or interrupted")
         if sha is None:
             raise HubError("that is no commit of this project")
@@ -1436,7 +1439,8 @@ class Hub:
                 f" ({' '.join(reason.split())})" if reason else "") + (f", exit status {code}" if code is not None else "")
             body = verdict
             if output.strip():  # the verdict once more at the end, and a mark on each line that the hub did not write
-                body = "\n".join([verdict, "The tested code printed:", *("| " + line for line in output.splitlines()), verdict])
+                body = "\n".join([verdict, "The tested code printed:", *("| " + line for line in output.splitlines()),
+                                  "End of what it printed.", verdict])  # that line keeps scrub() from joining the output and the verdict
             message_id = self._insert_message(row["room_id"], None, "hub", "test", None, body)
             self._write(f"UPDATE test_runs SET state=?, reason=?, exit_code=?, duration_ms=?, output_tail=?, message_id=? "
                         f"WHERE id=? AND state IN {UNFINISHED}",
