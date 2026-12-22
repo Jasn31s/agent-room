@@ -1,9 +1,8 @@
 # M4 implementation: worktrees and the verifier
 
 Status: steps 1 to 4 of [M4_PLAN.md](M4_PLAN.md) are built on branch `claude/inspiring-dijkstra-kq6xbp`, 2026-12-22. Step 5,
-the page, is not: `agent_room/static` and `agent_room/web.py` are untouched. AC-1 to AC-20 pass at `78f3410`; the
-commits after it change documents only. AC-21 is not met
-yet: a first full run noticed 87 of 91 cases (below). **Live provider execution stays disabled:** M4 does not touch the M2 gate.
+the page, is not: `agent_room/static` and `agent_room/web.py` are untouched. AC-1 to AC-21 pass at `3ea5241`.
+The product code is that of `78f3410`; what came after changes M4's own tests and the documents. **Live provider execution stays disabled:** M4 does not touch the M2 gate.
 
 ## What was built
 
@@ -55,7 +54,28 @@ Runtime: Linux x86-64, CPython 3.12.13, SQLite 3.53.1, git 2.43.0, as root.
 |---|---|---|
 | AC-1 to AC-19 | `tests.m4_verify` | 55 run, 55 passed |
 | AC-20 | The thirteen M1 and M2 suites; `tests.m3_ui`; `tests.superseded`; `tests.audit_mutations` | 313 run, 303 passed, exactly the 10 superseded errors; 31 of 31; both programs exit 0 |
-| AC-21 | `MUTATION_JOBS=4 … -m tests.m4_mutations` | First run, at `78f3410`: 87 of 91. Two cases survived and two did not finish. `4626d6e` corrects the tests; the full run on it has no result yet |
+| AC-21 | `MUTATION_JOBS=4 … -m tests.m4_mutations` | 91 of 91 noticed, each by a completed run; the 14 unmutated suites pass; every fragment matches exactly once |
+
+AC-20 ran at `78f3410`. AC-21 took three runs:
+
+1. All 91 cases at `78f3410`: 87 noticed. A9c and A9l survived, because two tests were too weak: one checked in a process that
+   the mutation did not reach, the other did not check that a run passes. A5d and A11a did not finish. A5d had been noticed,
+   but another test then waited without end. A11a slowed every command, not only the runs it is about.
+2. All 91 again at `4626d6e`, with those tests corrected: 90 noticed, and only A11a did not finish.
+3. A11a at `3ea5241`, where only that case was rewritten: noticed by the test of AC-11.
+
+Of M4's own 82 cases, 81 are noticed by a test of their own criterion, and A9l by one of AC-3. The nine existing cases:
+
+| Case | Noticed by the suites |
+|---|---|
+| H01a | remediation |
+| H02a | original, audit, remediation, reverification, remediation2, audit2, remediation3 |
+| H02c | audit, reverification, remediation2, audit2 |
+| H03a | audit |
+| XCMD | remediation, remediation2 |
+| R08a, V01e | remediation2 |
+| R08b | reverification, remediation2, m2_contract |
+| W03 | remediation3 |
 
 ## Limits and risks
 
@@ -69,5 +89,6 @@ Runtime: Linux x86-64, CPython 3.12.13, SQLite 3.53.1, git 2.43.0, as root.
 - A start is refused in a project that uses SHA-256, and in a partial clone that lacks the files (both tried). One that uses
   reftable should be refused too; this git cannot make one.
 - A process that leaves its session survives the end of its run. Commands are killed at once, without a warning signal.
+- The corrections from the second review have tests, but nobody else has reviewed them.
 - Not tested: macOS, real CLIs, git other than 2.43.0, Git LFS, submodules, a full disk, a hub that does not run as root
   (one check drops root's privileges for itself).
