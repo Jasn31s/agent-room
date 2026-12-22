@@ -171,6 +171,7 @@ summary .icon { width: 12px; height: 12px; stroke-width: 2.4; }
 .strip-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .strip-head .face { --size: 30px; }
 .strip-head h3 { flex: 1 1 auto; font-size: 15px; line-height: 20px; font-weight: 600; }
+.elsewhere b { padding: 2px 8px; border: 1px solid var(--waitline); border-radius: 8px; background: var(--sel); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .strip-head > :last-child { font-size: 12.5px; color: var(--dim); }
 .input { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 4px 12px; font-size: 13px; line-height: 18px; }
 .input dt { color: var(--dim); }

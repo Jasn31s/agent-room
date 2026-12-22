@@ -35,6 +35,9 @@ SPOKEN = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity
 CAN = {"read-only": ("Read only", "Can't change files. Still asks you before running commands."),  # a permission mode in the page's words
        "strict": ("Ask before changes", "Reads freely. Asks before anything that could change something."),
        "workspace": ("Edit files", "Edits and runs sandboxed commands in this project. Asks for anything outside it.")}
+# What markup in agent text would leave in the page. Its own icons are left out only if they are, to the letter, what the page writes.
+FOREIGN = """root => [...root.querySelectorAll('script, img, a, style, svg')].filter(e => !/^<svg class="icon" aria-hidden="true"><use href="#i-[a-z]+"><\\/use><\\/svg>$/
+    .test(e.outerHTML)).map(e => e.outerHTML)"""
 ON_TURN = re.compile("Working|Needs you")  # what an agent whose turn is running is shown as
 
 
@@ -615,10 +618,12 @@ class Decisions(UiCase):
 
     async def test_ac8_agent_text_is_never_markup(self):
         agent_id = await self.launch("c", "codex")
+        ours = '<svg class="icon" aria-hidden="true"><use href="#i-yes"></use></svg>'  # exactly an icon of the page
         bad = ("<script>window.ran = 1</script><img src='/ui/leak' onerror='window.ran = 2'><a href='http://127.0.0.1:1/x'>click</a>"
-               "<style>body { display: none }</style><svg onload='window.ran = 3'></svg> [link](javascript:window.ran=4)")
+               "<style>body { display: none }</style><svg onload='window.ran = 3'></svg><svg class=\"icon\" onload='window.ran = 5'></svg>"
+               + ours + " [link](javascript:window.ran=4)")
         await self.hub.post(self.room, agent_id, ["human"], bad)
-        self.hub.share_reasoning(agent_id, bad[:400], bad, [bad], [bad], bad)
+        self.hub.share_reasoning(agent_id, bad, bad, [bad], [bad], bad)
         _, _, card = await self.request(agent_id, command=bad)
         self.hub.add_rule("global", None, "commandExecution", bad, "deny")
         denied = await self.answer(agent_id, "commandExecution", {"command": bad})
@@ -626,11 +631,22 @@ class Decisions(UiCase):
         await self.page.get_by_text("Reasoning", exact=False).first.click()
         await self.open("Decisions and rules")
         await self.page.locator("#decisions summary").first.click()
-        for where in ("#messages .body", "#messages dd", "#cards dd", "#decisions dd", "#rules .subject"):
-            await self.seen(self.page.locator(where).first, "<img src=")
-        self.assertEqual(await self.page.locator("#live :is(script, img, a, svg:not(.icon), style)").count(), 0)
+        for where, text in (("#messages .body", bad), ("#messages dd", bad), ("#cards dd", bad), ("#decisions dd", bad), ("#rules .subject", bad),
+                            ("#messages .entry code", bad[:200]), ("#rooms .doing", bad[:200])):
+            await self.seen(self.page.locator(where).first, text)  # every character of it is there to read, so none of it became markup
+        self.assertEqual(await self.page.locator("#live").evaluate(FOREIGN), [])
+        self.assertGreater(await self.page.locator("#live svg.icon").count(), 5)  # the page does have icons
         self.assertIsNone(await self.page.evaluate("window.ran"))
         self.assertEqual([url for url in self.asked if "leak" in url or ":1/" in url], [])
+
+        # The same text where it is markup: the checks above would notice each piece of it.
+        wild = await (await self.browser.new_context()).new_page()
+        await wild.set_content(f"<div id=live>{bad}</div>")
+        found = await wild.locator("#live").evaluate(FOREIGN)
+        self.assertEqual([re.match(r"<\w+( class=\"icon\")?", tag)[0] for tag in found], ["<script", "<img", "<a", "<style", "<svg", '<svg class="icon"'])
+        self.assertNotIn(ours, found)  # to the letter ours, so only its missing text gives it away
+        self.assertNotIn(ours, await wild.locator("#live").evaluate("e => e.textContent"))
+        await wild.wait_for_function("window.ran")
 
     async def test_ac8_buttons_do_not_move_when_a_request_goes(self):
         agent_id = await self.launch("c", "codex")
@@ -1297,6 +1313,42 @@ class Redesign(UiCase):
         self.assertEqual((await self.face(card))[:3], ["rgb(94, 203, 216)", "50%", False])  # the same agent, seen from another room
         self.assertEqual(await self.page.evaluate("[...document.querySelectorAll('.face')].filter(e => e.ariaHidden !== 'true').length"), 0)
         self.assertEqual(self.q("SELECT COUNT(*) FROM agents WHERE room_id=?", other)[0][0], 0)
+
+    async def test_r5_a_request_from_another_room_says_which(self):
+        """Two rooms can have an agent of the same name, provider and place, and so of the same face and color."""
+        site, home = self.hub.create_room("portfolio-site", self.dir, 10), self.room
+        ours = await self.launch("builder", "codex")
+        self.room = site
+        theirs = await self.launch("builder", "codex")
+        self.room = home
+        rooms = self.page.get_by_role("navigation", name="Rooms")
+        away, near = "builder in portfolio-site wants to run this", "builder wants to run this"
+        _, there, card = await self.request(theirs, command="git push")
+        await expect(card.get_by_role("heading")).to_have_text(away)
+        await expect(card.get_by_role("heading").get_by_text("portfolio-site", exact=True)).to_be_in_viewport(ratio=1)
+        await expect(card).to_have_accessible_name(f"Request {there} from builder in portfolio-site")
+        await expect(self.agent_box("builder").locator(".state")).to_have_text("Idle")  # this room's builder asked for nothing
+        _, here, own = await self.request(ours, command="git push")
+        await expect(own.get_by_role("heading")).to_have_text(near)
+        await expect(own).to_have_accessible_name(f"Request {here} from builder")
+        self.assertEqual(await self.face(card), await self.face(own))  # the face tells nothing
+        await expect(self.agent_box("builder").locator(".state")).to_have_text("Needs you")
+
+        await rooms.get_by_role("button", name="portfolio-site").click()  # now it is the other way round
+        await expect(card.get_by_role("heading")).to_have_text(near)
+        await expect(own.get_by_role("heading")).to_have_text("builder in demo wants to run this")
+        await self.press(own, "Deny")
+        await self.seen(own, "Denied by you")
+        await expect(own.get_by_role("heading")).to_have_text("builder in demo wants to run this")  # and it still says so once decided
+        self.assertEqual((self.record(here)[0], self.record(there)[0]), ("denied", "pending"))
+
+        self.room = self.hub.create_room("m" * 32, self.dir, 10)  # as long as a name may be
+        far = await self.launch("w" * 32, "codex")
+        self.room = home
+        await self.page.set_viewport_size({"width": 1024, "height": 768})
+        _, _, wide = await self.request(far, command="make")
+        await expect(wide.get_by_role("heading")).to_have_text(f"{'w' * 32} in {'m' * 32} wants to run this")
+        self.assertEqual(await wide.evaluate("e => e.scrollWidth > e.clientWidth"), False)
 
     async def test_r6_dark_and_light(self):
         look = self.page.get_by_role("button", name="Switch between light and dark")

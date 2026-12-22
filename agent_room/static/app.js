@@ -701,9 +701,9 @@ function makeCard(r) {
     if (!noting.hidden) note.focus();
   } }, "Add a note");
   const wants = r.main ? WANTS[r.kind]?.[0] : null;
-  const el = h("li", { className: "strip", tabIndex: -1, ariaLabel: `Request ${r.id} from ${r.agent}` },
+  const el = h("li", { className: "strip", tabIndex: -1 },
     h("div", { className: "strip-head" }, face(r.provider, r.seat, "wait"),
-      h("h3", {}, h("span", { className: "who" }, r.agent), ` wants to ${wants ?? "use this tool"}`), h("span", {}, `${PROVIDER[r.provider]}, ${MODE[r.mode][0]}`)),
+      h("h3", {}, h("span", { className: "who" }, r.agent), h("span", { className: "elsewhere" }), ` wants to ${wants ?? "use this tool"}`), h("span", {}, `${PROVIDER[r.provider]}, ${MODE[r.mode][0]}`)),
     fields(r.input, r.main, r.kind), h("p", { className: "how" }, tool(r), ` in ${r.room}, `, time(r.created_at)),
     r.redacted ? h("p", { className: "redacted" },
       "Part of this looked like a credential and is hidden. An allow counts for this one request only, because the hidden part could differ next time.") : "",
@@ -722,6 +722,10 @@ function said(r) {
 }
 
 function updateCard(el, r) {
+  // From a room that is not open: say which. It may have an agent of the same name and face as this one.
+  const away = r.room !== here()?.name, elsewhere = el.querySelector(".elsewhere");
+  el.ariaLabel = `Request ${r.id} from ${r.agent}${away ? ` in ${r.room}` : ""}`;
+  if (away !== elsewhere.hasChildNodes()) elsewhere.replaceChildren(...(away ? [" in ", h("b", {}, r.room)] : []));
   if (r.waiting || el.dataset.outcome) return;
   const { what, by, why } = said(r), outcome = el.querySelector(".outcome");
   el.dataset.outcome = r.status;
