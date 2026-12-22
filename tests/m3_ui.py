@@ -26,12 +26,16 @@ from agent_room.fake import mcp_call
 from agent_room.hub import MODES, Hub
 from agent_room.server import serve
 
-from .m2_util import FAKE, M2Case
+from .m2_util import FAKE, M2Case, scenario, substitutions, write_scenario
 from .util import until
 
 COOKIE, SECRET = "agent_room_ui", "X-Agent-Room-Secret"
 MINE = f"headers: {{'{SECRET}': sessionStorage.getItem('secret')}}"  # what the page's own script sends with each request
 SPOKEN = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}
+CAN = {"read-only": ("Read only", "Can't change files. Still asks you before running commands."),  # a permission mode in the page's words
+       "strict": ("Ask before changes", "Reads freely. Asks before anything that could change something."),
+       "workspace": ("Edit files", "Edits and runs sandboxed commands in this project. Asks for anything outside it.")}
+ON_TURN = re.compile("Working|Needs you")  # what an agent whose turn is running is shown as
 
 
 def gone(pid):
@@ -93,6 +97,37 @@ class UiCase(M2Case):
 
     async def press(self, where, name):
         await where.get_by_role("button", name=name, exact=True).click()
+
+    async def open(self, name):
+        """Open a dialog with its button in the sidebar."""
+        await self.press(self.page.get_by_role("complementary"), name)
+        return self.page.get_by_role("dialog", name=name, exact=True)
+
+    async def open_row(self, name):
+        """An agent's row in the sidebar opens to what it may do and its buttons."""
+        row = self.agent_box(name).locator("[aria-expanded]")
+        if await row.get_attribute("aria-expanded") == "false":
+            await row.click()
+
+    async def control(self, name, action):
+        await self.open_row(name)
+        await self.press(self.agent_box(name), action)
+
+    async def add_agent(self, name, provider, mode="strict", desktop=False):
+        """Add an agent with the dialog. Returns its form, which is still there if the hub refused."""
+        form = (await self.open("Add an agent")).get_by_role("form", name="Add an agent")
+        await self.fill(form, Name=name)
+        await form.get_by_role("radio", name=SPOKEN[provider]).check()
+        if desktop:
+            await form.get_by_role("checkbox", name="Codex Desktop session").check()
+        else:
+            await form.get_by_role("radio", name=CAN[mode][0]).check()
+        await self.press(form, "Add agent")
+        return form
+
+    async def note(self, card, agent, text):
+        await self.press(card, "Add a note")
+        await card.get_by_label(f"Note to {agent}").fill(text)
 
     async def fill(self, form, **values):
         """Fill in a form by its labels; a value that is one of a list's options is chosen."""
@@ -320,61 +355,61 @@ class Setup(UiCase):
             await self.restart(home)
             self.page = page = await self.sign_in()
             await self.seen(page.get_by_role("main"), "Start under Accounts")
-            await page.get_by_text("Accounts", exact=True).click()
-            accounts = page.get_by_role("form", name="Add an account")
+            dialog = await self.open("Accounts")
+            accounts = dialog.get_by_role("form", name="Add an account")
             for provider, fake in FAKE.items():
                 await self.fill(accounts, Provider=provider, Name="sim", CLI_program=str(FAKES / fake))
                 await self.press(accounts, "Add account")
-                await self.press(page.get_by_role("listitem", name=f"{SPOKEN[provider]} sim"), f"Authorize {SPOKEN[provider]} sim")
-                await self.seen(page.get_by_role("listitem", name=f"{SPOKEN[provider]} sim"), "authorized")
+                await self.press(page.get_by_role("listitem", name=f"{SPOKEN[provider]} sim"), f"Approve {SPOKEN[provider]} sim")
+                await expect(page.get_by_role("listitem", name=f"{SPOKEN[provider]} sim").get_by_text("Approved")).to_be_visible()
             for provider, name, reason in (("claude", "sim", "already exists"), ("antigravity", "other", "one account per Mac")):
                 await self.fill(accounts, Provider=provider, Name=name, CLI_program="/kept")
                 await self.press(accounts, "Add account")
                 await self.seen(accounts.get_by_role("alert"), reason)
                 self.assertEqual([await accounts.get_by_label(label).input_value() for label in ("Provider", "Name", "CLI program")],
                                  [provider, name, "/kept"])
+            await self.press(dialog, "Done")
 
-            await page.get_by_text("New room", exact=True).click()
-            rooms = page.get_by_role("form", name="New room")
+            rooms = (await self.open("New room")).get_by_role("form", name="New room")
             await self.fill(rooms, Name="parser", Project_directory=home)
             await self.press(rooms, "Create room")
             await expect(page.get_by_role("navigation", name="Rooms").get_by_role("button", name="parser")).to_have_attribute("aria-current", "true")
+            await self.open("New room")
             await self.fill(rooms, Name="parser", Project_directory="/kept")
             await self.press(rooms, "Create room")
             await self.seen(rooms.get_by_role("alert"), "already exists")
             self.assertEqual(await rooms.get_by_label("Project directory").input_value(), "/kept")
+            await self.press(rooms, "Cancel")
 
-            await page.get_by_text("Add an agent", exact=True).click()
-            agents = page.get_by_role("form", name="Add an agent")
             for provider in FAKE:
                 for mode in MODES:
                     name = f"{provider}-{mode}"
-                    await self.fill(agents, Name=name, Account=f"{provider}/sim", Permission_mode=mode)
-                    await self.press(agents, "Add agent")
-                    await self.seen(self.agent_box(name), f"permission mode: {mode}")
+                    await self.add_agent(name, provider, mode)
+                    await self.seen(self.agent_box(name), CAN[mode][1])
                     agent_id = self.q("SELECT id FROM agents WHERE name=?", name)[0][0]
                     self.script(agent_id, mode=mode)  # the CLI checks that it was started in this very mode
-                    await self.press(self.agent_box(name), "Start")
-                    await self.seen(self.agent_box(name), "idle")
+                    await self.control(name, "Start")
+                    await self.seen(self.agent_box(name), "Idle")
                     await self.done(agent_id)
-            await self.fill(agents, Name="codex-strict", Account="codex/sim")
-            await self.press(agents, "Add agent")
+            agents = await self.add_agent("codex-strict", "codex")
             await self.seen(agents.get_by_role("alert"), "already exists")
             self.assertEqual(await agents.get_by_label("Name").input_value(), "codex-strict")
+            await self.press(agents, "Cancel")
 
+            await self.open("Accounts")
             await self.fill(accounts, Provider="codex", Name="second", CLI_program=str(FAKES / FAKE["codex"]))
             await self.press(accounts, "Add account")
             second = page.get_by_role("listitem", name="Codex second")
-            await self.press(second, "Authorize Codex second")  # its agents run
+            await self.press(second, "Approve Codex second")  # its agents run
             await self.seen(second.get_by_role("alert"), "have not been confirmed stopped")
+            await self.press(dialog, "Done")
 
-            await self.fill(agents, Name="liar", Account="codex/sim", Permission_mode="strict")
-            await self.press(agents, "Add agent")
+            await self.add_agent("liar", "codex")
             await expect(self.agent_box("liar")).to_be_visible()
             self.script(self.q("SELECT id FROM agents WHERE name='liar'")[0][0], reported_sandbox="workspace-write")
-            await self.press(self.agent_box("liar"), "Start")
+            await self.control("liar", "Start")
             await self.seen(self.agent_box("liar"), "native permission enforcement not verified: mismatch in sandbox")
-            await self.seen(self.agent_box("liar"), "refused")
+            await self.seen(self.agent_box("liar"), "Refused")
             await self.restart()  # a home that is there for as long as the hub
 
     async def test_ac4_live_providers_stay_disabled(self):
@@ -383,20 +418,23 @@ class Setup(UiCase):
         vendor.parent.mkdir()
         vendor.write_text(f"#!/bin/sh\ntouch {ran}\n")
         vendor.chmod(0o755)
-        await self.seen(self.page.locator("header"), "Live providers are disabled")
-        await self.page.get_by_text("Accounts", exact=True).click()
-        await self.page.get_by_text("Add an agent", exact=True).click()
-        accounts, agents = (self.page.get_by_role("form", name=f"Add an {what}") for what in ("account", "agent"))
+        await self.seen(self.page.get_by_role("complementary"), "Only simulated agents can start. Live ones are off.")
         with mock.patch.dict(os.environ, {"PATH": f"{vendor.parent}:{os.environ['PATH']}"}):
             self.assertEqual(shutil.which("claude"), str(vendor))
             for name, program in (("bare", "claude"), ("absolute", str(vendor))):
                 with self.subTest(program=name):
+                    dialog = await self.open("Accounts")
+                    accounts = dialog.get_by_role("form", name="Add an account")
+                    if not await accounts.is_visible():
+                        await dialog.get_by_text("Add an account", exact=True).click()
                     await self.fill(accounts, Provider="claude", Name=name, CLI_program=program)
                     await self.press(accounts, "Add account")
-                    await self.press(self.page.get_by_role("listitem", name=f"Claude Code {name}"), f"Authorize Claude Code {name}")
-                    await self.fill(agents, Name=name, Account=f"claude/{name}")
-                    await self.press(agents, "Add agent")
-                    await self.press(self.agent_box(name), "Start")
+                    account = self.page.get_by_role("listitem", name=f"Claude Code {name}")
+                    await self.press(account, f"Approve Claude Code {name}")
+                    await expect(account.get_by_text("Approved")).to_be_visible()
+                    await self.press(dialog, "Done")
+                    await self.add_agent(name, "claude")
+                    await self.control(name, "Start")
                     await self.seen(self.agent_box(name).get_by_role("alert"), "LiveProvidersDisabled")
                     self.assertEqual((self.hub.launches, ran.exists()), ({}, False))
 
@@ -410,7 +448,7 @@ class Conversation(UiCase):
         await self.press(first, "Allow")
         second = self.page.get_by_role("listitem", name=re.compile("^Request .* from a"))
         await self.seen(second, "git push origin main")
-        await second.get_by_label("Note to the agent").fill("not yet")
+        await self.note(second, "a", "not yet")
         await self.press(second, "Deny")
         await self.done(ida, idb)
 
@@ -423,7 +461,7 @@ class Conversation(UiCase):
         provider, own = await self.page.locator("#messages details").all()
         for record, texts in ((provider, ["Summary", "The tests pass."]),
                               (own, ["Claim", "The parser is ready.", "Why", "b reviewed it and the tests pass.", "Evidence", "b's reply",
-                                     "Assumptions", "b ran the tests", "Ask", "Merge?"])):
+                                     "Assumes", "b ran the tests", "Ask", "Merge?"])):
             await expect(record.get_by_text(texts[1])).to_be_hidden()
             await record.get_by_text("Reasoning").click()
             for text in texts:
@@ -434,8 +472,8 @@ class Conversation(UiCase):
         await self.write("Parse this.", "c")
         message = self.page.get_by_role("listitem").filter(has_text="Parse this.")
         await self.seen(message, "Queued for c")
-        await self.press(self.agent_box("c"), "Start")
-        await self.seen(self.agent_box("c"), "running")
+        await self.control("c", "Start")
+        await self.seen(self.agent_box("c"), "Working")
         await self.seen(message, "Queued for c")  # offered to the CLI, and not accepted yet
         self.assertEqual(self.q("SELECT state FROM deliveries")[0][0], "queued")
         await self.seen(message, "Delivered to c")
@@ -473,20 +511,20 @@ class Conversation(UiCase):
         _, token = self.hub.create_agent(room, "desk", "codex", "sim", kind="attached")
         await self.page.get_by_role("navigation", name="Rooms").get_by_role("button", name="tight").click()
         composer = self.page.get_by_role("form", name="Write to the room")
-        await self.seen(composer, "1 of 1 agent turns left")
+        await self.seen(composer, "Agents can take 1 turn before they wait for you.")
 
         async def read():
             return [m["text"] for m in (await mcp_call(self.hub.base_url, token, "read_messages"))["messages"]]
 
         await self.hub.post(room, peer, ["desk"], "one")
         self.assertEqual(await read(), ["one"])
-        await self.seen(composer, "0 of 1 agent turns left")
+        await self.seen(composer, "Agents can take 0 more turns before they wait for you.")
         await self.hub.post(room, peer, ["desk"], "two")
         self.assertEqual(await read(), [])
         await self.seen(composer, "Paused")
         await self.seen(self.page.get_by_role("listitem").filter(has_text="two"), "Queued for desk")
         await self.press(composer, "Resume")
-        await self.seen(composer, "1 of 1 agent turns left")
+        await self.seen(composer, "Agents can take 1 turn before they wait for you.")
         self.assertEqual(await read(), ["two"])
 
 
@@ -494,16 +532,16 @@ class Decisions(UiCase):
     async def test_ac7_every_request_and_every_answer(self):
         # in the order of the fixture: tool, input, the button, and the scope to remember
         asks = {
-            "claude": [("Bash", {"command": "pytest -q"}, "Allow", "for claude-1"), ("Bash", {"command": "rm -rf build"}, "Deny", "this once")],
-            "codex": [("commandExecution", {"command": "pytest -q", "cwd": "/workspace"}, "Allow", "in demo"),
-                      ("commandExecution", {"command": "rm -rf build", "cwd": "/workspace"}, "Deny", "in demo"),
-                      ("fileChange", {"path": "/workspace/src/a.py"}, "Allow", "this once"),
-                      ("fileChange", {"path": "/workspace/src/b.py"}, "Deny", "for codex-1"),
-                      ("mcp__docs__elicitation", {"serverName": "docs", "message": "Allow the docs server to search?"}, "Allow", "this once"),
-                      ("mcp__docs__elicitation", {"serverName": "docs", "message": "Allow the docs server to write?"}, "Deny", "everywhere")],
-            "antigravity": [("execute", {"command": "pytest -q"}, "Allow", "everywhere"), ("edit", {"path": "/workspace/src/a.py"}, "Deny", "this once"),
-                            ("execute", {"command": "make deploy"}, "Allow", "this once")]}
-        scopes = {"for": "agent", "in": "room", "everywhere": "global"}
+            "claude": [("Bash", {"command": "pytest -q"}, "Allow", "every time claude-1 asks"), ("Bash", {"command": "rm -rf build"}, "Deny", "just this one")],
+            "codex": [("commandExecution", {"command": "pytest -q", "cwd": "/workspace"}, "Allow", "every time in demo"),
+                      ("commandExecution", {"command": "rm -rf build", "cwd": "/workspace"}, "Deny", "every time in demo"),
+                      ("fileChange", {"path": "/workspace/src/a.py"}, "Allow", "just this one"),
+                      ("fileChange", {"path": "/workspace/src/b.py"}, "Deny", "every time codex-1 asks"),
+                      ("mcp__docs__elicitation", {"serverName": "docs", "message": "Allow the docs server to search?"}, "Allow", "just this one"),
+                      ("mcp__docs__elicitation", {"serverName": "docs", "message": "Allow the docs server to write?"}, "Deny", "every time, everywhere")],
+            "antigravity": [("execute", {"command": "pytest -q"}, "Allow", "every time, everywhere"), ("edit", {"path": "/workspace/src/a.py"}, "Deny", "just this one"),
+                            ("execute", {"command": "make deploy"}, "Allow", "just this one")]}
+        scopes = {"every time in demo": "room", "every time, everywhere": "global"}  # any other: the agent
         for provider, expected in asks.items():
             with self.subTest(provider=provider):
                 name = f"{provider}-1"
@@ -519,19 +557,19 @@ class Decisions(UiCase):
                     self.assertEqual(self.failures(agent_id), [])
                     rid = min(self.hub.pending)
                     card = self.card(rid)
-                    for text in (name, "demo", "strict", tool, *tool_input, *tool_input.values()):
+                    for text in (name, " in demo, ", "asks before changes", tool, *tool_input, *tool_input.values()):
                         await self.seen(card, text)
                     stored = json.loads(self.q("SELECT input_json FROM permission_requests WHERE id=?", rid)[0][0])
                     self.assertEqual(await card.locator("dt").all_inner_texts(), list(stored))  # all of it, not only what is listed above
                     if answer == "Deny":
-                        await card.get_by_label("Note to the agent").fill("keep build")
-                    await card.get_by_label("Remember").select_option(label=scope)
+                        await self.note(card, name, "keep build")
+                    await card.get_by_label("Answer for").select_option(label=scope)
                     await self.press(card, answer)
                     await self.seen(card, "Allowed" if answer == "Allow" else "Denied")
                     self.assertEqual(self.record(rid), ("allowed", "human", "allowed by the human") if answer == "Allow" else
                                      ("denied", "human", "keep build"))
-                    if scope != "this once":
-                        rules.append((scopes[scope.split()[0]], tool, answer.lower()))
+                    if scope != "just this one":
+                        rules.append((scopes.get(scope, "agent"), tool, answer.lower()))
                 await self.done(agent_id)  # the CLI received exactly these answers
                 self.assertEqual([tuple(r) for r in self.q("SELECT scope, tool, decision FROM permission_rules ORDER BY id")][-len(rules):], rules)
                 await self.press(self.page, "Clear decided")
@@ -540,7 +578,8 @@ class Decisions(UiCase):
     async def test_ac7_no_key_allows_anything_but_on_the_button(self):
         agent_id = await self.launch("c", "codex")
         waiting, rid, card = await self.request(agent_id, command="make")
-        for where in (card.get_by_label("Note to the agent"), card.get_by_label("Remember"), self.page.locator("#strips"), self.page.locator("body")):
+        await self.press(card, "Add a note")
+        for where in (card.get_by_label("Note to c"), card.get_by_label("Answer for"), self.page.locator("#strips"), self.page.locator("body")):
             await where.focus()
             for key in ("Enter", "Control+Enter", "Meta+Enter", "y", "a", "Space"):
                 await self.page.keyboard.press(key)
@@ -569,7 +608,7 @@ class Decisions(UiCase):
         waiting, rid, card = await self.request(agent_id, command="curl -H 'Authorization: Bearer abcdefghijklmnop1234' https://api.example")
         await self.seen(card, "[REDACTED]")
         await self.seen(card, "An allow counts for this one request only")
-        await card.get_by_label("Remember a denial").select_option(label="everywhere")
+        await card.get_by_label("Remember a denial").select_option(label="every time, everywhere")
         await self.press(card, "Allow")
         self.assertIs((await asyncio.wait_for(waiting, 5))[0], True)
         self.assertEqual(self.q("SELECT COUNT(*) FROM permission_rules")[0][0], 0)
@@ -585,12 +624,11 @@ class Decisions(UiCase):
         denied = await self.answer(agent_id, "commandExecution", {"command": bad})
         self.assertIs(denied[0], False)
         await self.page.get_by_text("Reasoning", exact=False).first.click()
-        for title in ("Recent decisions", "Remembered rules"):
-            await self.page.get_by_text(title).click()
+        await self.open("Decisions and rules")
         await self.page.locator("#decisions summary").first.click()
         for where in ("#messages .body", "#messages dd", "#cards dd", "#decisions dd", "#rules .subject"):
             await self.seen(self.page.locator(where).first, "<img src=")
-        self.assertEqual(await self.page.locator("#live :is(script, img, a, svg, style)").count(), 0)
+        self.assertEqual(await self.page.locator("#live :is(script, img, a, svg:not(.icon), style)").count(), 0)
         self.assertIsNone(await self.page.evaluate("window.ran"))
         self.assertEqual([url for url in self.asked if "leak" in url or ":1/" in url], [])
 
@@ -629,7 +667,7 @@ class Decisions(UiCase):
         await until(lambda: self.hub.pending or self.failures(ida))
         older = min(self.hub.pending)
         _, newer, card = await self.request(idb, command="pytest -q", cwd="/workspace")
-        await card.get_by_label("Remember").select_option(label="everywhere")
+        await card.get_by_label("Answer for").select_option(label="every time, everywhere")
         await self.press(card, "Deny")
         await self.seen(card, "Denied")
         await self.press(self.card(older), "Allow")
@@ -639,20 +677,21 @@ class Decisions(UiCase):
 
     async def test_ac9_rules_are_listed_and_can_be_revoked(self):
         agent_id = await self.launch("c", "codex")
-        await self.page.get_by_text("Remembered rules").click()
-        for n, (answer, scope, shown) in enumerate((("Allow", "for c", "Allow for c in demo"), ("Deny", "everywhere", "Deny everywhere"),
-                                                    ("Allow", "in demo", "Allow in demo")), 1):
+        for n, (answer, scope, shown) in enumerate((("Allow", "every time c asks", "For c in demo"), ("Deny", "every time, everywhere", "Everywhere"),
+                                                    ("Allow", "every time in demo", "In demo")), 1):
             with self.subTest(answer=answer, scope=scope):
                 waiting, _, card = await self.request(agent_id, command=f"make {n}")
-                await card.get_by_label("Remember").select_option(label=scope)
+                await card.get_by_label("Answer for").select_option(label=scope)
                 await self.press(card, answer)
                 self.assertIs((await asyncio.wait_for(waiting, 5))[0], answer == "Allow")
                 self.assertIs((await self.answer(agent_id, "commandExecution", {"command": f"make {n}"}))[0], answer == "Allow")
+                dialog = await self.open("Decisions and rules")
                 rule = self.page.get_by_role("listitem", name=f"Rule {n}")
-                for text in (shown, "commandExecution", f'{{"command": "make {n}"}}'):
+                for text in (answer, shown, "commandExecution", f"make {n}"):
                     await self.seen(rule, text)
-                await self.press(rule, "Revoke")
+                await self.press(rule, "Remove")
                 await expect(rule).to_have_count(0)
+                await self.press(dialog, "Done")
                 waiting, _, card = await self.request(agent_id, command=f"make {n}")  # the human is asked again
                 await self.press(card, "Deny")
                 self.assertIs((await asyncio.wait_for(waiting, 5))[0], False)
@@ -664,14 +703,14 @@ class Controls(UiCase):
         """An agent in the middle of a turn, whose CLI has done all of its script that needs no further line."""
         agent_id = await self.launch(name, provider, *parts, **options)
         await self.write("Go.", name)
-        await self.seen(self.agent_box(name), "running")
+        await expect(self.agent_box(name)).to_contain_text(ON_TURN)
         return agent_id
 
     async def test_ac10_stop_ends_the_process(self):
         for provider in FAKE:
             with self.subTest(provider=provider):
                 agent_id = await self.launch(provider, provider)
-                await self.press(self.agent_box(provider), "Stop")
+                await self.control(provider, "Stop")
                 await self.seen(self.agent_box(provider), "stopped by the human")
                 self.assertTrue(gone(self.report(agent_id)["pid"]))
 
@@ -695,7 +734,7 @@ class Controls(UiCase):
                 if provider == "claude":  # what its next launch will be asked to do
                     session = self.hub.agent(agent_id)["provider_session_id"]
                     self.script(agent_id, "turn", resume=session)
-                await self.press(self.agent_box(provider), "Interrupt")
+                await self.control(provider, "Interrupt")
                 await self.seen(self.card(rid), "Withdrawn")
                 await until(lambda: self.failures(agent_id) or not self.q("SELECT 1 FROM deliveries WHERE agent_id=? AND state='queued'", agent_id))
                 await self.done(agent_id)
@@ -704,7 +743,7 @@ class Controls(UiCase):
                 if provider == "claude":
                     self.assertTrue(gone(pid))
                     self.assertEqual(self.report(agent_id)["argv"][7:9], ["--resume", session])
-                await self.seen(self.agent_box(provider), "idle")
+                await self.seen(self.agent_box(provider), "Idle")
                 self.assertEqual(self.hub.pending, {})
                 self.assertEqual(await self.agent_box(provider).get_by_role("alert").inner_text(), "")
 
@@ -718,10 +757,10 @@ class Controls(UiCase):
                 agent_id = await self.running(name, "claude", *parts, mode=mode)
                 await until(lambda: self.report(agent_id)["done"] >= self.steps(agent_id) - (2 if mode == "read-only" else 0))
                 pid = self.report(agent_id)["pid"]
-                await self.press(self.agent_box(name), "Interrupt")
+                await self.control(name, "Interrupt")
                 await until(lambda: self.hub.launches[agent_id].interrupting)
                 if name == "stopped":
-                    await self.press(self.agent_box(name), "Stop")
+                    await self.control(name, "Stop")
                 await self.seen(self.agent_box(name), reason)
                 await until(lambda: agent_id not in self.hub.launches)
                 await asyncio.sleep(0.5)
@@ -739,9 +778,9 @@ class Controls(UiCase):
 
         adapter.stop = slow  # the CLI has exited, and the hub is not done confirming it
         self.addCleanup(held.set)
-        await self.press(self.agent_box("c"), "Interrupt")
+        await self.control("c", "Interrupt")
         await until(lambda: self.hub.launches[agent_id].halted)
-        await self.press(self.agent_box("c"), "Stop")
+        await self.control("c", "Stop")
         await asyncio.sleep(0.3)
         held.set()
         await until(lambda: agent_id not in self.hub.launches)
@@ -751,18 +790,18 @@ class Controls(UiCase):
     async def test_ac10_an_interrupt_that_does_not_take_is_said(self):
         agent_id = await self.running("early", "codex", ("interrupt", 0, 1), {"sleep": 1.5}, ("interrupt", 1, None))
         box = self.agent_box("early")
-        await self.press(box, "Interrupt")  # Codex has not named the turn yet
+        await self.control("early", "Interrupt")  # Codex has not named the turn yet
         await self.seen(box.get_by_role("alert"), "did not take the interrupt")
         self.assertEqual(self.state(agent_id), "running")
         await until(lambda: self.made["early"].turn_id)
-        await self.press(box, "Interrupt")
+        await self.control("early", "Interrupt")
         await self.done(agent_id)
 
         with mock.patch("agent_room.hub.INTERRUPT_TIMEOUT", 0.5):
             agent_id = await self.running("deaf", "claude", ("turn", 0, 2), {"ignore": "SIGINT"})
             await until(lambda: self.report(agent_id)["done"] == self.steps(agent_id))
             box = self.agent_box("deaf")
-            await self.press(box, "Interrupt")
+            await self.control("deaf", "Interrupt")
             await self.seen(box.get_by_role("alert"), "did not end its turn")
         self.assertEqual(self.state(agent_id), "running")
         os.kill(self.report(agent_id)["pid"], signal.SIGKILL)  # an exit later on is not the interrupt's
@@ -771,7 +810,7 @@ class Controls(UiCase):
         self.assertEqual((self.state(agent_id), agent_id in self.hub.launches), ("stopped", False))
 
         agent_id = await self.running("stoppable", "claude", ("turn", 0, 2), {"ignore": "SIGINT"})
-        await self.press(self.agent_box("stoppable"), "Stop")
+        await self.control("stoppable", "Stop")
         await self.seen(self.agent_box("stoppable"), "stopped by the human")
 
     async def test_ac10_an_agent_of_a_dead_hub_waits_for_the_human(self):
@@ -780,8 +819,9 @@ class Controls(UiCase):
             self.assertEqual(await asyncio.wait_for(crashed.wait(), 20), 1)
             await self.restart(home)
             self.page = await self.sign_in()
-            box, start = self.agent_box("a"), self.agent_box("a").get_by_role("button", name="Start")
+            box, start = self.agent_box("a"), self.agent_box("a").get_by_role("button", name="Start", exact=True)
             await self.seen(box, "could not see this agent's process end")
+            await self.open_row("a")
             await expect(start).to_be_disabled()
             self.assertEqual(await self.page.evaluate("""id => fetch('api/start_agent', {method: 'POST', %s,
                 body: JSON.stringify({agent_id: id})}).then(r => r.status)""" % MINE, self.q("SELECT id FROM agents WHERE name='a'")[0][0]), 409)
@@ -791,10 +831,7 @@ class Controls(UiCase):
             await self.restart()
 
     async def test_ac11_an_attached_session(self):
-        await self.page.get_by_text("Add an agent", exact=True).click()
-        form = self.page.get_by_role("form", name="Add an agent")
-        await self.fill(form, Name="desk", Account="codex/sim", Kind="attached")
-        await self.press(form, "Add agent")
+        await self.add_agent("desk", "codex", desktop=True)
         dialog = self.page.get_by_role("dialog", name="Connect the Codex Desktop session")
         config = tomllib.loads(await dialog.locator("pre").inner_text())["mcp_servers"]["agent-room"]
         self.assertEqual(config["url"], f"{self.hub.base_url}/mcp/room")
@@ -812,6 +849,7 @@ class Controls(UiCase):
         self.page.on("response", keep)
         await self.page.reload()
         await self.seen(self.agent_box("desk"), "attached: permissions enforced by Codex Desktop, not verified by Agent Room")
+        await self.open_row("desk")
         await expect(self.agent_box("desk").get_by_role("button", name="Start")).to_have_count(0)
 
         await mcp_call(self.hub.base_url, token, "send_message", {"to": ["human"], "text": "Hello from the desktop."})
@@ -821,7 +859,7 @@ class Controls(UiCase):
         inbox = await mcp_call(self.hub.base_url, token, "read_messages")
         self.assertEqual([m["text"] for m in inbox["messages"]], ["Hello back."])
         await self.seen(self.page.get_by_role("listitem").filter(has_text="Hello back."), "Delivered to desk")
-        await self.press(self.agent_box("desk"), "Revoke token")
+        await self.control("desk", "Revoke token")
         await self.seen(self.agent_box("desk"), "attach token revoked by the human")
         self.assertEqual(await self.status("room", token), 401)
         self.assertNotIn(token, await self.page.content())
@@ -830,7 +868,7 @@ class Controls(UiCase):
         self.assertEqual([text for text in later if token in text or "aroom_" in text or "token_hash" in text or "session_id" in text], [])
         self.assertEqual(stored, [])
 
-        await self.press(self.agent_box("desk"), "New token")  # and a new one lets it back in
+        await self.control("desk", "New token")  # and a new one lets it back in
         renewed = tomllib.loads(await dialog.locator("pre").inner_text())["mcp_servers"]["agent-room"]["http_headers"]["Authorization"][7:]
         self.assertNotEqual(renewed, token)
         self.assertNotEqual(await self.status("room", renewed), 401)
@@ -873,7 +911,7 @@ class Lasting(UiCase):
         self.page = await self.sign_in()
         for tab in (self.page, old):
             await expect(tab.locator("#messages .body")).to_have_text(history)
-        await self.seen(self.agent_box("c"), "stopped")
+        await self.seen(self.agent_box("c"), "Stopped")
 
     async def tab_to(self, locator):
         for _ in range(80):
@@ -884,7 +922,7 @@ class Lasting(UiCase):
 
     async def test_ac13_by_keyboard_alone(self):
         agent_id = await self.launch("c", "codex", "turn")
-        await self.seen(self.agent_box("c"), "idle")
+        await self.seen(self.agent_box("c"), "Idle")
         await self.tab_to(self.page.get_by_label("Message", exact=True))
         await self.page.keyboard.type("Typed.")
         await self.page.keyboard.press("Control+Enter")
@@ -924,8 +962,8 @@ class Lasting(UiCase):
                 await self.press(self.page, "Send")
 
             for name in "abc":
-                await self.press(self.agent_box(name), "Start")
-                await self.seen(self.agent_box(name), "idle")
+                await self.control(name, "Start")
+                await self.seen(self.agent_box(name), "Idle")
             await write("Build the parser.", "a")
             for name, command, answer in (("b", "pytest -q", "Allow"), ("a", "git push origin main", "Deny")):
                 card = self.page.get_by_role("listitem", name=re.compile(f"^Request .* from {name}$"))
@@ -936,13 +974,13 @@ class Lasting(UiCase):
             await write("Go.", "c")
             card = self.page.get_by_role("listitem", name=re.compile("^Request .* from c$"))
             await self.seen(card, "sleep 1")
-            await self.press(self.agent_box("c"), "Interrupt")
+            await self.control("c", "Interrupt")
             await self.seen(card, "Withdrawn")
-            await self.seen(self.agent_box("c"), "idle")
+            await self.seen(self.agent_box("c"), "Idle")
             await write("Go on.", "c")
             await self.seen(self.page.locator("#messages"), "Parsed it.")
             for name in "abc":
-                await self.seen(self.agent_box(name), "idle")
+                await self.seen(self.agent_box(name), "Idle")
             demo.send_signal(signal.SIGINT)
             out, _ = await asyncio.wait_for(demo.communicate(), 10)
             self.assertEqual(demo.returncode, 0, out.decode())
@@ -964,17 +1002,436 @@ class Lasting(UiCase):
         await self.answer(agent_id, "commandExecution", {"command": long})
         await self.request(agent_id, command=long + "y", cwd="/" + long)
         await self.page.set_viewport_size({"width": 1024, "height": 768})
-        for name, status in ((named, "stopped"), (wide_name, "idle")):
+        for name, status in ((named, "Stopped"), (wide_name, "Needs you")):
             shown = self.agent_box(name).get_by_text(status, exact=True)
             await expect(shown).to_be_in_viewport(ratio=1)
             self.assertEqual(await shown.evaluate("e => e.getClientRects().length"), 1)  # on one line, not "id" and "le"
+        await self.open_row(wide_name)
         await self.page.locator("summary").evaluate_all("all => all.forEach(s => s.parentElement.open = true)")
-        wide = await self.page.evaluate("""() => [document.documentElement, ...document.querySelectorAll('#crew, main, #log, #bay, #strips, #records')]
-            .filter(e => e.scrollWidth > e.clientWidth).map(e => e.id || e.tagName)""")
-        self.assertEqual(wide, [])
+        wide = """() => [document.documentElement, ...document.querySelectorAll('aside, nav, #crew, main, #log, #dock, #strips, .strip, dialog[open]')]
+            .filter(e => e.scrollWidth > e.clientWidth).map(e => e.id || e.className || e.tagName)"""
+        self.assertEqual(await self.page.evaluate(wide), [])
+        for name in ("New room", "Add an agent", "Accounts", "Decisions and rules"):
+            dialog = await self.open(name)
+            self.assertEqual((name, await self.page.evaluate(wide)), (name, []))
+            await self.page.keyboard.press("Escape")
+            await expect(dialog).to_be_hidden()
         nameless = await self.page.locator("button, input, select, textarea").evaluate_all(
             "all => all.filter(e => !(e.labels?.length || e.textContent.trim() || e.ariaLabel)).map(e => e.outerHTML)")
         self.assertEqual(nameless, [])
+
+
+MOCKUP = Path(__file__).parent.parent / "design" / "mockup"
+SIZES = ((1440, 900), (1024, 768))
+
+
+class Redesign(UiCase):
+    """REDESIGN_PLAN.md, R-2 to R-9."""
+
+    async def color(self, value, page=None):
+        """A CSS color as the browser resolves it now, as (r, g, b, a)."""
+        shown = await (page or self.page).evaluate("""value => { const el = document.body.appendChild(document.createElement('i'));
+            el.style.color = value; const c = getComputedStyle(el).color; el.remove(); return c }""", value)
+        numbers = [float(n) for n in re.findall(r"[\d.]+", shown)]
+        return tuple(numbers[:3]) + (numbers[3] if len(numbers) > 3 else 1.0,)
+
+    async def style(self, locator, *names):
+        return await locator.first.evaluate("(e, names) => names.map(n => getComputedStyle(e)[n])", list(names))
+
+    async def looks(self):
+        for look in ("dark", "light"):
+            await self.page.emulate_media(color_scheme=look, reduced_motion="reduce")
+            yield look
+
+    async def test_r2_colors_and_sizes_are_the_mockups(self):
+        agent_id = await self.launch("c", "codex")
+        self.hub.create_agent(self.room, "d", "claude", "sim")
+        self.hub.share_reasoning(agent_id, "A claim.", "A reason.", [], [], None)
+        await self.hub.post(self.room, None, ["d"], "Hello.")
+        await self.request(agent_id, command="make")
+        source = (MOCKUP / "room.html").read_text()
+        themes = {look: dict(re.findall(r"(\w+): '([^']+)'", re.search(r"\{ scheme: '%s'.*?\}" % look, source)[0])) for look in ("dark", "light")}
+        themes["dark"]["accent"], themes["light"]["accent"] = "#5b9dff", "#1666d6"
+        names = ("bg", "side", "up", "hover", "sel", "line", "line2", "ink", "dim", "faint", "code", "btn", "onbtn", "wait", "waitline",
+                 "work", "ok", "bad", "veil", "asleep", "accent")
+        hues = [re.findall(r"#\w{6}", row) for row in re.findall(r"\['#\w{6}', '#\w{6}', '#\w{6}'\]", source)]
+        self.assertEqual(len(hues), 5)
+        async for look in self.looks():
+            for name in names:
+                with self.subTest(look=look, color=name):
+                    self.assertEqual(await self.color(f"var(--{name})"), await self.color(themes[look][name]))
+            for seat, (fill, dark, light) in enumerate(hues):
+                with self.subTest(look=look, seat=seat):
+                    got = await self.page.evaluate("""seat => { const el = document.body.appendChild(document.createElement('i'));
+                        el.dataset.seat = seat; el.style.cssText = 'color: var(--name); background: var(--face)';
+                        const s = getComputedStyle(el), out = [s.color, s.backgroundColor]; el.remove(); return out }""", str(seat))
+                    self.assertEqual([await self.color(c) for c in got], [await self.color({"dark": dark, "light": light}[look]), await self.color(fill)])
+            for selector, wanted in (
+                    ("body", {"backgroundColor": "bg", "color": "ink"}), ("aside", {"backgroundColor": "side", "borderTopColor": "line"}),
+                    (".room[aria-current=true]", {"backgroundColor": "sel"}), (".from-human .body", {"backgroundColor": "sel"}),
+                    (".strip", {"backgroundColor": "up", "borderTopColor": "waitline"}), (".strip dd.main", {"backgroundColor": "code"}),
+                    (".allow", {"backgroundColor": "btn", "color": "onbtn"}), (".deny", {"borderTopColor": "line2", "color": "ink"}),
+                    (".box", {"backgroundColor": "up", "borderTopColor": "line2"}), (".state[data-mood=wait]", {"color": "wait"})):
+                got = await self.style(self.page.locator(selector), *wanted)
+                with self.subTest(look=look, selector=selector):
+                    self.assertEqual([await self.color(c) for c in got], [await self.color(themes[look][name]) for name in wanted.values()])
+        await self.page.set_viewport_size({"width": 1440, "height": 900})
+        for selector, wanted in (
+                ("aside", {"borderRadius": "16px", "padding": "12px 8px", "margin": "8px 0px 8px 8px"}), (".room", {"padding": "8px 10px", "borderRadius": "10px"}),
+                (".column", {"maxWidth": "768px", "fontSize": "15px", "lineHeight": "23px"}), (".from-human .body", {"borderRadius": "18px", "padding": "9px 15px"}),
+                (".strip", {"borderRadius": "20px", "padding": "14px 16px 16px"}), (".strip dd.main", {"borderRadius": "12px", "padding": "12px 14px", "fontSize": "13.5px"}),
+                (".allow", {"height": "36px", "borderRadius": "10px", "fontWeight": "600"}), (".box", {"borderRadius": "22px", "padding": "14px 12px 12px 16px"}),
+                (".chip", {"borderRadius": "16px", "minHeight": "32px"}), ("#send", {"width": "34px", "height": "34px"}), ("header", {"minHeight": "56px"}),
+                (".row .face", {"width": "34px"}), (".message .face", {"width": "32px"}), (".strip .face", {"width": "30px"}), (".chip .face", {"width": "20px"}),
+                ("#new-agent", {"maxWidth": "452px", "borderRadius": "24px", "padding": "22px"}), ("#record", {"maxWidth": "540px"}), ("#accounts", {"maxWidth": "440px"})):
+            with self.subTest(selector=selector):
+                self.assertEqual(await self.style(self.page.locator(selector), *wanted), list(wanted.values()))
+        for selector, wanted in (("aside", (8, 8, 265, 884)), (".box", (496, 760, 720, 98)), (".strip", (496, None, 720, None)),
+                                 (".allow", (1118, 697, 81, 36)), ("header h2", (296, 21, None, 20))):  # measured in room-dark.png
+            box = await self.page.locator(selector).first.bounding_box()
+            for got, expected in zip((box["x"], box["y"], box["width"], box["height"]), wanted):
+                with self.subTest(selector=selector):
+                    self.assertAlmostEqual(got, expected if expected is not None else got, delta=1.5)
+
+    async def under(self):
+        """The button under the resting pointer, as "Allow 2", "Show next" or None."""
+        return await self.page.evaluate("""([x, y]) => { const b = document.elementFromPoint(x, y)?.closest('button');
+            return b && [b.textContent.trim(), b.closest('.strip')?.dataset.key].filter(Boolean).join(' ') }""", self.at)
+
+    async def point(self, locator, click=None, dx=0.5, dy=0.5):
+        box = await locator.bounding_box()
+        self.at = [box["x"] + box["width"] * dx, box["y"] + box["height"] * dy]
+        await self.page.mouse.move(*self.at)
+        if click:
+            await self.page.mouse.click(*self.at, click_count=click)
+
+    async def watch(self, seconds, rid=None):
+        """No Allow button is under the pointer for this long; the one of `rid`, which it was on, is no exception once decided."""
+        for _ in range(int(seconds / 0.1)):
+            self.assertNotRegex(await self.under() or "", "Allow")
+            await asyncio.sleep(0.1)
+
+    async def test_r3_answering_one_request_never_puts_another_allow_under_the_pointer(self):
+        agent_id = await self.launch("c", "codex")
+        for width, height in SIZES:
+            with self.subTest(width=width):
+                await self.page.set_viewport_size({"width": width, "height": height})
+                _, one, first = await self.request(agent_id, command="make one")
+                _, two, second = await self.request(agent_id, command="make two\n" * 6)
+                waits, three, third = await self.request(agent_id, command="make three")
+                allow = lambda card: card.get_by_role("button", name="Allow")
+                await expect(self.page.locator("#queue-text")).to_have_text("2 more requests wait for you.")
+                await expect(allow(first)).to_be_in_viewport(ratio=1)
+                await expect(allow(second)).not_to_be_in_viewport()  # one at a time
+
+                before = await allow(first).bounding_box()
+                await self.point(allow(first), click=2)  # a double click answers one request, and not the next one
+                await self.seen(first, "Allowed by you")
+                await self.watch(1)
+                self.assertEqual((self.record(one)[0], self.record(two)[0], self.record(three)[0]), ("allowed", "pending", "pending"))
+                _, four, fourth = await self.request(agent_id, command="make four")  # an arrival
+                await self.watch(4.5)  # longer than a decided request stays when nobody is there
+                await expect(first.locator(".outcome")).to_be_in_viewport(ratio=1)
+                self.assertEqual((await first.bounding_box())["height"] > 0, True)
+
+                await self.point(self.page.locator("#log, #start").locator("visible=true"), dy=0.1)  # the pointer leaves: then the next one comes
+                await expect(first).to_have_count(0)
+                await expect(allow(second)).to_be_in_viewport(ratio=1)
+                self.assertAlmostEqual((await allow(second).bounding_box())["y"], before["y"], delta=1)  # it would have been right there
+                await self.point(allow(second))
+                waits.cancel()  # another one is withdrawn: nothing moves
+                await self.seen(third, "Withdrawn")
+                self.assertEqual(await self.under(), f"Allow {two}")
+
+                await self.point(second.get_by_role("button", name="Deny"), click=1)
+                await self.seen(second, "Denied by you")
+                await self.watch(0.5)
+                await self.point(self.page.get_by_role("button", name="Clear decided"), click=1)  # at once, if asked to
+                await expect(second).to_have_count(0)
+                await expect(allow(fourth)).to_be_in_viewport(ratio=1)
+                await self.watch(0.5)
+
+                _, five, fifth = await self.request(agent_id, command="make five\n" * 9)
+                await self.point(self.page.get_by_role("button", name="Show next"), click=1)
+                await expect(fifth).to_be_focused()
+                await expect(allow(fifth)).to_be_in_viewport(ratio=1)
+                await self.watch(0.5)
+                self.assertEqual((self.record(four)[0], self.record(five)[0]), ("pending", "pending"))
+                self.hub.deny_pending("the test is over")
+                await self.seen(fourth, "Denied")
+                await self.point(self.page.get_by_role("button", name="Clear decided"), click=1)
+                await expect(self.page.locator("#cards > li")).to_have_count(0)
+
+    async def test_r3_what_comes_next_is_not_under_a_pointer_at_the_edge(self):
+        """The pointer rests beside the requests, so the decided one goes, and one of another height takes its place."""
+        agent_id = await self.launch("c", "codex")
+        await self.page.set_viewport_size({"width": 1024, "height": 768})
+        for short, tall in (("make", "make it\n" * 8), ("make it\n" * 8, "make")):
+            for where, dy in (("#queue", 0.5), (".box", 0.02)):
+                with self.subTest(first=len(short), pointer=where):
+                    _, _, first = await self.request(agent_id, command=short)
+                    _, _, second = await self.request(agent_id, command=tall)
+                    await self.point(first.get_by_role("button", name="Deny"), click=1)
+                    await self.seen(first, "Denied by you")
+                    await self.point(self.page.locator(where), dx=0.92, dy=dy)  # above or below its Allow button
+                    await self.watch(5)
+                    await expect(first).to_have_count(0)
+                    await expect(second.get_by_role("button", name="Allow")).to_be_in_viewport(ratio=1)
+                    self.hub.deny_pending("next")
+                    await self.point(self.page.locator("header"))
+                    await expect(second).to_have_count(0, timeout=8000)
+
+    async def test_r3_a_long_request_is_read_by_scrolling_and_stays_put(self):
+        agent_id = await self.launch("c", "codex")
+        waiting, rid, card = await self.request(agent_id, command="\n".join(f"echo {n}" for n in range(200)))
+        await self.seen(self.page.locator("#queue"), "Scroll to see all of this one.")
+        allow = card.get_by_role("button", name="Allow")
+        await expect(allow).not_to_be_in_viewport()
+        await expect(self.page.get_by_label("Message", exact=True)).to_be_in_viewport()
+        await allow.scroll_into_view_if_needed()
+        before = await allow.bounding_box()
+        await self.request(agent_id, command="make")
+        await self.seen(self.page.locator("#queue"), "1 more request waits for you.")
+        self.assertEqual(await allow.bounding_box(), before)
+        await self.point(allow, click=1)
+        self.assertIs((await asyncio.wait_for(waiting, 5))[0], True)
+        await self.seen(card, "Allowed by you")
+        await self.watch(0.5)
+
+    async def test_r4_decisions_are_lines_of_the_conversation(self):
+        agent_id, bad = await self.launch("c", "codex"), "<img src=/ui/leak onerror='window.ran = 1'>"
+        self.hub.create_agent(self.room, "d", "claude", "sim")
+        await self.hub.post(self.room, None, ["d"], "first")
+        for command, answer, note in (("make a", "Allow", None), (f"echo '{bad}' {'x' * 500}", "Deny", "not that")):
+            waiting, _, card = await self.request(agent_id, command=command)
+            if note:
+                await self.note(card, "c", note)
+            await self.press(card, answer)
+            await waiting
+        await self.hub.post(self.room, agent_id, ["human"], "second")
+        waiting, _, card = await self.request(agent_id, tool="fileChange", path="/workspace/a.py", diff="@@ -1 +1,2 @@\n-a\n+b\n+c")
+        waiting.cancel()
+        await self.seen(card, "Withdrawn")
+        self.hub.add_rule("global", None, "commandExecution", "git push", "deny")
+        await self.answer(agent_id, "commandExecution", {"command": "git push"})
+        await self.answer(agent_id, "mcp__room__send_message", {"to": ["human"], "text": "hi"})  # the hub's own yes: not a line
+        lines = self.page.locator("#messages > li")
+        await expect(lines).to_have_count(6)
+        texts = [re.sub(r"\s+", " ", t) for t in await lines.all_inner_texts()]
+        for text, start in zip(texts, ("You first", "c asked to run make a Allowed by you", "c asked to run echo '<img src=", "c to you", "c asked to change /workspace/a.py Withdrawn by Agent Room",
+                                       "c asked to run git push Denied by rule 1: remembered rule")):
+            self.assertIn(start, text.replace("\n", " "))
+        self.assertIn("Denied by you: not that", texts[2])
+        self.assertNotIn("@@", " ".join(texts))  # no file contents and no counts
+        entries = self.page.locator("#messages > li.entry")
+        self.assertEqual(await entries.evaluate_all("all => all.map(e => e.offsetHeight)"), [28] * 4)  # one line each, however long
+        self.assertEqual(await entries.locator("img").count(), 0)
+        self.assertIsNone(await self.page.evaluate("window.ran"))
+
+    async def test_r4_older_decisions_come_with_older_messages(self):
+        agent_id = await self.launch("c", "codex")
+        self.hub.add_rule("global", None, "commandExecution", "make old", "deny")
+        await self.answer(agent_id, "commandExecution", {"command": "make old"})
+        await asyncio.sleep(0.01)
+        for n in range(205):
+            self.hub._insert_message(self.room, None, "human", "chat", None, f"message {n}")
+        await self.hub.post(self.room, agent_id, ["human"], "the last one")
+        await self.seen(self.page.locator("#messages"), "the last one")
+        await expect(self.page.locator("#messages > li")).to_have_count(200)
+        await expect(self.page.locator("#messages > li").last).to_be_in_viewport()  # it follows the newest
+        await self.press(self.page, "Show older messages")
+        await expect(self.page.locator("#messages > li")).to_have_count(207)
+        await self.seen(self.page.locator("#messages > li").first, "c asked to run make old")
+
+    async def face(self, locator):
+        """(color, radius, turned) of the first face in this place, and the size of its left eye."""
+        return await locator.locator(".face").first.evaluate("""e => { const [skin, eye] = e.children, s = getComputedStyle(skin), full = e.clientHeight;
+            return [s.backgroundColor, s.borderRadius, s.transform !== 'none', Math.round(100 * eye.offsetTop / full), Math.round(100 * eye.offsetHeight / full)] }""")
+
+    async def test_r5_a_face_is_the_provider_the_agent_and_its_state(self):
+        await self.page.emulate_media(reduced_motion="reduce")
+        names = {"ann": "claude", "bob": "codex", "cat": "antigravity", "dee": "codex", "eve": "claude", "fay": "codex"}
+        ids = {}
+        for name, provider in names.items():
+            ids[name] = await self.launch(name, provider)
+            await self.hub.post(self.room, ids[name], ["human"], f"I am {name}.")
+        fills = ["#ff9a78", "#5ecbd8", "#a898ff", "#f590c2", "#c2d860", "#ff9a78"]  # the sixth repeats the first
+        shapes = {"claude": ("34%", False), "codex": ("50%", False), "antigravity": ("30%", True)}
+
+        async def places(name, page):
+            return [self.agent_box(name, page), page.locator(".chip").filter(has_text=name), page.locator(".message").filter(has_text=f"I am {name}.")]
+
+        async def check(page):
+            for (name, provider), fill in zip(names.items(), fills):
+                wanted = "rgb({}, {}, {})".format(*(int(fill[i:i + 2], 16) for i in (1, 3, 5)))
+                for place in await places(name, page):
+                    with self.subTest(name):
+                        self.assertEqual(tuple((await self.face(place))[:3]), (wanted, *shapes[provider]))
+
+        await expect(self.page.locator(".message")).to_have_count(6)
+        await check(self.page)
+        await self.page.reload()
+        await expect(self.page.locator(".message")).to_have_count(6)
+        await check(self.page)
+
+        eyes = {"idle": (41, 18), "work": (55, 10), "wait": (32, 28), "off": (52, 5)}  # faces.html: top and height, in percent
+        for state, reason, confirmed, word, mood in (
+                ("idle", None, 0, "Idle", "idle"), ("running", None, 0, "Working", "work"), ("starting", None, 0, "Starting", "work"),
+                ("stopping", "stopped by the human", 0, "Stopping", "work"), ("refused", "native settings differ", 0, "Refused", "off"),
+                ("stopped", "CLI exited: exit status 3", 1, "Stopped", "off")):
+            with self.subTest(state=state):
+                self.hub._set_state(ids["bob"], state, reason, confirmed)
+                box = self.agent_box("bob")
+                await expect(box.locator(".state")).to_have_text(word)
+                await self.seen(box, reason or "")
+                await expect(box.locator(".face")).to_have_attribute("data-mood", mood)
+                got = await self.face(box)
+                self.assertLessEqual(max(abs(got[3] - eyes[mood][0]), abs(got[4] - eyes[mood][1])), 2, (got, eyes[mood]))
+        self.hub._set_state(ids["bob"], "running")
+        other = self.hub.create_room("elsewhere", self.dir, 10)
+        waiting, rid, card = await self.request(ids["bob"], command="make")
+        await expect(self.agent_box("bob").locator(".state")).to_have_text("Needs you")
+        await self.seen(self.agent_box("bob"), "Wants to run a command")
+        await self.page.get_by_role("navigation", name="Rooms").get_by_role("button", name="elsewhere").click()
+        await expect(self.agent_box("bob")).to_have_count(0)
+        self.assertEqual((await self.face(card))[:3], ["rgb(94, 203, 216)", "50%", False])  # the same agent, seen from another room
+        self.assertEqual(await self.page.evaluate("[...document.querySelectorAll('.face')].filter(e => e.ariaHidden !== 'true').length"), 0)
+        self.assertEqual(self.q("SELECT COUNT(*) FROM agents WHERE room_id=?", other)[0][0], 0)
+
+    async def test_r6_dark_and_light(self):
+        look = self.page.get_by_role("button", name="Switch between light and dark")
+        dark, light = "rgb(10, 10, 11)", "rgb(255, 255, 255)"
+
+        async def shows(color):
+            await expect(self.page.locator("body")).to_have_css("background-color", color)
+
+        await shows(light)  # the system's, in this browser
+        await self.page.emulate_media(color_scheme="dark")
+        await shows(dark)
+        await self.page.emulate_media(color_scheme="light")
+        await shows(light)
+        await look.click()  # the human's choice
+        await shows(dark)
+        await self.page.reload()
+        await shows(dark)
+        second = await self.sign_in(self.page.context)
+        await expect(second.locator("body")).to_have_css("background-color", dark)
+        await self.page.emulate_media(color_scheme="dark")
+        await self.page.emulate_media(color_scheme="light")
+        await shows(dark)  # it stands, whatever the system does
+        await look.click()  # back to the system's look: it is followed again
+        await shows(light)
+        await expect(second.locator("body")).to_have_css("background-color", light)
+        await self.page.emulate_media(color_scheme="dark")
+        await shows(dark)
+
+    async def test_r7_other_rooms_say_how_they_are(self):
+        rooms = self.page.get_by_role("navigation", name="Rooms")
+        other = self.hub.create_room("other", self.dir, 10)
+        demo, line = rooms.get_by_role("button", name="demo"), rooms.get_by_role("button", name="other")
+        await self.seen(line, "Nobody here yet")
+        self.room, home = other, self.room
+        agent_id = await self.launch("c", "codex")
+        self.room = home
+        await self.seen(line, "Ready when you are")
+        await self.hub.post(other, agent_id, ["human"], "Three things\nare left.")
+        await self.seen(line, "c: Three things")
+        self.hub.share_reasoning(agent_id, "not a message", "at all", [], [], None)
+        self.hub._set_state(agent_id, "running")
+        await self.seen(line, "Working")
+        await expect(line).not_to_contain_text("not a message")
+        first, _, _ = await self.request(agent_id, command="make")
+        await self.seen(line, "Needs you")
+        second, _, _ = await self.request(agent_id, command="make it")
+        await self.seen(line, "Needs you (2)")
+        await expect(demo).not_to_contain_text("Needs you")
+        self.hub.deny_pending("enough")
+        await expect(line.locator(".state")).to_have_text("Working")
+
+        box = self.page.get_by_label("Message", exact=True)  # and each room keeps its own draft
+        await box.fill("for demo")
+        await line.click()
+        await expect(line).to_have_attribute("aria-current", "true")
+        await expect(box).to_have_value("")
+        await box.fill("for other")
+        await demo.click()
+        await expect(box).to_have_value("for demo")
+        await self.page.reload()
+        await expect(demo).to_have_attribute("aria-current", "true")
+
+    async def test_r7_an_empty_room_is_started_from_its_faces(self):
+        await self.seen(self.page.get_by_role("main"), "Who's working on demo?")
+        seats = self.page.get_by_role("region", name="Start this room")
+        next_id = self.q("SELECT COALESCE(MAX(id), 0) + 1 FROM agents")[0][0]
+        write_scenario(self.hub.home / "run" / str(next_id) / "home", scenario("claude", ["start"], substitutions("claude", "strict")))
+        await seats.get_by_role("button", name="Claude Code").click()
+        await self.seen(self.agent_box("claude"), "Idle")
+        self.assertEqual(tuple(self.q("SELECT name, permission_mode, state FROM agents")[0]), ("claude", "strict", "idle"))
+        await self.seen(self.page.get_by_role("main"), "What should claude do first?")
+        await self.seen(seats, "claude is ready, and will ask before changing anything.")
+        await expect(seats.get_by_role("button", name="Claude Code")).to_be_disabled()  # it is in the room
+        await self.control("claude", "Stop")
+        await self.seen(seats.get_by_role("button", name="Claude Code"), "Click to wake up")
+        await seats.get_by_role("button", name="Codex").click()  # its CLI has no script: the refusal is said here
+        await expect(seats.get_by_role("alert")).to_contain_text(re.compile("agent codex (failed to start|was halted while starting)"))
+        await self.write("Hello.", "claude")
+        await expect(seats).to_have_count(0)
+        await self.seen(self.page.locator("#messages"), "Queued for claude")
+
+    async def test_r8_text_is_readable_in_both_looks(self):
+        agent_id = await self.launch("c", "codex")
+        await self.hub.post(self.room, agent_id, ["human"], "Hello back.")
+        self.hub._system(self.room, "Paused: for the test.")
+        self.hub.share_reasoning(agent_id, "claim", "why", ["evidence"], ["assumption"], "ask")
+        for name in ("d", "e", "f", "g"):
+            other, _ = self.hub.create_agent(self.room, name, "claude", "sim")
+            await self.hub.post(self.room, other, ["human"], f"I am {name}.")
+        await self.hub.post(self.room, None, ["d"], "Hello.")
+        for command, decision in (("ls", "allow"), ("rm", "deny")):
+            self.hub.add_rule("global", None, "commandExecution", command, decision)
+            await self.answer(agent_id, "commandExecution", {"command": command})
+        first, _, decided = await self.request(agent_id, command="make\u202e")
+        await self.press(decided, "Deny")
+        await self.request(agent_id, command="curl -H 'Authorization: Bearer abcdefghijklmnop1234' https://api.example")
+        await self.open_row("c")
+        await self.page.locator("summary").evaluate_all("all => all.forEach(s => s.parentElement.open = true)")
+        faint = """() => {
+            const parse = (c) => { const n = c.match(/[\\d.]+/g).map(Number); return n.length < 4 ? [...n, 1] : n };
+            const over = ([r, g, b, a], under) => [r, g, b].map((v, i) => v * a + under[i] * (1 - a));
+            const light = (c) => { const [r, g, b] = c.map((v) => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b };
+            const root = document.querySelector('dialog[open]') ?? document.body, bad = [], walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+            let seen = 0;
+            while (walk.nextNode()) {
+                const el = walk.currentNode.parentElement;
+                if (!walk.currentNode.data.trim() || !el.checkVisibility({ visibilityProperty: true }) || el.closest('.unseen, svg, option')) continue;
+                if (el.closest('button:disabled, label:has(:disabled)')) continue;  // what is off may be faint
+                if (root === document.body && el.closest('dialog')) continue;
+                const chain = []; for (let e = el; e; e = e.parentElement) chain.unshift(parse(getComputedStyle(e).backgroundColor));
+                const ground = chain.reduce((under, c) => over(c, under), [255, 255, 255]), ink = over(parse(getComputedStyle(el).color), ground);
+                const [hi, lo] = [light(ink), light(ground)].sort((a, b) => b - a), ratio = (hi + .05) / (lo + .05);
+                seen++;
+                if (ratio < 4.5) bad.push([ratio.toFixed(2), el.className || el.tagName, walk.currentNode.data.slice(0, 30)]);
+            }
+            return [seen, bad] }"""
+        async for look in self.looks():
+            seen, bad = await self.page.evaluate(faint)
+            self.assertEqual((look, bad), (look, []))
+            self.assertGreater(seen, 60)
+            for name in ("New room", "Add an agent", "Accounts", "Decisions and rules"):
+                await self.open(name)
+                seen, bad = await self.page.evaluate(faint)
+                self.assertEqual((look, name, bad), (look, name, []))
+                self.assertGreater(seen, 4)
+                await self.page.keyboard.press("Escape")
+
+    async def test_r9_the_content_policy_is_what_it_was(self):
+        answer = await self.attacker.get(self.ui)
+        self.assertEqual(answer.headers["content-security-policy"],
+                         "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
+                         "frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'")
+        self.assertNotRegex(await answer.text(), r"(?i)\sstyle=|<style|<script(?! src=\"app\.js\")|https?://|\son\w+=")
+        loaded = {url.removeprefix(self.ui).split("?")[0] for url in self.asked}
+        self.assertLessEqual(loaded, {"", "app.js", "app.css", "api/state", "api/changes"})
 
 
 if __name__ == "__main__":

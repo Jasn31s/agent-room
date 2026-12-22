@@ -13,7 +13,7 @@ from pathlib import Path
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 
-from .hub import REDACTED, Hub, HubError, _hash, _new_token
+from .hub import REDACTED, Hub, HubError, _action, _hash, _new_token
 from .sanitize import scrub
 
 log = logging.getLogger("agent_room")
@@ -45,8 +45,9 @@ ACTIONS = {
 }
 POLL = 0.2  # seconds between two looks at whether anything changed
 DECISIONS = 50
+SEAT = "(SELECT COUNT(*) FROM agents b WHERE b.room_id=a.room_id AND b.id<a.id) AS seat"  # its place in the room, for its color
 REQUESTS = ("SELECT r.id, r.tool, r.subject, r.input_json, r.status, r.decided_by, r.reason, r.created_at, r.decided_at, "
-            "a.name AS agent, a.permission_mode AS mode, p.provider, o.name AS room FROM permission_requests r "
+            f"a.name AS agent, a.permission_mode AS mode, {SEAT}, p.provider, o.name AS room FROM permission_requests r "
             "JOIN agents a ON a.id=r.agent_id JOIN profiles p ON p.id=a.profile_id JOIN rooms o ON o.id=a.room_id ")
 
 
@@ -180,7 +181,12 @@ class Ui:
             value = query.get(name, "")
             return int(value) if value.isascii() and value.isdigit() and len(value) < 19 else default
 
-        rooms = rows("SELECT id, name, project_path, auto_turn_budget, auto_turns_left, paused FROM rooms ORDER BY id")
+        rooms = rows("SELECT o.id, o.name, o.project_path, o.auto_turn_budget, o.auto_turns_left, o.paused, "
+                     "(SELECT COUNT(*) FROM agents WHERE room_id=o.id) AS members, "
+                     "EXISTS(SELECT 1 FROM agents WHERE room_id=o.id AND state='running') AS working, "
+                     "substr(m.body, 1, 200) AS last, COALESCE(a.name, m.sender_kind) AS last_from FROM rooms o "
+                     "LEFT JOIN messages m ON m.id=(SELECT id FROM messages WHERE room_id=o.id AND kind!='reasoning' ORDER BY id DESC LIMIT 1) "
+                     "LEFT JOIN agents a ON a.id=m.sender_agent_id ORDER BY o.id")
         room = number("room", 0)
         if room not in [r["id"] for r in rooms]:
             room = rooms[0]["id"] if rooms else None
@@ -193,6 +199,10 @@ class Ui:
                           "WHERE a.room_id=? AND d.message_id>=? ORDER BY a.id", room, shown[0]["id"] if shown else 0)
         for message in shown:
             message["to"] = [(d["name"], d["state"]) for d in deliveries if d["message_id"] == message["id"]]
+        # One line each in the conversation. What the hub allows by itself, its own room tools, is not one: the message is.
+        answers = rows(f"{REQUESTS} WHERE a.room_id=? AND r.status!='pending' AND NOT (r.status='allowed' AND "
+                       "r.decided_by='builtin') AND r.decided_at>=? ORDER BY r.decided_at DESC, r.id DESC LIMIT ?",
+                       room, shown[0]["created_at"] if len(messages) > limit else "", limit)[::-1]
         cards = {int(c) for c in query.get("cards", "").split(",") if c.isascii() and c.isdigit() and len(c) < 19}
         ids = ",".join(map(str, sorted(cards | self.hub.pending.keys())))  # whole numbers, checked above
         return {
@@ -201,23 +211,46 @@ class Ui:
                              "FROM profiles p LEFT JOIN provider_locks l ON l.profile_id=p.id ORDER BY p.provider, p.id"),
             "agents": [{**a, "launched": a["id"] in self.hub.launches} for a in rows(
                 "SELECT a.id, a.name, a.kind, a.permission_mode AS mode, a.state, a.state_reason AS reason, a.exit_confirmed, "
-                "a.attach_token_hash IS NOT NULL AS has_token, p.provider, p.name AS profile FROM agents a "
+                f"a.attach_token_hash IS NOT NULL AS has_token, {SEAT}, p.provider, p.name AS profile FROM agents a "
                 "JOIN profiles p ON p.id=a.profile_id WHERE a.room_id=? ORDER BY a.id", room)],
             "messages": shown, "older": len(messages) > limit,
+            "answers": [self._answer_line(r) for r in answers],
             "requests": [self._request(r) for r in rows(f"{REQUESTS} WHERE r.id IN ({ids}) ORDER BY r.id")],
             "decisions": [self._request(r) for r in rows(
                 f"{REQUESTS} WHERE a.room_id=? AND r.status!='pending' ORDER BY r.decided_at DESC, r.id DESC LIMIT ?",
                 room, DECISIONS)],
-            "rules": rows("SELECT r.id, r.scope, r.tool, r.subject, r.decision, COALESCE(a.name, o.name) AS name, "
-                          "h.name AS home FROM permission_rules r "
-                          "LEFT JOIN rooms o ON r.scope='room' AND o.id=r.scope_id "
-                          "LEFT JOIN agents a ON r.scope='agent' AND a.id=r.scope_id LEFT JOIN rooms h ON h.id=a.room_id "
-                          "WHERE NOT (r.scope='agent' AND r.scope_id IS NULL) ORDER BY r.id"),
+            "rules": [{**r, **self._rule_input(r)} for r in rows(
+                "SELECT r.id, r.scope, r.tool, r.subject, r.decision, COALESCE(a.name, o.name) AS name, "
+                "h.name AS home FROM permission_rules r "
+                "LEFT JOIN rooms o ON r.scope='room' AND o.id=r.scope_id "
+                "LEFT JOIN agents a ON r.scope='agent' AND a.id=r.scope_id LEFT JOIN rooms h ON h.id=a.room_id "
+                "WHERE NOT (r.scope='agent' AND r.scope_id IS NULL) ORDER BY r.id")],
         }
 
     def _request(self, row):
         """One permission request. Each field of its input is given as text, exactly: a browser would round a long number."""
         fields = json.loads(row.pop("input_json"))
-        return {**row, "waiting": row["id"] in self.hub.pending, "redacted": REDACTED in row.pop("subject"),
-                "input": [(k, v if isinstance(v, str) else json.dumps(v, indent=2, ensure_ascii=False))
-                          for k, v in (fields.items() if isinstance(fields, dict) else ())]}
+        kind, main = _action(row["tool"]) or (None, None)  # what sort of action it is, and the field that says which one
+        return {**row, "waiting": row["id"] in self.hub.pending, "redacted": REDACTED in row.pop("subject"), "kind": kind, "main": main,
+                "input": self._fields(fields if isinstance(fields, dict) else {})}
+
+    def _fields(self, fields):
+        return [(k, v if isinstance(v, str) else json.dumps(v, indent=2, ensure_ascii=False)) for k, v in fields.items()]
+
+    def _rule_input(self, rule):
+        """What a rule matches, as a request shows it. A command's subject is JSON; a path, URL or query is that text."""
+        kind, main = _action(rule["tool"]) or (None, None)
+        try:
+            fields = json.loads(rule["subject"]) if kind in ("command", "mcp_tool") else None
+        except ValueError:
+            fields = None
+        if not isinstance(fields, dict):
+            main, fields = "subject", {"subject": rule["subject"]}
+        return {"kind": kind, "main": main, "input": self._fields(fields)}
+
+    def _answer_line(self, row):
+        """A decided request as its line in the conversation: `what` is the start of the field that says what it was."""
+        request = self._request(row)
+        what = dict(request["input"]).get(request["main"], "")
+        return {k: request[k] for k in ("id", "agent", "seat", "tool", "kind", "status", "decided_by", "reason", "decided_at")} | {
+            "what": what[:200] + "\u2026" * (len(what) > 200)}
