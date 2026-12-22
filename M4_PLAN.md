@@ -42,7 +42,7 @@ has business there, so the deny guards them for free.
 
 | # | Decision | Why |
 |---|---|---|
-| 1 | Every run gets a fresh checkout: a `git clone --shared` with its `origin` removed. §10.1 reuses one worktree, cleaned with `git clean -fd`. | Cleaning keeps ignored files: a commit that builds nothing passed on the last one's build output. And code in a linked worktree can change your branches and git config (both probed). The price: setup runs every time. |
+| 1 | Every run gets a fresh checkout: a `git clone --shared` with its `origin` removed (while building, this became a full copy: section 3). §10.1 reuses one worktree, cleaned with `git clean -fd`. | Cleaning keeps ignored files: a commit that builds nothing passed on the last one's build output. And code in a linked worktree can change your branches and git config (both probed). The price: setup runs every time. |
 | 2 | The hub never runs git in an agent's worktree. It asks the project's repository which commit the agent is on, and §10.1's "commit first" refusal goes. | An agent can rewrite its worktree's `.git`: a `git status` there ran the agent's own program, outside any sandbox and before you had allowed anything (probed). The price: an agent that forgot to commit learns it only from the commit that the answer and the result name. |
 | 3 | A result handed to an agent costs a turn credit, like a peer's message. | Messages from the hub are free today: one human message led to turns without end, with all 10 credits left (probed). |
 | 4 | A remembered allow for `verify` covers the room's commands on any commit, for the agent or for the room, never everywhere. A changed command asks again. | Tied to one commit, it would never apply again. Everywhere, it would open every project with the same commands. |
@@ -63,11 +63,17 @@ has business there, so the deny guards them for free.
 **Git, when the hub runs it,** gets `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, and of the hub's environment only
 `PATH` and `HOME`. Without that, a hook in the project ran with everything in it (probed). It is not enough: from its
 worktree an agent can write to the project's config. A filter set there ran at the next `git worktree add`, and a remote's
-program ran when a mere request named an unknown SHA (both probed). So:
-- Git writes no file under that config. `git worktree add --no-checkout` makes the entry. `git read-tree -u` then writes the
-  files from a repository of the hub's own, `<home>/git/`, which borrows the project's objects and has its own config. The
-  price: a filter or line-ending setting that only the project's config has is not applied. One in yours is.
-- `GIT_ALLOW_PROTOCOL=none`, so git cannot fetch a missing object. Only the clone for a run gets `file`.
+program ran when a mere request named an unknown SHA (both probed).
+
+*Changed while building.* The approved text closed those two routes one by one, and a review then found a third (an alias
+that poses as a transport). So the hub's git does not read the project's config at all:
+- It works on a view, `<home>/git/<project>/`: a repository of the hub's own with its own config, whose `objects`, `refs`
+  and `packed-refs` are links to the project's.
+- `git worktree add` reads the project's config, so the hub writes what it would write: the branch, the entry in
+  `.git/worktrees/` and the worktree's `.git` file. `git read-tree -u` on the view then writes the files.
+- A run gets a copy of the commit, its history and the tags, where the approved text had a clone that borrowed the project's
+  objects. An agent could swap a borrowed object during the run, and a failing commit then read `passed` (probed).
+- The price is as before: a filter or line-ending setting that only the project's config has is not applied. One in yours is.
 
 **A worktree** is made at the agent's first start, from the commit the project has checked out, and kept. It is made inside
 the launch's starter task, so whatever ends the launch ends that too. An existing folder or branch refuses the start before
@@ -78,7 +84,7 @@ start. Probed.)
 **A run**
 
 1. **Request.** An agent's call is judged like any room tool's (§9), and again once git has answered. Without a ref, or with
-   `HEAD`, it means the commit its worktree is on, which `git worktree list` in the project tells. Any other ref of an
+   `HEAD`, it means the commit its worktree is on, which the project's `.git/worktrees/` tells. Any other ref of an
    agent's that starts with `HEAD` or `@` is refused: the project would read it as its own. The human must name a ref.
 2. **Approval.** An agent's run is a broker request: tool `verify`, input `commit`, `setup_command`, `test_command`. The
    human's own call needs none.
