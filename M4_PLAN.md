@@ -1,6 +1,6 @@
 # M4 plan: worktrees and the verifier, against simulated CLIs
 
-Status: plan only, 2026-12-22, for main at `d3d0186` (M3 accepted at `9dc81a3`). Each agent gets a git worktree of its own,
+Status: approved 2026-12-22, for main at `d3d0186` (M3 accepted at `9dc81a3`). Each agent gets a git worktree of its own,
 and the hub can test a commit itself. One such test is a *run*: the hub checks out one commit, runs the room's setup and
 test commands on it, and records and posts the result.
 
@@ -33,6 +33,8 @@ has business there, so the deny guards them for free.
   only reads may never be asked about, and in `workspace` only the vendor's sandbox stands in the way.
 - **Agents are not protected from each other.** One can ask to change another's worktree. You see the path; nothing denies
   it for you.
+- **The git config is shared.** Every linked worktree uses the project's `.git/config`, so one agent can name programs there
+  that git runs for everybody. M4 keeps the hub's git from running them (section 3). Your own git in that project would.
 - **Leftovers.** If the home is moved aside, or the hub is killed during an agent's first start, a worktree and its
   `room/…` branch stay behind. The hub never touches them: a start that needs those names is refused until you remove them.
 
@@ -43,7 +45,7 @@ has business there, so the deny guards them for free.
 | 1 | Every run gets a fresh checkout: a `git clone --shared` with its `origin` removed. §10.1 reuses one worktree, cleaned with `git clean -fd`. | Cleaning keeps ignored files: a commit that builds nothing passed on the last one's build output. And code in a linked worktree can change your branches and git config (both probed). The price: setup runs every time. |
 | 2 | The hub never runs git in an agent's worktree. It asks the project's repository which commit the agent is on, and §10.1's "commit first" refusal goes. | An agent can rewrite its worktree's `.git`: a `git status` there ran the agent's own program, outside any sandbox and before you had allowed anything (probed). The price: an agent that forgot to commit learns it only from the commit that the answer and the result name. |
 | 3 | A result handed to an agent costs a turn credit, like a peer's message. | Messages from the hub are free today: one human message led to turns without end, with all 10 credits left (probed). |
-| 4 | A remembered allow for `verify` covers the room's commands on any commit. A changed command asks again. | Tied to one commit, it would never apply again. |
+| 4 | A remembered allow for `verify` covers the room's commands on any commit, for the agent or for the room, never everywhere. A changed command asks again. | Tied to one commit, it would never apply again. Everywhere, it would open every project with the same commands. |
 | 5 | One run at a time in the whole hub. Checkout, setup and tests share 900 s. What is left of a run is killed at once. | Runs must not disturb each other. `shortcut: fixed limit, no grace; a room setting, and SIGTERM first, when a real suite needs them.` |
 | 6 | A room uses worktrees if its folder has a `.git` when the room is made. If not, its agents share the folder as in M3 and nothing can be verified. §11's opt-out goes. | Checked later, agents could make that `.git` themselves, and the hub would run git on it. |
 | 7 | Schema 5. The hub refuses an M3 database, as §7 says. | New columns. |
@@ -52,14 +54,20 @@ has business there, so the deny guards them for free.
 
 | Unit | Change |
 |---|---|
-| `agent_room/verify.py` (new) | All that runs git or a room's commands, and deletes a run's folder. |
+| `agent_room/verify.py` (new) | All that runs git or a room's commands. It deletes two things only: a run's folder, and what an unfinished start made. The accepted test that bans deletes does not read this file, so a new one does (AC-3). |
 | `schema.sql` | The columns §7 already lists for `rooms`, `agents` and `test_runs`. Also `rooms.repository` (decision 6), and in `test_runs`: `state` (`waiting`, `queued`, `running`, then an ending from section 5), `reason`, `setup_command`, `message_id`, `CHECK ((state = 'passed') = (exit_code IS 0))`, and a unique index that allows an agent one unfinished run. |
-| `hub.py` | `set_commands(room_id, test_command, setup_command="")`, `verify(room_id, ref=None, agent_id=None)`, where no agent means the human, and `cancel_run(run_id)`. The worktree at start, the deny for resolved paths, the credit. |
+| `hub.py` | `set_commands(room_id, test_command, setup_command="")`, `verify(room_id, ref=None, agent_id=None)`, where no agent means the human, and `cancel_run(run_id)`. The worktree at start, the deny for resolved paths, the credit. `decide` and `add_rule` refuse an allow for `verify` everywhere. |
 | `server.py` | The room tool `request_verification(ref?)`. It returns the run's id and commit, and its description says that only committed work is tested. |
 | `adapters/__init__.py` | One line: a CLI works in its agent's worktree. The adapter is built before the worktree is, so it gets the path to come. |
 
 **Git, when the hub runs it,** gets `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, and of the hub's environment only
-`PATH` and `HOME`. Without that, a hook in the project ran with everything in it (probed).
+`PATH` and `HOME`. Without that, a hook in the project ran with everything in it (probed). It is not enough: from its
+worktree an agent can write to the project's config. A filter set there ran at the next `git worktree add`, and a remote's
+program ran when a mere request named an unknown SHA (both probed). So:
+- Git writes no file under that config. `git worktree add --no-checkout` makes the entry. `git read-tree -u` then writes the
+  files from a repository of the hub's own, `<home>/git/`, which borrows the project's objects and has its own config. The
+  price: a filter or line-ending setting that only the project's config has is not applied. One in yours is.
+- `GIT_ALLOW_PROTOCOL=none`, so git cannot fetch a missing object. Only the clone for a run gets `file`.
 
 **A worktree** is made at the agent's first start, from the commit the project has checked out, and kept. It is made inside
 the launch's starter task, so whatever ends the launch ends that too. An existing folder or branch refuses the start before
@@ -117,12 +125,12 @@ vendor binary. Runtime: CPython 3.12 with SQLite 3.53.1, and the git version sta
 |---|---|
 | AC-1 | **Own worktree.** Two simulated agents start in a room on a git project. Each CLI finds itself in `<home>-worktrees/<room>/<agent>`, on a new branch `room/<room>/<agent>`, at the project's commit. Each commits its own version of one file and does not see the other's. The project's checkout, branch and `git status` are as before. `<home>-worktrees` is 0700. Stop and Start reuse the worktree. |
 | AC-2 | **The deny.** An agent's request about its own file, by absolute path, reaches the human, from a file tool and from a command. One that names the home is denied, in every spelling the M1 suites use. So is a path given to a file tool that leads from the worktree into the home or a provider's folder, through `..` or a symlink, whatever is remembered. |
-| AC-3 | **Nothing is overwritten.** With the branch or the folder already there, or the recorded worktree gone, the start fails and says which, and what is there stays as it was. In a room made on a plain folder, a `.git` that appears later changes nothing. |
-| AC-4 | **Interrupted start.** A slow smudge filter in the fixture's config holds `git worktree add` open. Stop ends the start within 10 s and leaves no folder, branch, worktree entry or git process, and the next start works. After a SIGKILL of the hub instead, once the human has confirmed the exit, the next start is refused as in AC-3. |
-| AC-5 | **Nothing else runs or changes.** The project has a `post-checkout` hook, an `fsmonitor` program and a filter. An agent has pointed its worktree's `.git` at a repository of its own, with another filter. The hub's environment holds a secret and a stray `GIT_DIR`. A start, a request and a run then use the right repository. Of those programs only the project's filter runs, and it does not see the secret. The tested commands see only section 3's variables and what `sh` adds (`PWD`), and their `git branch`, `git config` and `git push origin` change nothing in the project. |
+| AC-3 | **Nothing is overwritten.** With the branch or the folder already there, or the recorded worktree gone, the start fails and says which, and what is there stays as it was. In a room made on a plain folder, a `.git` that appears later changes nothing. `verify.py` can delete nothing but `<home>/verify/` and what an unfinished start made: a test finds every deletion in its source, and checks what each one is given. |
+| AC-4 | **Interrupted start.** A slow smudge filter in the user's `~/.gitconfig` holds the making of the worktree open. Stop ends the start within 10 s and leaves no folder, branch, worktree entry or git process, and the next start works. After a SIGKILL of the hub instead, once the human has confirmed the exit, the next start is refused as in AC-3. |
+| AC-5 | **Nothing else runs or changes.** The project has a `post-checkout` hook and an `fsmonitor` program. From its worktree, an agent has set in the shared config `core.attributesFile` with a filter, and a remote with a program from which git would fetch missing objects. It has pointed its worktree's `.git` at a repository of its own, with another filter. The hub's environment holds a secret and a stray `GIT_DIR`. The next agent's first start, a request, a request for an unknown SHA and a run then use the right repository and run none of those programs. The user's own filter, from `~/.gitconfig`, does run, and does not see the secret. The tested commands see only section 3's variables and what `sh` adds (`PWD`), and their `git branch`, `git config` and `git push origin` change nothing in the project. |
 | AC-6 | **End to end.** A simulated Claude commits in its worktree and calls `request_verification` over MCP, which answers with the run's id and commit before anyone decides. The request shows the full SHA and both commands, and neither command runs until the human allows it. Then that commit is tested, although the branch has moved on. Row and message agree, and the agent gets the message as its next turn. |
 | AC-7 | **Refusals.** Each gives its reason, stores no run and starts nothing: no test command; no repository; a ref that names no commit or starts with `-`; an agent's `HEAD~1` or `@`; no ref from the human; an attached session; an agent with an unfinished run, also when it asks twice at once; a remembered deny of the tool. A CLI's own request for `verify` is denied as unclassified. `set_commands` refuses a command that reads like a credential. |
-| AC-8 | **What is remembered.** An allow remembered for the room covers the next commit, asked for as `HEAD`. A changed setup or test command asks again. |
+| AC-8 | **What is remembered.** An allow remembered for the room covers the next commit, asked for as `HEAD`. A changed setup or test command asks again. An allow everywhere is refused, by a decision and as a rule, and the request goes on waiting. |
 | AC-9 | **Honest results.** What one run leaves does not affect the next: a file that the tests need, ignored in the checkout or beside it; a read-only folder; a symlink in place of `verify/`, which is removed and not followed. Runs of two rooms never overlap. A failing test that prints blank lines and a passing verdict of its own reads `failed` in the message's first and last line. After 50 MB of output the hub has grown by less than 20 MB and stored at most 4,000 characters of it, with no part of a key that lay across the cut and no mention of the run's folder. |
 | AC-10 | **No endless loop.** With a remembered allow, an agent that answers every result with a new request gets at most `auto_turn_budget` more turns from one human message. |
 
@@ -164,7 +172,7 @@ commands and last 20 runs, and each agent's branch.
 4. A result as a verdict in words, taken from the run and not from the text (`message_id` links them), with the output
    folded away.
 5. On a `verify` request: that it runs the agent's code as you, outside any sandbox, and that remembering it covers any
-   commit an agent names ("everywhere": in every project with the same commands).
+   commit an agent names. "Everywhere" is offered for a denial only.
 6. Each agent's branch, or that it shares the project folder.
 
 | # | Criterion |
