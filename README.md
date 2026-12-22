@@ -11,6 +11,7 @@ Local multi-provider coding agent collaboration hub with native CLI adapters, MC
 - M1 follow-up (F1, F2): [M1_FOLLOWUP.md](M1_FOLLOWUP.md)
 - M2, the Claude Code, Codex and Antigravity adapters: [M2_PLAN.md](M2_PLAN.md), [M2_IMPLEMENTATION.md](M2_IMPLEMENTATION.md), [M2_REMEDIATION.md](M2_REMEDIATION.md), [M2_REMEDIATION_2.md](M2_REMEDIATION_2.md), [M2_REMEDIATION_3.md](M2_REMEDIATION_3.md), [M2_REMEDIATION_4.md](M2_REMEDIATION_4.md), [M2_REMEDIATION_4B.md](M2_REMEDIATION_4B.md), [M2_REMEDIATION_5.md](M2_REMEDIATION_5.md)
 - M3, the web UI: [M3_PLAN.md](M3_PLAN.md), [M3_IMPLEMENTATION.md](M3_IMPLEMENTATION.md), [M3_REMEDIATION.md](M3_REMEDIATION.md)
+- The redesign of the page: [REDESIGN_PLAN.md](REDESIGN_PLAN.md), [REDESIGN_REPORT.md](REDESIGN_REPORT.md), [screenshots](design/screenshots)
 
 **Status.** Milestone M1 (hub core, MCP endpoints, fake agents) is accepted at `1b4e33c` with the F1/F2
 follow-up (tag `m1-verified`). Milestone M2 adds the Claude Code, Codex and ACP (Antigravity) adapters,

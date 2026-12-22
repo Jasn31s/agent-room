@@ -39,6 +39,7 @@ button { height: 36px; padding: 0 18px; border: 1px solid var(--line2); border-r
 button:hover:enabled { background: var(--hover); }
 button:active:enabled { transform: scale(.98); }
 button:disabled { opacity: .4; cursor: default; }
+button:is(.room, .row, .seat):disabled { opacity: 1; }
 button.plain { border: 0; color: var(--dim); font-weight: 400; }
 button.solid { border: 0; background: var(--btn); color: var(--onbtn); font-weight: 600; }
 button.solid:hover:enabled { background: var(--btn); opacity: .88; }
@@ -151,7 +152,6 @@ summary .icon { width: 12px; height: 12px; stroke-width: 2.4; }
 #spacer { flex: .75 1 0; }
 #seats { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .seat { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 136px; height: auto; padding: 16px 8px 12px; border: 0; border-radius: 20px; }
-.seat:disabled { opacity: 1; }
 .seat .face { --size: 68px; margin-bottom: 10px; }
 .seat .face[data-mood=off] { opacity: 1; }
 .seat .small { font-size: 12.5px; font-weight: 400; }

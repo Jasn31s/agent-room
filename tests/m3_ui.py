@@ -1359,6 +1359,19 @@ class Redesign(UiCase):
         await self.page.reload()
         await expect(demo).to_have_attribute("aria-current", "true")
 
+    async def test_r7_without_an_approved_account_the_page_says_so(self):
+        with tempfile.TemporaryDirectory() as home:
+            await self.restart(home)
+            self.hub.create_room("demo", home, 10)
+            self.page = await self.sign_in()
+            await self.press(self.page.get_by_role("region", name="Start this room"), "Codex Needs an account")
+            await self.press(self.page.get_by_role("dialog", name="Accounts"), "Done")
+            form = await self.open("Add an agent")
+            await self.seen(form, "No account is approved yet.")
+            await expect(form.get_by_role("button", name="Add agent")).to_be_disabled()
+            await expect(form.get_by_role("radio", name="Codex")).to_be_disabled()
+            await self.restart()
+
     async def test_r7_an_empty_room_is_started_from_its_faces(self):
         await self.seen(self.page.get_by_role("main"), "Who's working on demo?")
         seats = self.page.get_by_role("region", name="Start this room")

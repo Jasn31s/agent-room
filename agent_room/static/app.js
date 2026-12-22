@@ -376,6 +376,7 @@ function renderForms() {
 function renderNewAgent() {  // what the form would make, as it is filled in
   const { account, kind, mode, name } = agentForm.elements, programs = [...account].filter((el) => el.value);
   if (!account.value && programs.length) (programs.find((el) => el.value.startsWith("codex/")) ?? programs[0]).checked = true;
+  agentForm.querySelector(".solid").disabled = !account.value;  // no account is approved yet
   const provider = account.value.split("/")[0] || "codex", called = name.value.trim() || "tester";
   $("attached").hidden = provider !== "codex";
   if (provider !== "codex") kind.checked = false;
@@ -606,6 +607,7 @@ function view(el) {
   strips.hidden = !viewed;
   if (!viewed) return;
   measure.observe(viewed);
+  measure.observe(strips);  // the window may leave it less room, or more
   strips.style.height = `${viewed.offsetHeight + 10}px`;
   strips.scrollTop = viewed.offsetTop;
 }
