@@ -328,6 +328,9 @@ def _private_home(home: Path):
     info = home.stat()
     if not home.is_dir() or info.st_uid != os.geteuid():
         raise HubError(f"{home} is not a directory owned by this user")
+    for name in git.FOLDERS:
+        if os.path.lexists(home / name) and not (home / DB_NAME).exists():  # it would be deleted
+            raise HubError(f"{home} is not an Agent Room directory, and {name} in it is in the way")
     if info.st_mode & 0o077:
         if any(home.iterdir()) and not (home / DB_NAME).exists():
             raise HubError(f"{home} is open to other users and is not an Agent Room directory")
@@ -849,14 +852,14 @@ class Hub:
         """The folder an agent's CLI works in: its own worktree, also before that has been made, or the shared project."""
         project, repository = self._project(a["room_id"])
         room = self.db.execute("SELECT name FROM rooms WHERE id=?", (a["room_id"],)).fetchone()[0]
-        return a["worktree_path"] or (f"{self.home}-worktrees/{room}/{a['name']}" if repository else project)
+        return a["worktree_path"] or (git.place(self.home, room, a["name"]) if repository else project)
 
     async def _bring_up(self, launch, a, **how):
         """A launch's start, in the one task that ending the launch cancels: first the agent's worktree, then its CLI."""
         project, repository = self._project(a["room_id"])
         path = self._workdir(a)
-        if a["worktree_path"] and not os.path.isdir(path):
-            raise git.GitError(f"its worktree {path} is gone; its commits are still on the branch {a['branch']}")
+        if a["worktree_path"] and not (os.path.isdir(path) and os.path.realpath(path) == path):
+            raise git.GitError(f"its worktree {path} is gone, or a link leads elsewhere from there; its commits are still on the branch {a['branch']}")
         if repository and not a["worktree_path"]:
             branch = "room/" + "/".join(Path(path).parts[-2:])
             await git.make_worktree(self.home, project, path, branch, record=lambda: self._write(
@@ -1360,7 +1363,7 @@ class Hub:
         try:  # in the project's repository, never in the agent's worktree
             sha = await (git.head(self.home, project, a["branch"]) if own else git.commit(self.home, project, ref))
         except (git.GitError, OSError) as e:
-            raise HubError(f"git could not read this room's project ({type(e).__name__})") from None
+            raise HubError(str(e) if isinstance(e, git.GitError) else f"git could not read this room's project ({type(e).__name__})") from None
         self._open()
         if a and (self._asker(agent_id, room_id, ref)[1] is not launch or launch.interrupts != turn):  # git took its time
             raise HubError("the agent has been stopped or interrupted")

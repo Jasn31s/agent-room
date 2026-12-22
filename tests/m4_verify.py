@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tracemalloc
 import zlib
@@ -24,6 +25,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_room import hub as hub_module, verify
+from agent_room.adapters.process import Child, Exact
 from agent_room.fake import FakeAdapter, mcp_call
 from agent_room.hub import DB_NAME, INTERRUPTED, Hub, HubError
 from agent_room.server import serve
@@ -61,7 +63,7 @@ class Repository:
         patched.start()
         self.addCleanup(patched.stop)
         await super().asyncSetUp()
-        self.root = Path(self.dir + "-worktrees")
+        self.root = Path(verify.place(self.dir, "code", "a")).parents[1]
         self.addCleanup(shutil.rmtree, self.root, True)
         self.sh("git init -q -b main .")
         self.commit("echo one > a.txt; echo 'build/' > .gitignore")
@@ -138,6 +140,7 @@ class Simulated(Repository, M2Case):
         for name, agent_id in agents.items():
             await self.done(agent_id)
             path = self.root / "code" / name
+            self.assertIs(type(self.hub.adapters[agent_id].cwd), Exact)  # see AC-3
             self.assertEqual((self.home(agent_id) / "where").read_text().split(), [os.path.realpath(path), f"room/code/{name}", base])
             self.assertEqual(((path / "a.txt").read_text(), (self.home(agent_id) / "files").read_text()), (f"{name}\n", "a.txt\n"))
             self.assertEqual(self.sh(f"git log --format=%s main..room/code/{name}; git status --porcelain", path), name)
@@ -295,28 +298,29 @@ class Worktrees(Repository, ServerCase):
 
         visit(ast.parse(source), "")
         self.assertEqual(sorted(found), sorted([
-            ("_delete", "rm"), ("_try_delete", "_delete"),       # the one place that deletes files, and who uses it:
-            ("run", "_delete"), ("tidy", "_try_delete"),         # a run's folder
-            ("make_worktree.undo", "_try_delete"), ("make_worktree.undo", "-d"),  # what an unfinished start made
+            ("_delete", "rm"), ("_try_delete", "_delete"),       # the one place that deletes what is in a folder, and who uses it:
+            ("run", "_delete"), ("run", "_try_delete"),          # a run's folder
+            ("make_worktree", "_try_delete"),                    # the folder in the home where a worktree is being made
+            ("tidy", "_try_delete"),                             # the same two, when a hub starts
+            ("_create", "unlink"),                               # a file that it has just made and could not write
+            ("_make_branch", "unlink"), ("_drop_branch", "unlink"), ("_drop_branch", "unlink"),  # its lock; the branch, and its lock
+            ("_drop_entry", "unlink"), ("_drop_entry", "rmdir"),  # the files that it made there, and the folder if it is empty then
+            ("_move", "rename"), ("_move", "rename"),            # the worktree to its place, and back
             ("make_worktree", "--reset"),                        # fills the new worktree: nothing is in it yet
             ("_entry", "replace"), ("_shown", "replace"), ("_shown", "replace")]))  # text
-        self.assertEqual(re.findall(r"\bopen\(.*|write_text.*|write_bytes.*|os\.write.*", source),  # nor does it overwrite a file
-                         ["open(path, os.O_RDONLY | os.O_NONBLOCK)", 'open(path, "x") as file:  # it never replaces one'])
+        self.assertEqual(re.findall(r"\bopen\(.*|write_text.*|write_bytes.*|os\.write.*|O_CREAT.*|O_TRUNC.*|fdopen.*", source), [  # nor does it overwrite one
+            'fdopen(read, "rb", 0))',
+            "open(base, os.O_RDONLY | os.O_DIRECTORY)", "open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)",
+            "open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666, dir_fd=folder)", 'fdopen(fd, "wb") as file:',
+            "open(path, os.O_RDONLY | os.O_NONBLOCK, dir_fd=folder)"])
 
     async def test_ac3_what_is_deleted_is_a_runs_folder_or_an_unfinished_start(self):
         """The same while it works: every deletion is given one of the two, and everything around them is still there."""
-        deleted, delete, git = [], verify._delete, verify._git
-
-        async def watched(*args, **how):
-            if "-d" in args:
-                deleted.append(args[-2])
-            return await git(*args, **how)
-
+        deleted, delete = [], verify._delete
         self.sh("git branch keep; mkdir -p sub; echo x > sub/kept")
         (Path(self.dir) / "kept").write_text("x")
         b = await self.agent("b")
-        with mock.patch.object(verify, "_delete", lambda path: (deleted.append(str(path)), delete(path))), \
-                mock.patch.object(verify, "_git", watched):
+        with mock.patch.object(verify, "_delete", lambda path: (deleted.append(Path(path)), delete(path))):
             for tests, setup in (("true", ""), ("exit 1", ""), ("true", "exit 1")):
                 await self.human(tests, setup)
             os.symlink(self.project, Path(self.dir) / "verify")
@@ -326,10 +330,139 @@ class Worktrees(Repository, ServerCase):
             with mock.patch.object(Hub, "_write", side_effect=sqlite3.OperationalError):
                 with self.assertRaises(sqlite3.OperationalError):  # the path cannot be stored: that start is unfinished too
                     await verify.make_worktree(self.dir, self.project, str(self.root / "code/a"), "room/code/a", record=lambda: self.hub._write(""))
-        entry = os.path.realpath(self.project) + "/.git/worktrees/room+code+a"
-        self.assertEqual(set(deleted), {self.dir + "/verify", str(self.root / "code/a"), entry, "refs/heads/room/code/a"})
+        home = Path(self.dir)
+        self.assertEqual({path if path == home / "verify" else path.parent for path in deleted}, {home / "verify", home / "new"})
+        self.assertEqual(self.sh("ls .git/worktrees"), "room+code+b")
         self.assertEqual(self.sh("git branch --format='%(refname:short)' | xargs; cat sub/kept a.txt"), "keep main room/code/b\nx\none")
-        self.assertEqual(((Path(self.dir) / "kept").read_text(), Path(self.worktree(b), "a.txt").read_text()), ("x", "one\n"))
+        self.assertEqual(((home / "kept").read_text(), Path(self.worktree(b), "a.txt").read_text()), ("x", "one\n"))
+
+    def around(self, folder):
+        return {str(p.relative_to(folder)): (p.lstat().st_mode, p.is_file() and p.read_bytes()) for p in sorted(Path(folder).rglob("*")) if DB_NAME not in p.name}
+
+    async def test_ac3_a_link_that_an_agent_puts_in_a_folders_place_is_not_followed(self):
+        """In place of a room's folder beside the home, and of each folder in .git that a start writes to. Before the start, and during it."""
+        a, git, home = await self.agent("a"), verify._git, Path(self.dir)
+        gits = Path(self.project, ".git")
+        cases = [(place, to, during, taken) for place in (self.root / "code", gits / "worktrees", gits / "refs/heads/room", gits / "refs/heads/room/code")
+                 for to in (self.outside / "precious", home / "profiles") for during in (False, True) for taken in (False, True)]
+        for n, (place, to, during, taken) in enumerate(cases):
+            with self.subTest(place=place.name, to=to.name, during=during, taken=taken):
+                agent_id, aside = await self.agent(f"b{n}", start=False), self.outside / f"aside{n}"
+                for name in ("code", f"b{n}", f"code/b{n}", f"room+code+b{n}")[:4 if taken else 1]:  # what the hub would make there, or take back
+                    (to / name).mkdir(parents=True, exist_ok=True)
+                    (to / name / "HEAD").write_text("mine")
+                before = self.around(to), {k: v for k, v in self.around(home).items() if not k.startswith("git/")}
+
+                def swap():
+                    os.rename(place, aside)
+                    os.symlink(to, place)
+
+                async def swapped(*args, **how):
+                    if "read-tree" in args:
+                        swap()
+                    return await git(*args, **how)
+
+                try:
+                    if not during:
+                        swap()
+                    with mock.patch.object(verify, "_git", swapped if during else git):
+                        if during and "refs" in place.parts:  # the branch has been made by then
+                            await self.hub.start_agent(agent_id)
+                        else:
+                            with self.assertRaisesRegex(HubError, "failed to start: .*(cannot be used|already exists|leads into)"):
+                                await self.hub.start_agent(agent_id)
+                    self.assertEqual((self.around(to), {k: v for k, v in self.around(home).items() if not k.startswith("git/")}), before)
+                finally:
+                    place.unlink()
+                    os.rename(aside, place)
+        self.assertEqual(Path(self.worktree(a), "a.txt").read_text(), "one\n")
+
+    async def test_ac3_an_agent_is_not_started_in_a_folder_that_a_link_leads_to(self):
+        a = await self.agent("a")
+        mine = Path(self.worktree(a))
+        await self.hub.stop_agent(a)
+        os.rename(mine, self.outside / "aside")
+        os.symlink(self.dir, mine)
+        with self.assertRaisesRegex(HubError, "is gone, or a link leads elsewhere"):
+            await self.hub.start_agent(a)
+        # And if it is swapped after that look: the process itself sees where it is.
+        for folder, runs in ((mine, False), (mine.parent, True)):
+            ran, ended = self.outside / f"ran-{runs}", asyncio.Event()
+
+            async def on_exit(code):
+                ended.set()
+
+            child = Child([sys.executable, "-c", f"open({str(ran)!r}, 'w')"], {"PATH": os.defpath}, Exact(folder), None, on_exit)
+            await child.start()
+            await asyncio.wait_for(ended.wait(), 10)
+            await child.stop()
+            self.assertEqual(ran.exists(), runs)
+
+    async def test_ac3_a_branch_that_only_leads_to_another_is_left_alone(self):
+        self.sh("git branch release; mkdir -p .git/refs/heads/room/code; echo 'ref: refs/heads/none-yet' > .git/refs/heads/room/code/b")
+        b, git = await self.agent("b", start=False), verify._git
+        with self.assertRaisesRegex(HubError, "the branch room/code/b already exists"):
+            await self.hub.start_agent(b)
+        self.sh("rm .git/refs/heads/room/code/b")
+
+        async def swapped(*args, **how):
+            if "read-tree" in args:
+                self.sh("echo 'ref: refs/heads/release' > .git/refs/heads/room/code/b")
+                raise verify.GitError("no")
+            return await git(*args, **how)
+
+        with mock.patch.object(verify, "_git", swapped), self.assertRaises(HubError):
+            await self.hub.start_agent(b)
+        self.assertIn("release", self.sh("git branch --format='%(refname:short)'").split())
+        self.assertEqual(self.sh("cat .git/refs/heads/room/code/b"), "ref: refs/heads/release")  # not what the start had made
+        for name in ("room", "room/code/b/c"):  # a branch cannot be a folder of others, also if it is a packed one
+            self.sh(f"rm -r .git/refs/heads/room; git branch {name}; git pack-refs --all")
+            with self.assertRaisesRegex(HubError, f"the branch {name} already exists"):
+                await self.hub.start_agent(b)
+            self.sh(f"git branch -D {name}; mkdir -p .git/refs/heads/room")
+
+    def test_ac3_a_home_that_is_not_agent_rooms_is_left_alone(self):
+        for name in ("verify", "new"):
+            home = self.outside / f"private-{name}"
+            (home / name).mkdir(parents=True)
+            home.chmod(0o700)
+            (home / name / "thesis").write_text("mine")
+            with self.assertRaisesRegex(HubError, f"not an Agent Room directory, and {name} in it"):
+                Hub(home, FakeAdapter)
+            self.assertEqual((home / name / "thesis").read_text(), "mine")
+
+    async def test_ac4_a_failure_at_any_step_leaves_nothing(self):
+        a = await self.agent("a", start=False)
+        before, steps = self.sh("git for-each-ref; ls .git/worktrees 2>/dev/null || true"), 0
+        for what in ("_create", "_make_branch", "_make_entry", "_move", "os.link", "os.mkdir", "os.fdopen"):
+            for n in range(1, 20):
+                owner, name = (verify.os, what[3:]) if what.startswith("os.") else (verify, what)
+                real, calls = getattr(owner, name), []
+
+                def failing(*args, **how):
+                    calls.append(1)
+                    if len(calls) == n:
+                        raise OSError(28, "No space left on device")
+                    return real(*args, **how)
+
+                def recorded():
+                    calls.extend(range(n))  # what follows is the clean-up
+                    raise ZeroDivisionError
+
+                with self.subTest(what, n=n):
+                    try:
+                        with mock.patch.object(owner, name, failing):
+                            await verify.make_worktree(self.dir, self.project, str(self.root / "code/a"), "room/code/a", record=recorded)
+                    except (OSError, verify.GitError, ZeroDivisionError):  # the last: every step before the record went well
+                        pass
+                    left = [str(p) for p in (Path(self.dir) / "new").glob("*")] + [str(p) for p in self.root.glob("*/*")]
+                    self.assertEqual((self.sh("git for-each-ref; ls .git/worktrees 2>/dev/null || true"), left), (before, []))
+                if len(calls) > n:  # it was over before the nth
+                    break
+                steps += 1
+        self.assertGreater(steps, 12)
+        await self.hub.start_agent(a)
+        self.assertEqual(self.sh("git status -sb", self.worktree(a)), "## room/code/a")
 
     def slow_filter(self):
         """The user's own config, which no agent writes, has a filter that takes a minute. It is what holds a checkout open."""
@@ -359,32 +492,39 @@ class Worktrees(Repository, ServerCase):
         a, git = await self.agent("a", start=False), verify._git
 
         async def beaten(*args, **how):
-            if "update-ref" in args and "-d" not in args:  # between the look for the branch and its making
+            said = await git(*args, **how)
+            if "for-each-ref" in args:  # between the look for the branch and its making
                 self.sh("git branch room/code/a")
-            return await git(*args, **how)
+            return said
 
-        with mock.patch.object(verify, "_git", beaten), self.assertRaisesRegex(HubError, "update-ref failed.*already exists"):
+        with mock.patch.object(verify, "_git", beaten), self.assertRaisesRegex(HubError, "the branch room/code/a already exists"):
             await self.hub.start_agent(a)
         self.assertEqual(self.sh("git branch --list 'room/*'").strip(), "room/code/a")
         self.assertEqual((os.path.lexists(self.root / "code/a"), os.path.lexists(f"{self.project}/.git/worktrees/room+code+a")), (False, False))
 
-    async def test_ac4_a_stop_while_the_branch_is_being_made(self):
-        a, git, made = await self.agent("a", start=False), verify._git, asyncio.Event()
+    async def test_ac4_what_blocks_the_next_start_is_gone_before_the_files_are(self):
+        """A hub that is closed does not wait for a large folder to be deleted. What is left then is in the home, and goes at the next start."""
+        self.slow_filter()
+        a, deleting, go, delete = await self.agent("a", start=False), threading.Event(), threading.Event(), verify._delete
 
-        async def slowly(*args, **how):
-            said = await git(*args, **how)
-            if "update-ref" in args and "-d" not in args:
-                made.set()
-                await asyncio.sleep(0.3)
-            return said
+        def slowly(path):
+            deleting.set()
+            go.wait(10)
+            delete(path)
 
-        with mock.patch.object(verify, "_git", slowly):
+        with mock.patch.object(verify, "_delete", slowly):
             starting = asyncio.create_task(self.hub.start_agent(a))
-            await made.wait()
-            await self.hub.stop_agent(a)
+            await until(lambda: running(slow()))
+            stopping = asyncio.create_task(self.hub.stop_agent(a))
+            await until(deleting.is_set)
+            self.assertEqual((self.sh("git branch --list 'room/*'; ls .git/worktrees 2>/dev/null || true"), list(self.root.glob("*/*"))), ("", []))
+            go.set()
+            await stopping
             with self.assertRaises(HubError):
                 await starting
-        self.assertEqual((self.sh("git branch --list 'room/*'"), self.sh("ls .git/worktrees 2>/dev/null || true")), ("", ""))
+        (Path(self.dir) / "new/left/tree").mkdir(parents=True)
+        verify.tidy(self.dir)
+        self.assertFalse(os.path.lexists(Path(self.dir) / "new"))
 
     async def test_ac4_a_named_pipe_in_the_projects_git_holds_nothing_up(self):
         a = await self.agent("a")
@@ -423,7 +563,8 @@ class Worktrees(Repository, ServerCase):
         with self.assertRaisesRegex(HubError, "unconfirmed"):
             await hub.start_agent(1)
         hub.confirm_stopped(1)
-        with self.assertRaisesRegex(HubError, "hub-worktrees/code/a already exists"):
+        self.assertEqual((os.path.lexists(self.outside / "hub/new"), os.path.lexists(self.outside / "hub-worktrees/code/a")), (False, False))
+        with self.assertRaisesRegex(HubError, "the branch room/code/a already exists"):
             await hub.start_agent(1)
         self.assertEqual(self.sh("git for-each-ref; git worktree list"), left)
 
@@ -489,25 +630,31 @@ class Worktrees(Repository, ServerCase):
         self.assertEqual((view / "config").read_text(), config)
         await self.survives()
         c = await self.agent("c", start=False)
-        for link, to in ((".git/commondir", None), (".git/worktrees", self.dir), (".git/refs/heads/room", self.dir)):
-            with self.subTest(link):
+        other = self.outside / "other"
+        self.sh(f"git clone -q . {other}; git pack-refs --all")
+        for link, to, says in ((".git/commondir", str(view), "belongs to another repository"), (".git/commondir", f"{other}/.git", "belongs to another repository"),
+                               (".git/packed-refs", f"{self.dir}/{DB_NAME}", "leads into Agent Room's own folder"), (".git/objects", self.dir, "leads into Agent Room's own folder")):
+            with self.subTest(link, to=to):
                 path = Path(self.project, link)
-                if to is None:
-                    path.write_text(str(view))
+                if link.endswith("commondir"):
+                    path.write_text(to)
                 else:
                     os.rename(path, self.outside / "aside")
                     os.symlink(to, path)
                 before = sorted(Path(self.dir).rglob("*"))
-                with self.assertRaisesRegex(HubError, "leads into Agent Room's own folder"):
+                with self.assertRaisesRegex(HubError, says):
                     await self.hub.start_agent(c)
-                self.assertEqual(sorted(Path(self.dir).rglob("*")), before)
+                with self.assertRaisesRegex(HubError, says):
+                    await self.hub.verify(self.room, "main")
+                self.assertEqual((sorted(Path(self.dir).rglob("*")), self.sh("git branch --list 'room/*'; ls .git", other).split().count("worktrees")), (before, 0))
                 path.unlink()
-                if to:
+                if not link.endswith("commondir"):
                     os.rename(self.outside / "aside", path)
-        (view / "config").write_text(config + "[x]\n")  # by whatever way: it is looked at before each use
-        with self.assertRaisesRegex(HubError, "not as Agent Room made it"):
-            await self.hub.start_agent(c)
-        (view / "config").write_text(config)
+        for file, text in (("config", config + "[x]\n"), ("shallow", "1" * 40), ("info", "")):  # by whatever way: it is looked at before each use
+            (view / file).write_text(text)
+            with self.assertRaisesRegex(HubError, "not as Agent Room made it"):
+                await self.hub.start_agent(c)
+            (view / file).unlink() if file != "config" else (view / file).write_text(config)
         await self.hub.start_agent(c)
 
     async def test_ac5_no_filter_from_the_shared_config_runs(self):
@@ -586,15 +733,47 @@ class Verifier(Repository, ServerCase):
                 await self.refused("only HEAD itself" if str(ref).startswith(("HEAD", "@")) else why, self.room, ref, a)
                 if ref not in ("HEAD~1", "@", "HEAD^0"):  # the human's HEAD is the project's
                     await self.refused(why, self.room, ref)
-        odd = Path(self.project, ".git/commondir")
-        odd.write_bytes(b"a\0b")
-        await self.refused("git could not read", self.room, "main")
-        odd.unlink()
-        run = await self.hub.verify(self.room, "HEAD~1")
-        self.assertEqual(run["commit"], self.sh("git rev-parse main~1"))
-        await self.ends(run)
+        entry = Path(self.project, ".git/worktrees/room+code+a/HEAD")
+        was = entry.read_bytes()
+        entry.write_bytes(b"a\0b")
+        await self.refused("cannot be read", self.room, None, a)
+        entry.write_bytes(was)
         self.sh("git checkout -q --orphan empty", self.worktree(a))
         await self.refused("no commit", self.room, None, a)
+
+    async def test_ac7_a_name_means_what_the_human_calls_so(self):
+        """An agent can make any tag, branch or replacement, and can write anything under the name of an object."""
+        bad = self.commit("echo 'exit 1' > check")
+        a = await self.agent("a")
+        good = self.commit("echo 'exit 0' > check", self.worktree(a))
+        self.hub.set_commands(self.room, "sh check")
+
+        async def tested(*names):
+            for name in names:
+                run = await self.hub.verify(self.room, name)
+                self.assertEqual((run["commit"], (await self.ends(run))["state"]), (bad, "failed"), name)
+
+        names = ["main", "HEAD", "refs/heads/main", bad, bad[:7], bad[:12]]
+        await tested(*names)
+        self.sh(f"{GIT} tag -a -m x T {good}")
+        run = await self.hub.verify(self.room, "T")
+        self.assertEqual((run["commit"], (await self.ends(run))["state"]), (good, "passed"))
+        self.sh(f"git replace {bad} {good}; git update-ref refs/replace/{bad} refs/tags/T")
+        await tested(*names)
+        self.sh(f"git replace -d {bad}; git tag main {good}; git branch {bad[:7]} {good}; git tag refs/heads/main {good}; git branch refs/tags/none {good}")
+        for name in ("main", bad[:7]):
+            await self.refused(f"{name} names more than one thing", self.room, name)
+        await tested("HEAD", "refs/heads/main", bad, bad[:12])
+        for name in ("main~1", "HEAD~1", "main^", "main@{0}", ":/work", "refs/tags/none", "refs/heads/main^{commit}", self.sh("git rev-parse T"), bad[:6]):
+            await self.refused("no commit", self.room, name)
+        self.sh(f"git tag -d main refs/heads/main; git branch -D {bad[:7]}")
+        # The commit itself, swapped for a tag that leads to the other one.
+        path = Path(self.project, ".git/objects", bad[:2], bad[2:])
+        path.unlink()
+        text = f"object {good}\ntype commit\ntag x\ntagger x <x@x> 1 +0000\n\nx\n".encode()
+        path.write_bytes(zlib.compress(b"tag %d\0" % len(text) + text))
+        for name in names:
+            await self.refused("no commit", self.room, name)
 
     async def test_ac7_an_attached_session_cannot_ask(self):
         self.hub.set_commands(self.room, "true")
@@ -756,15 +935,34 @@ class Verifier(Repository, ServerCase):
         path.write_bytes(real)
         self.assertEqual((await self.human("sh check"))["state"], "failed")
 
-    async def test_ac9_a_run_has_the_history_and_tags_that_the_project_has(self):
+    async def test_ac9_a_run_sees_the_history_and_nothing_that_an_agent_can_change(self):
+        """Tests may look at the history: all of it is there, although `.git/shallow` can hide it. Tags are not: anybody can move them."""
         self.sh("git tag v1")
         self.commit("echo two > a.txt")
-        self.assertEqual((await self.human("git log --oneline | wc -l; git tag"))["output_tail"].split(), ["2", "v1"])
-        self.sh(f"git clone -q --depth 1 file://{self.project} {self.outside}/shallow")
-        room = self.hub.create_room("shallow", str(self.outside / "shallow"))
-        self.hub.set_commands(room, "git log --oneline | wc -l")
-        row = await self.ends(await self.hub.verify(room, "HEAD"))
-        self.assertEqual((row["state"], row["output_tail"].split()), ("passed", ["1"]))
+        self.sh("git tag v2")
+        what = "git log --oneline | wc -l; git tag; git for-each-ref; git replace; git remote"
+        self.assertEqual((await self.human(what))["output_tail"].split(), ["2"])
+        a = await self.agent("a")
+        self.sh("git rev-parse main > .git/shallow")
+        self.assertEqual(self.sh("git log --oneline main | wc -l"), "1")
+        for asking in (("main",), (None, a)):
+            await self.refused("does not have its whole history", self.room, *asking)
+        ended = await verify.run(self.dir, self.project, self.sh("git rev-parse main"), "", what, 20)  # written after that look
+        self.assertEqual((ended.state, ended.output.split()), ("passed", ["2"]))
+        self.sh(f"git clone -q --depth 1 file://{self.project} {self.outside}/short", self.outside)
+        with self.assertRaises(verify.GitError):  # history that is not there at all is not passed over either
+            await verify.run(self.dir, str(self.outside / "short"), self.sh("git rev-parse HEAD", self.outside / "short"), "", "true", 20)
+        self.sh("rm .git/shallow")
+        self.assertEqual((await self.human(what))["output_tail"].split(), ["2"])
+
+    async def test_ac9_the_clean_up_changes_no_mode_of_a_file_that_is_elsewhere_too(self):
+        kept = self.outside / "deps"
+        kept.mkdir()
+        for name, mode in (("a", 0o400), ("b", 0o444)):
+            (kept / name).write_text(name)
+            (kept / name).chmod(mode)
+        self.assertEqual((await self.human(f"mkdir -p x/y; ln {kept}/a {kept}/b x/y; ln -s {kept} x/link; chmod 0 x/y x"))["state"], "passed")
+        self.assertEqual([(p.name, p.stat().st_mode & 0o777) for p in sorted(kept.iterdir())], [("a", 0o400), ("b", 0o444)])
 
     async def test_ac9_runs_of_two_rooms_do_not_overlap(self):
         other, log = self.hub.create_room("two", self.project), self.outside / "log"
@@ -861,7 +1059,7 @@ class Verifier(Repository, ServerCase):
         with self.assertLogs("agent_room", "ERROR"):
             row = await self.ends(second)
         self.assertEqual((row["state"], row["reason"]), ("error", "GitError"))
-        with self.assertRaisesRegex(HubError, "could not read this room's project"):
+        with self.assertRaisesRegex(HubError, "no git repository that can be read"):
             await self.hub.verify(self.room, "main")
 
     async def queued_behind(self, *names, tests):

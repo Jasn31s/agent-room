@@ -5,6 +5,10 @@ programs in more ways than can be listed. So git, as it is run here, never reads
 view, a repository of the hub's own that has the project's commits and branches and a config of its own. Nor is git
 run inside an agent's worktree, where the agent decides what `.git` says.
 
+Agents can also swap any folder of the project's .git, and any folder beside their worktrees, for a link at any moment.
+So git only reads there. What is made there is made through open folders, which no link can redirect, and everything
+that is filled or emptied stands in the home until then, where no agent can write.
+
 Two things are deleted here and nothing else: a run's folder, and what an unfinished start made.
 """
 import asyncio
@@ -14,6 +18,7 @@ import os
 import re
 import signal
 import subprocess
+import tempfile
 from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple
@@ -26,10 +31,15 @@ GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-
 LOOK = 4  # seconds for a git call that takes none: an agent can put a named pipe where git expects a file
 WRITE = 300  # seconds for writing the files of a new worktree
 SHA = re.compile("[0-9a-f]{40}")
-# The files of a view. An agent can make a view the common directory of its own worktree: a `git config` there would then
-# write this config, if git did not find it locked.
+FOLDERS = ("verify", "new")  # in the home: the one of a run, and the one where worktrees are made. Whatever is in them is deleted
+# A view: its files, and its links into the project. An agent can make a view the common directory of its own worktree: a
+# `git config` there would then write this config, if git did not find it locked. Without replaceRefs an agent could have
+# git take one commit for another, and with the project's `shallow` it could hide a commit's history.
 VIEW = {"HEAD": "ref: refs/heads/none\n", "config.lock": "",
-        "config": "[core]\n\trepositoryformatversion = 0\n\tbare = true\n[uploadpack]\n\tallowAnySHA1InWant = true\n"}
+        "config": "[core]\n\trepositoryformatversion = 0\n\tbare = true\n\tuseReplaceRefs = false\n"
+                  "[uploadpack]\n\tallowAnySHA1InWant = true\n"}
+LINKS = ("objects", "refs", "packed-refs")
+ENTRY = ("HEAD", "commondir", "gitdir", "index")  # what a repository keeps about a worktree, as far as it is made here
 OUTPUT = 4000          # characters of a run's output that are kept
 RAW, EDGE = 1 << 16, 1 << 14  # bytes held while it runs, and how much of their beginning may be half a secret
 # The command runs in a session of its own, with no stdin. A watcher beside it reads a pipe that only the hub holds
@@ -132,11 +142,39 @@ async def _git(*args, cwd, limit=LOOK, check=True, **env):
     return None if code else text
 
 
-# ---- the view of a project ---------------------------------------------------------------------
+# ---- folders that agents can change --------------------------------------------------------------
 
-def _first_line(path):
+def _open(base, *names, make=False):
+    """A folder below `base`, opened name by name, so that no link on the way is followed. To be closed by the caller."""
+    folder = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+    for name in names:
+        try:
+            if make:
+                with suppress(FileExistsError):
+                    os.mkdir(name, dir_fd=folder)
+            below = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+        except OSError as e:
+            raise GitError(f"{'/'.join((str(base), *names))} cannot be used: {name} is not a folder, or a link ({e.strerror})") from None
+        finally:
+            os.close(folder)
+        folder = below
+    return folder
+
+
+def _create(folder, name, data):
+    """A new file in an open folder. It never replaces one, and does not stay if it could not be written whole."""
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666, dir_fd=folder)
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+    except BaseException:
+        os.unlink(name, dir_fd=folder)
+        raise
+
+
+def _first_line(path, folder=None):
     """Of a small file in the project's .git. It does not wait: an agent may have put a named pipe there."""
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK, dir_fd=folder)
     try:
         line = os.read(fd, 4096).decode(errors="replace").split("\n")[0].strip()
     finally:
@@ -146,63 +184,73 @@ def _first_line(path):
     return line
 
 
-def _new_file(path, text):
-    with open(path, "x") as file:  # it never replaces one
-        file.write(text)
+def _outside(home, *paths):
+    """Refuse a project whose .git leads into the hub's home, however that is spelled."""
+    home = os.stat(home)
+    for path in map(Path, map(os.path.realpath, paths)):
+        if any(os.path.samestat(os.stat(p), home) for p in (path, *path.parents) if p.exists()):
+            raise GitError("the project's .git leads into Agent Room's own folder")
 
+
+# ---- the view of a project ---------------------------------------------------------------------
 
 def _git_dirs(project):
     """The project's own git directory and the one that all its worktrees share. They differ if it is a linked worktree itself."""
     own = Path(project) / ".git"
     if own.is_file():
-        own = Path(project) / _first_line(own).removeprefix("gitdir: ")
-    shared = own / _first_line(own / "commondir") if (own / "commondir").exists() else own
-    return Path(os.path.realpath(own)), Path(os.path.realpath(shared))
-
-
-def _outside(home, *paths):
-    """An agent can plant a link in the project's .git, and what is written through it must not end up in the hub's home."""
-    home = os.path.realpath(home)
-    if any(os.path.commonpath([home, os.path.realpath(path)]) == home for path in paths):
-        raise GitError("the project's .git leads into Agent Room's own folder")
+        own = Path(os.path.abspath(Path(project) / _first_line(own).removeprefix("gitdir: ")))
+    if not os.path.lexists(own / "commondir"):
+        own = Path(os.path.realpath(own))
+        return own, own
+    shared = Path(os.path.realpath(own.parent.parent))  # not what `commondir` says: an agent can write to that
+    if os.path.realpath(own) != str(shared / "worktrees" / own.name):
+        raise GitError(f"{own} says that it belongs to another repository (commondir)")
+    return Path(os.path.realpath(own)), shared
 
 
 def _view(home, project):
     """The repository through which git sees the project: its objects and branches, and a config that no agent can write."""
     _, shared = _git_dirs(project)
-    _outside(home, shared, shared / "objects", shared / "refs")
+    _outside(home, shared, *(shared / name for name in LINKS))
     if not (shared / "objects").is_dir():
         raise GitError("the project has no git repository that can be read")
-    view = Path(home) / "git" / hashlib.sha256(str(shared).encode()).hexdigest()[:16]
-    view.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name, text in VIEW.items():
-        if not (view / name).exists():
-            _new_file(view / name, text)
-    for name in ("objects", "refs", "packed-refs", "shallow"):
-        if not (view / name).is_symlink():
-            (view / name).symlink_to(shared / name)
-    if any((view / name).read_text() != text for name, text in VIEW.items()):
-        raise GitError(f"{view} is not as Agent Room made it, and an agent may have changed it: look at it, then delete it")
+    name = hashlib.sha256(str(shared).encode()).hexdigest()[:16]
+    view, folder = Path(home) / "git" / name, _open(home, "git", name, make=True)
+    try:
+        for name, text in VIEW.items():
+            if not (view / name).exists():
+                _create(folder, name, text.encode())
+        for name in LINKS:
+            if not (view / name).is_symlink():
+                os.symlink(shared / name, name, dir_fd=folder)
+        there = {name: os.readlink(view / name) if name in LINKS else (view / name).read_text() for name in os.listdir(folder)
+                 if name in (*VIEW, *LINKS)}
+        if there != VIEW | {name: str(shared / name) for name in LINKS} or len(there) != len(os.listdir(folder)):
+            raise GitError(f"{view} is not as Agent Room made it, and an agent may have changed it: look at it, then delete it")
+    finally:
+        os.close(folder)
     return view
 
 
-async def _commit(view, ref):
-    if ref.startswith("-"):
-        return None
+async def _commit(view, name):
+    """The commit that a full SHA or a full ref names, or None. Only a tag may lead from one object to another: an agent can
+    put a tag, or anything, in the place of the commit that a SHA names."""
     try:
-        said = await _git(f"--git-dir={view}", "rev-parse", "--verify", "--quiet", ref + "^{commit}", cwd=view, check=False)
+        if not SHA.fullmatch(name):
+            said = name.startswith("refs/") and await _git(f"--git-dir={view}", "show-ref", "--verify", "--hash", name, cwd=view, check=False)
+            sha = _sha(said)
+        else:
+            sha = name
+        commit = sha and _sha(await _git(f"--git-dir={view}", "rev-parse", "--verify", "--quiet", sha + "^{commit}", cwd=view, check=False))
     except ValueError:  # it cannot even be given to a program
         return None
-    sha = (said or "").splitlines()[-1:]
-    return sha[0] if sha and SHA.fullmatch(sha[0]) else None
+    return commit if commit == sha or name.startswith("refs/tags/") else None
 
 
-async def commit(home, project, ref):
-    """The full SHA that a branch, a tag or a commit's name stands for in the project, or None if it names no commit."""
-    view, begins = _view(home, project), re.match(r"(HEAD|@)(?![^~^])", ref)
-    if begins:  # the view has no checkout of its own
-        ref = _checked_out(_git_dirs(project)[0]) + ref[begins.end():]
-    return await _commit(view, ref)
+def _sha(said):
+    """The SHA that git printed last, after any warnings."""
+    last = (said or "").splitlines()[-1:]
+    return last[0] if last and SHA.fullmatch(last[0]) else None
 
 
 def _checked_out(git_dir):
@@ -210,22 +258,54 @@ def _checked_out(git_dir):
     return _first_line(git_dir / "HEAD").removeprefix("ref: ")
 
 
-def _entry(project, branch):
-    """Where the project's repository keeps what it knows about the worktree of this branch."""
-    return _git_dirs(project)[1] / "worktrees" / branch.replace("/", "+")
+def _has_history(project):
+    if (_git_dirs(project)[1] / "shallow").exists():
+        raise GitError("this project does not have its whole history, so nothing in it can be verified: `git fetch --unshallow` gets it")
+
+
+async def commit(home, project, name):
+    """The full SHA of the commit that a branch, a tag, a SHA or the beginning of a SHA names in the project, or None.
+
+    Git's own rules are not used for a name: with them a tag called `main`, which any agent can make, comes before the branch.
+    """
+    _has_history(project)
+    view = _view(home, project)
+    if name == "HEAD":  # the view has no checkout of its own
+        name = _checked_out(_git_dirs(project)[0])
+    names = [name] if SHA.fullmatch(name) or name.startswith("refs/") else [f"refs/{kind}/{name}" for kind in ("heads", "tags", "remotes")]
+    begins = []
+    if re.fullmatch("[0-9a-f]{7,39}", name):
+        begins = (await _git(f"--git-dir={view}", "rev-parse", f"--disambiguate={name}", cwd=view)).split()
+    found = {sha for one in names + begins[:1] if (sha := await _commit(view, one))}
+    if len(found) > 1 or len(begins) > 1:
+        raise GitError(f"{name} names more than one thing in this project: write refs/heads/{name}, refs/tags/{name} or a full SHA")
+    return found.pop() if found else None
 
 
 async def head(home, project, branch):
     """The commit that an agent's worktree is on, whatever the agent has checked out there."""
-    return await _commit(_view(home, project), _checked_out(_entry(project, branch)))
+    _has_history(project)
+    return await _commit(_view(home, project), _checked_out(_git_dirs(project)[1] / "worktrees" / _entry(branch)))
 
 
 # ---- an agent's worktree -----------------------------------------------------------------------
 
+def place(home, room, name):
+    """Where an agent's worktree is: beside the home, by a path without links."""
+    above, home = os.path.split(home)
+    return f"{os.path.realpath(above)}/{home}-worktrees/{room}/{name}"
+
+
+def _entry(branch):
+    """The name under which the project's repository keeps what it knows about the worktree of this branch."""
+    return branch.replace("/", "+")
+
+
 def _delete(path):
-    """Delete a folder whatever is in it, or what stands in its place. A symbolic link is removed, not followed."""
-    if os.path.isdir(path) and not os.path.islink(path):  # a read-only folder cannot be emptied; Go's module cache is made of them
-        subprocess.run(["chmod", "-R", "u+rwx", "--", str(path)], stderr=subprocess.DEVNULL)
+    """Delete a folder in the home, whatever is in it, or what stands in its place. A symbolic link is removed, not followed."""
+    # A folder must be writable to be emptied, and Go's module cache is made of read-only ones. Only the folders are changed: a
+    # file can have another name elsewhere, and its mode is that one's too.
+    subprocess.run(["find", str(path), "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"], stderr=subprocess.DEVNULL)
     subprocess.run(["rm", "-rf", "--", str(path)], stderr=subprocess.DEVNULL)
     if os.path.lexists(path):
         raise OSError(f"{path} could not be deleted")
@@ -239,59 +319,141 @@ def _try_delete(path):
         log.error("clean-up: %s", e)
 
 
+def _make_branch(shared, branch, sha):
+    """As git does it, with a lock, so that nobody sees half of it. An existing one is left alone."""
+    *folders, name = branch.split("/")
+    folder = _open(shared, "refs", "heads", *folders, make=True)
+    try:
+        _create(folder, name + ".lock", sha.encode() + b"\n")
+        try:
+            os.link(name + ".lock", name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
+        finally:
+            os.unlink(name + ".lock", dir_fd=folder)
+    except FileExistsError:
+        raise GitError(f"the branch {branch} already exists, and Agent Room does not reuse it: rename or delete it first") from None
+    finally:
+        os.close(folder)
+
+
+def _drop_branch(shared, branch, sha):
+    """Take _make_branch() back, unless somebody has moved the branch on."""
+    *folders, name = branch.split("/")
+    folder = _open(shared, "refs", "heads", *folders)
+    try:
+        _create(folder, name + ".lock", b"")
+        try:
+            if _first_line(name, folder) == sha:
+                os.unlink(name, dir_fd=folder)
+        finally:
+            os.unlink(name + ".lock", dir_fd=folder)
+    finally:
+        os.close(folder)
+
+
+def _make_entry(shared, entry, contents):
+    folder = _open(shared, "worktrees", make=True)
+    try:
+        os.mkdir(entry, dir_fd=folder)
+        inside = _open(shared, "worktrees", entry)
+        try:
+            for name, data in zip(ENTRY, contents, strict=True):
+                _create(inside, name, data)
+        except BaseException:
+            _drop_entry(shared, entry)
+            raise
+        finally:
+            os.close(inside)
+    finally:
+        os.close(folder)
+
+
+def _drop_entry(shared, entry):
+    folder = _open(shared, "worktrees")
+    try:
+        inside = _open(shared, "worktrees", entry)
+        try:
+            for name in ENTRY:
+                with suppress(FileNotFoundError):
+                    os.unlink(name, dir_fd=inside)
+        finally:
+            os.close(inside)
+        os.rmdir(entry, dir_fd=folder)  # only if nothing else is in it
+    finally:
+        os.close(folder)
+
+
+def _move(home, path, tree, back=False):
+    """Move a finished worktree from the home to its place, or back."""
+    above, root, room, name = str(Path(path).parents[2]), *Path(path).parts[-3:]
+    folder = _open(above, root, make=True)
+    try:
+        if os.fstat(folder).st_uid != os.geteuid():
+            raise GitError(f"{above}/{root} is not a directory of this user's own")
+        os.fchmod(folder, 0o700)
+    finally:
+        os.close(folder)
+    folder = _open(above, root, room, make=True)
+    try:  # shortcut: the home and the folder beside it must be on one disk; copy when somebody links the home to another
+        os.rename(name, tree, src_dir_fd=folder) if back else os.rename(tree, name, dst_dir_fd=folder)
+    except OSError as e:
+        raise GitError(f"the worktree could not be moved to {path}: {e.strerror}") from None
+    finally:
+        os.close(folder)
+
+
 async def make_worktree(home, project, path, branch, record):
     """Make an agent's worktree on a new branch, from the commit the project has checked out, then call `record()`.
 
-    This writes what `git worktree add` would write (gitrepository-layout(5)), because that command reads the config
-    that agents share. Nothing that exists is reused or overwritten, and an attempt that does not get to its end
-    removes what it made.
+    This makes what `git worktree add` would make (gitrepository-layout(5)), because that command reads the config that
+    agents share. Nothing that exists is reused or overwritten, and an attempt that does not get to its end removes what
+    it made. The branch comes first: it reserves the name.
     """
-    root, view, entry = Path(f"{home}-worktrees"), _view(home, project), _entry(project, branch)
-    _outside(home, entry, view / "refs/heads" / branch)
-    base = await _commit(view, _checked_out(_git_dirs(project)[0]))
+    view, (own, shared), entry = _view(home, project), _git_dirs(project), _entry(branch)
+    base = await _commit(view, _checked_out(own))
     if base is None:
         raise GitError("the project has checked out no commit that Agent Room can read")
-    for there in (path, entry):
+    for there in (path, shared / "worktrees" / entry):
         if os.path.lexists(there):
             raise GitError(f"{there} already exists, and Agent Room does not reuse it: move or remove it first")
-    if await _git(f"--git-dir={view}", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=view, check=False):
-        raise GitError(f"the branch {branch} already exists, and Agent Room does not reuse it: rename or delete it first")
-    root.mkdir(mode=0o700, exist_ok=True)
-    if root.is_symlink() or root.stat().st_uid != os.geteuid():
-        raise GitError(f"{root} is not a directory of this user's own")
-    root.chmod(0o700)
-    ref, made = f"--git-dir={view}", []
-    # From nothing, or not at all: a branch that somebody else made meanwhile is not this attempt's to remove.
-    branching = asyncio.ensure_future(_git(ref, "update-ref", f"refs/heads/{branch}", base, "0" * 40, cwd=view))
-
-    async def undo():
-        for folder in made:
-            await asyncio.to_thread(_try_delete, folder)
-        if branching.exception() is None:
-            with suppress(GitError, OSError):
-                await _git(ref, "update-ref", "-d", f"refs/heads/{branch}", base, cwd=view)  # only if it is still there
-
+    for other in (await _git(f"--git-dir={view}", "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/room", cwd=view)).splitlines():
+        if f"{other}/".startswith(f"{branch}/") or f"{branch}/".startswith(f"{other}/"):  # a branch cannot be a folder of others
+            raise GitError(f"the branch {other} already exists, and Agent Room does not reuse it: rename or delete it first")
+    os.close(_open(home, "new", make=True))
+    new, undo = Path(tempfile.mkdtemp(dir=Path(home) / "new")), []
+    tree, index = new / "tree", new / "index"
     try:
-        await _whole(branching)
-        for folder in (entry, Path(path)):
-            folder.parent.mkdir(exist_ok=True)
-            folder.mkdir()
-            made.append(folder)
-        for file, text in ((entry / "HEAD", f"ref: refs/heads/{branch}"), (entry / "commondir", "../.."),
-                           (entry / "gitdir", f"{os.path.realpath(path)}/.git"), (Path(path) / ".git", f"gitdir: {entry}")):
-            _new_file(file, text + "\n")
-        await _git(ref, f"--work-tree={path}", "read-tree", "-u", "--reset", base, cwd=path, limit=WRITE, GIT_INDEX_FILE=str(entry / "index"))
+        _make_branch(shared, branch, base)
+        undo.append(lambda: _drop_branch(shared, branch, base))
+        tree.mkdir()
+        await _git(f"--git-dir={view}", f"--work-tree={tree}", "read-tree", "-u", "--reset", base, cwd=tree, limit=WRITE, GIT_INDEX_FILE=str(index))
+        # From here on nothing waits, so nothing can come between.
+        folder = _open(tree)
+        try:
+            _create(folder, ".git", f"gitdir: {shared}/worktrees/{entry}\n".encode())
+        finally:
+            os.close(folder)
+        _make_entry(shared, entry, (f"ref: refs/heads/{branch}\n".encode(), b"../..\n", f"{path}/.git\n".encode(), index.read_bytes()))
+        undo.append(lambda: _drop_entry(shared, entry))
+        _move(home, path, tree)
+        undo.append(lambda: _move(home, path, tree, back=True))
         record()
     except BaseException:
-        await _whole(undo())
+        for step in reversed(undo):
+            try:
+                step()
+            except (GitError, OSError) as e:
+                log.error("clean-up of an unfinished start: %s", e)
         raise
+    finally:
+        await _whole(asyncio.to_thread(_try_delete, new))
 
 
 # ---- a run -----------------------------------------------------------------------------------------
 
 def tidy(home):
-    """Delete the folder of a run, after it and when a hub starts. The next run deletes it too, and fails if it cannot."""
-    _try_delete(Path(home) / "verify")
+    """Delete what a hub that was killed has left in the home: the folder of a run, and worktrees that were being made."""
+    for name in FOLDERS:
+        _try_delete(Path(home) / name)
 
 
 def _shown(tails, where):
@@ -324,9 +486,10 @@ async def run(home, project, sha, setup, tests, limit):
             folder.mkdir(mode=0o700)
         try:
             # Copied, not borrowed: git gives each object it receives the name of its content, but does not check that of one
-            # it finds, and an agent can swap those. shortcut: all of the history, each time; keep a copy when that is slow.
+            # it finds, and an agent can swap those. Without the tags: agents can make and move them, and the result is to
+            # depend on the commit alone. shortcut: all of the history, each time; keep a copy when that is slow.
             await _git("init", "--quiet", str(repo), cwd=where, limit=left())
-            await _git("fetch", "--quiet", "--no-auto-gc", "--tags", "--update-shallow", str(_view(home, project)), sha, cwd=repo, limit=left())
+            await _git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(_view(home, project)), sha, cwd=repo, limit=left())
             await _git("checkout", "--quiet", "--detach", sha, cwd=repo, limit=left())
         except TimeoutError:
             return ended("timed out")
@@ -340,4 +503,4 @@ async def run(home, project, sha, setup, tests, limit):
                     return ended("timed out" if code is None else "failed")
         return ended("passed")
     finally:
-        await _whole(asyncio.to_thread(tidy, home))
+        await _whole(asyncio.to_thread(_try_delete, where))

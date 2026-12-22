@@ -23,38 +23,58 @@ SUITE_TIMEOUT = 400  # seconds; unmutated, m4_verify takes about 60 alone
 CASES = [
     # AC-1 to AC-4: an agent's worktree
     ("A1a", "adapters", "cwd = hub._workdir(agent)", 'cwd = agent["worktree_path"] or hub._project(agent["room_id"])[0]'),
-    ("A1b", "verify", "root.chmod(0o700)", "root.chmod(0o755)"),
-    ("A2a", "hub", """f"{self.home}-worktrees/{room}""", """f"{self.home}/worktrees/{room}"""),
+    ("A1b", "verify", "os.fchmod(folder, 0o700)", "os.fchmod(folder, 0o755)"),
+    ("A2a", "verify", """/{home}-worktrees/{room}/{name}\"""", """/{home}/worktrees/{room}/{name}\""""),
     ("A2b", "hub", "and self._leads_to_protected(a, tool, tool_input):", "and False:"),
     ("A2c", "hub", "[os.path.normpath(path), os.path.realpath(path)]", "[os.path.normpath(path)]"),
     ("A2d", "hub", "[os.path.normpath(path), os.path.realpath(path)]", "[os.path.realpath(path)]"),
-    ("A3a", "verify", """if await _git(f"--git-dir={view}", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", cwd=view, check=False):""", "if False:"),
+    ("A3a", "verify", """if f"{other}/".startswith(f"{branch}/") or f"{branch}/".startswith(f"{other}/"):""", "if False:"),
     ("A3b", "verify", "if os.path.lexists(there):", "if False:"),
-    ("A3c", "hub", """if a["worktree_path"] and not os.path.isdir(path):""", "if False:"),
+    ("A3c", "hub", """if a["worktree_path"] and not (os.path.isdir(path) and os.path.realpath(path) == path):""", "if False:"),
     ("A3d", "hub", "if repository else (path, False)", 'if os.path.lexists(path + "/.git") else (path, False)'),
-    ("A3e", "verify", '_try_delete(Path(home) / "verify")', '_try_delete(Path(home) / "kept")'),
-    ("A4a", "verify", "await _whole(undo())", "pass"),
-    ("A4b", "verify", """await _git(ref, "update-ref", "-d", f"refs/heads/{branch}", base, cwd=view)""", "pass"),
-    ("A4c", "verify", "if branching.exception() is None:", "if True:"),
-    ("A4d", "verify", ', base, "0" * 40, cwd=view))', ", base, cwd=view))"),
-    ("A4e", "verify", "await _whole(branching)", "await asyncio.shield(branching)"),
+    ("A3e", "verify", """    for name in FOLDERS:
+        _try_delete(Path(home) / name)""", """    for name in ("kept",):
+        _try_delete(Path(home) / name)"""),
+    ("A3f", "verify", "os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder", "os.O_RDONLY | os.O_DIRECTORY, dir_fd=folder"),
+    ("A3g", "hub", "(os.path.isdir(path) and os.path.realpath(path) == path)", "os.path.isdir(path)"),
+    ("A3h", "adapters.process", """[ "$(pwd -P)" = "$0" ] && """, ""),
+    ("A3i", "adapters", "cwd = Exact(cwd)", "pass"),
+    ("A3j", "hub", "if os.path.lexists(home / name) and not (home / DB_NAME).exists():", "if False:"),
+    ("A4a", "verify", "for step in reversed(undo):", "for step in ():"),
+    ("A4b", "verify", "undo.append(lambda: _drop_branch(shared, branch, base))", "pass"),
+    ("A4c", "verify", "if _first_line(name, folder) == sha:", "if True:"),
+    ("A4d", "verify", 'os.link(name + ".lock", name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)',
+     'os.rename(name + ".lock", name, src_dir_fd=folder, dst_dir_fd=folder); _create(folder, name + ".lock", b"")'),
+    ("A4e", "verify", "await _whole(asyncio.to_thread(_try_delete, new))", "pass"),
     ("A4f", "verify", "cwd, limit=LOOK, check=True", "cwd, limit=None, check=True"),
+    ("A4g", "verify", "undo.append(lambda: _drop_entry(shared, entry))", "pass"),
+    ("A4h", "verify", "undo.append(lambda: _move(home, path, tree, back=True))", "pass"),
+    ("A4i", "verify", """    except BaseException:
+        os.unlink(name, dir_fd=folder)
+        raise""", """    except BaseException:
+        raise"""),
+    ("A4j", "verify", """        except BaseException:
+            _drop_entry(shared, entry)
+            raise""", """        except BaseException:
+            raise"""),
     # AC-5: what the hub's git runs, and what a run can reach
     ("A5a", "verify", '"-c", "core.hooksPath=/dev/null", ', ""),
     ("A5b", "verify", "    return view\n", "    return shared\n"),
-    ("A5c", "verify", '"--update-shallow", str(_view(home, project)), sha', '"--update-shallow", project, sha'),
+    ("A5c", "verify", '"--no-tags", str(_view(home, project)), sha', '"--no-tags", project, sha'),
     ("A5d", "hub", 'git.head(self.home, project, a["branch"])', 'git.commit(self.home, a["worktree_path"], "HEAD")'),
     ("A5e", "verify", 'env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": os.path.expanduser("~"), "LC_ALL"', 'env = {**os.environ, "LC_ALL"'),
     ("A5f", "verify", 'env = {"PATH": os.environ.get("PATH", os.defpath), "LANG"', 'env = {**os.environ, "LANG"'),
     ("A5g", "verify", """await _git("init", "--quiet", str(repo), cwd=where, limit=left())
-            await _git("fetch", "--quiet", "--no-auto-gc", "--tags", "--update-shallow", str(_view(home, project)), sha, cwd=repo, limit=left())""",
+            await _git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(_view(home, project)), sha, cwd=repo, limit=left())""",
      """await _git("clone", "--quiet", "--no-checkout", "--no-local", str(_view(home, project)), str(repo), cwd=where, limit=left())"""),
     ("A5h", "verify", """await _git("init", "--quiet", str(repo), cwd=where, limit=left())
-            await _git("fetch", "--quiet", "--no-auto-gc", "--tags", "--update-shallow", str(_view(home, project)), sha, cwd=repo, limit=left())""",
+            await _git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(_view(home, project)), sha, cwd=repo, limit=left())""",
      """await _git(f"--git-dir={_view(home, project)}", "worktree", "add", "--quiet", "--force", "--detach", str(repo), sha, cwd=where, limit=left())"""),
     ("A5i", "verify", '"HEAD": "ref: refs/heads/none\\n", "config.lock": "",', '"HEAD": "ref: refs/heads/none\\n",'),
-    ("A5j", "verify", "if any((view / name).read_text() != text for name, text in VIEW.items()):", "if False:"),
-    ("A5k", "verify", "if any(os.path.commonpath([home, os.path.realpath(path)]) == home for path in paths):", "if False:"),
+    ("A5j", "verify", "if there != VIEW | {name: str(shared / name) for name in LINKS} or len(there) != len(os.listdir(folder)):", "if False:"),
+    ("A5l", "verify", " or len(there) != len(os.listdir(folder)):", ":"),
+    ("A5m", "verify", "_outside(home, shared, *(shared / name for name in LINKS))", "_outside(home, shared)"),
+    ("A5k", "verify", 'if os.path.realpath(own) != str(shared / "worktrees" / own.name):', "if False:"),
     # AC-6 to AC-8: requests and approvals
     ("A6a", "hub", 'allowed, reason = await self.request_permission(a["id"], "verify", call, asking=run.launch, own=True)', "allowed, reason = True, None"),
     ("A6b", "hub", 'return {"run": run_id, "commit": sha}', 'return {"run": run_id}'),
@@ -71,13 +91,16 @@ CASES = [
     ("A7j", "hub", 'if tool == "verify" and not own:', "if False:"),
     ("A7k", "hub", "if not (_plain(test_command) and _plain(setup_command)):", "if not (isinstance(test_command, str) and isinstance(setup_command, str)):"),
     ("A7l", "hub", ' and (name, value) != ("ref", "HEAD"):', ":"),
+    ("A7m", "verify", "\\tuseReplaceRefs = false\\n", ""),
+    ("A7n", "verify", "if len(found) > 1 or len(begins) > 1:", "if False:"),
+    ("A7o", "verify", 'return commit if commit == sha or name.startswith("refs/tags/") else None', "return commit"),
     ("A8a", "hub", 'for k, v in clean.items() if k != "commit"}', "for k, v in clean.items()}"),
     ("A8b", "hub", 'for k, v in clean.items() if k != "commit"}', 'for k, v in clean.items() if k == "setup_command"}'),
     ("A8c", "hub", 'if tool == "verify":  # else', "if False:  # else"),
     # AC-9 and AC-10: results
-    ("A9a", "verify", "await _whole(asyncio.to_thread(tidy, home))", "pass"),
-    ("A9b", "verify", "if os.path.isdir(path) and not os.path.islink(path):", "if os.path.isdir(path):"),
-    ("A9c", "verify", 'subprocess.run(["chmod", "-R", "u+rwx", "--", str(path)], stderr=subprocess.DEVNULL)', "pass"),
+    ("A9a", "verify", "await _whole(asyncio.to_thread(_try_delete, where))", "pass"),
+    ("A9b", "verify", """["rm", "-rf", "--", str(path)]""", """["rm", "-rf", "--", f"{path}/"]"""),
+    ("A9c", "verify", """subprocess.run(["find", str(path), "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"], stderr=subprocess.DEVNULL)""", "pass"),
     ("A9d", "hub", "async with self._turn:", "async with asyncio.Lock():"),
     ("A9e", "hub", """*("| " + line for line in output.splitlines()),""", """*output.splitlines(),"""),
     ("A9f", "hub", """"End of what it printed.", verdict])""", """"End of what it printed."])"""),
@@ -89,10 +112,13 @@ CASES = [
     ("A9l", "verify", "await _whole(asyncio.to_thread(_delete, where))", "pass"),
     ("A9m", "hub", """"End of what it printed.", verdict])""", "verdict])"),
     ("A9n", "verify", """await _git("init", "--quiet", str(repo), cwd=where, limit=left())
-            await _git("fetch", "--quiet", "--no-auto-gc", "--tags", "--update-shallow", str(_view(home, project)), sha, cwd=repo, limit=left())""",
-     """await _git("clone", "--quiet", "--shared", "--no-checkout", "--origin", "x", str(_view(home, project)), str(repo), cwd=where, limit=left())
+            await _git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(_view(home, project)), sha, cwd=repo, limit=left())""",
+     """await _git("clone", "--quiet", "--shared", "--no-checkout", "--no-tags", "--origin", "x", str(_view(home, project)), str(repo), cwd=where, limit=left())
             await _git("remote", "remove", "x", cwd=repo, limit=left())"""),
-    ("A9o", "verify", '"packed-refs", "shallow"):', '"packed-refs"):'),
+    ("A9o", "verify", 'LINKS = ("objects", "refs", "packed-refs")', 'LINKS = ("objects", "refs", "packed-refs", "shallow")'),
+    ("A9p", "verify", 'if (_git_dirs(project)[1] / "shallow").exists():', "if False:"),
+    ("A9q", "verify", '"--no-auto-gc", "--no-tags",', '"--no-auto-gc", "--tags",'),
+    ("A9r", "verify", '"-type", "d", "!",', '"!",'),
     ("A10", "hub", 'return r["sender_kind"] == "agent" or r["kind"] == "test"', 'return r["sender_kind"] == "agent"'),
     # AC-11 to AC-19: how a run ends
     ("A11a", "verify", "code = await process.wait()  #",  # it waits for the output to end; the hub lets go of its own end first
@@ -137,7 +163,7 @@ def apply(label):
 def unmatched():
     """The fragments, of every catalogue, that do not match their source exactly once."""
     root = Path(__file__).parent.parent / "agent_room"
-    files = {"adapters": "adapters/__init__.py", "schema.sql": "schema.sql"}
+    files = {"adapters": "adapters/__init__.py", "adapters.process": "adapters/process.py", "schema.sql": "schema.sql"}
     return m3_mutations.unmatched() + [label for label, short, old, _ in CASES
                                        if (root / files.get(short, f"{short}.py")).read_text().count(old) != 1]
 
