@@ -320,9 +320,9 @@ class Worktrees(Repository, ServerCase):
             for tests, setup in (("true", ""), ("exit 1", ""), ("true", "exit 1")):
                 await self.human(tests, setup)
             os.symlink(self.project, Path(self.dir) / "verify")
-            await self.human("true")
+            self.assertEqual((await self.human("true"))["state"], "passed")
             (Path(self.dir) / "verify").write_text("no folder at all")
-            await self.human("true")
+            self.assertEqual((await self.human("true"))["state"], "passed")
             with mock.patch.object(Hub, "_write", side_effect=sqlite3.OperationalError):
                 with self.assertRaises(sqlite3.OperationalError):  # the path cannot be stored: that start is unfinished too
                     await verify.make_worktree(self.dir, self.project, str(self.root / "code/a"), "room/code/a", record=lambda: self.hub._write(""))
@@ -651,7 +651,8 @@ class Verifier(Repository, ServerCase):
         self.hub._set_state(a, "running")
         with mock.patch.object(verify, "head", slowly):
             asking = asyncio.create_task(self.hub.verify(self.room, None, a))
-            await looking.wait()
+            async with asyncio.timeout(10):
+                await looking.wait()
             interrupting = asyncio.create_task(self.hub.interrupt_agent(a))
             await asyncio.sleep(0.05)
             self.hub._set_state(a, "idle")
@@ -723,7 +724,8 @@ class Verifier(Repository, ServerCase):
         await self.ends(await self.hub.verify(self.room, "main"))
         self.assertEqual(((await self.human("true"))["state"], mine.stat().st_mode & 0o777, (mine / "kept").exists()), ("passed", 0o500, True))
         # Root may write to a read-only folder, so root tries this without the privilege that lets it.
-        code = "import os,sys; from agent_room import verify as v; d=sys.argv[1]+'/verify/go/mod'; os.makedirs(d); open(d+'/f','w').close(); " \
+        code = "import os,sys; L=os.environ.get('M4_MUTATION'); L and __import__('tests.m4_mutations', fromlist=['apply']).apply(L); " \
+               "from agent_room import verify as v; d=sys.argv[1]+'/verify/go/mod'; os.makedirs(d); open(d+'/f','w').close(); " \
                "os.chmod(d,0o500); os.chmod(d[:-4],0); v.tidy(sys.argv[1]); print(os.listdir(sys.argv[1]))"
         (self.outside / "h").mkdir()
         less = ["setpriv", "--bounding-set=-dac_override,-dac_read_search", "--inh-caps=-dac_override,-dac_read_search"] if os.geteuid() == 0 else []

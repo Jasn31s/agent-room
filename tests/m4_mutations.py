@@ -95,7 +95,7 @@ CASES = [
     ("A9o", "verify", '"packed-refs", "shallow"):', '"packed-refs"):'),
     ("A10", "hub", 'return r["sender_kind"] == "agent" or r["kind"] == "test"', 'return r["sender_kind"] == "agent"'),
     # AC-11 to AC-19: how a run ends
-    ("A11a", "verify", "code = await process.wait()  #", "code = await process.wait() + 0 * bool(await tail.closed)  #"),
+    ("A11a", "verify", "code = await process.wait()  #", "code = await process.wait(); await asyncio.wait([tail.closed], timeout=6)  #"),
     ("A11b", "verify", "( (exec >/dev/null 2>&1; cat <&3; kill -KILL 0) & ); exec", "(exec >/dev/null 2>&1; cat <&3; kill -KILL 0) & exec"),
     ("A12a", "verify", "                if code != 0:", '                if code != 0 and (code is None or step == "tests"):'),
     ("A12b", "verify", "return code if code is None or code >= 0 else 128 - code, tail", "return code, tail"),
