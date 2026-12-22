@@ -49,7 +49,7 @@ def adapter_for(hub, agent):
     run = hub.home / "run" / str(agent["id"])  # scratch HOME and default config dir of this agent's CLI
     for scratch in (run / "home", run / "config"):
         scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
-    cwd = hub.db.execute("SELECT project_path FROM rooms WHERE id=?", (agent["room_id"],)).fetchone()[0]
+    cwd = hub._workdir(agent)  # by its path: at a first start the worktree is made only after this
     module, name = CLASSES[agent["provider"]]
     adapter = getattr(importlib.import_module(f"{__name__}.{module}"), name)
     return adapter(binary=binary, run=run, config_dir=agent["config_dir"], cwd=cwd)

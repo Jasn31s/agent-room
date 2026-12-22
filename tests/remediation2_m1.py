@@ -735,8 +735,9 @@ class RoomPolicy(ServerCase):
         desk, desk_token = self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
         calls = {"send_message": {"to": ["human"], "text": "status"}, "read_messages": {},
                  "share_reasoning": {"claim": "Done.", "why": "Checked."}}
-        self.assertEqual(await self.tools(desk_token), sorted(calls))  # a new room tool must be added to this test
-        self.assertEqual(sorted(ROOM_TOOLS), sorted(calls))
+        both = sorted([*calls, "request_verification"])  # the policy that binds it is tested in tests/m4_verify.py (AC-7)
+        self.assertEqual(await self.tools(desk_token), both)  # a new room tool must be added to this test
+        self.assertEqual(sorted(ROOM_TOOLS), both)
         call = lambda token, tool, args: mcp_call(self.hub.base_url, token, tool, args)
         for token, agent_id in ((self.fakes["a"].token, a), (desk_token, desk)):
             for tool, args in calls.items():
@@ -947,7 +948,8 @@ class Boundary(HubCase):
                    "post": (self.room, None, ["a"], "x"), "resume_room": (self.room,), "read_messages": (a,),
                    "share_reasoning": (a, "c", "w"), "decide": (1, True), "add_rule": ("global", None, "Bash", "ls", "deny"),
                    "agent": (a,), "caller": ("a-token",), "stop_agent": (a,),  # a stop that would stop nothing says so
-                   "interrupt_agent": (a,), "revoke_rule": (1,)}
+                   "interrupt_agent": (a,), "revoke_rule": (1,),
+                   "set_commands": (self.room, "true"), "verify": (self.room, "main"), "cancel_run": (1,)}
         harmless = {"deny_pending": ("late",), "emit": (a, {"type": "text", "text": "late"}),
                     "agent_for_token": ("a-token",), "close": ()}
         public = {name for name, value in vars(Hub).items() if callable(value) and not name.startswith("_")}

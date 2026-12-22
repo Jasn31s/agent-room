@@ -28,7 +28,7 @@ from .util import Held, HubCase, ServerCase, until
 
 ROOT = Path(__file__).parent.parent
 LEGACY = sorted((Path(__file__).parent / "legacy_schemas").glob("*.sql"))  # the experimental schemas 1, 2 and 3
-SCHEMA = 4
+SCHEMA = 5
 PROTECTED = "touches Agent Room or provider credential storage"
 ABORT = "BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END"
 # None of these is a credential. Each is a known shape with the parts of it that must not survive.
@@ -146,7 +146,7 @@ class Incompatible(IsolatedAsyncioTestCase):
         self.assertEqual(hub.db.execute("PRAGMA user_version").fetchone()[0], SCHEMA)
         tables = {r[0] for r in hub.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertEqual(tables, {"profiles", "provider_locks", "rooms", "agents", "messages", "deliveries",
-                                  "permission_requests", "permission_rules", "events"})
+                                  "permission_requests", "permission_rules", "events", "test_runs"})
         hub.add_profile("claude", "main")
         await hub.close()
         self.assertEqual(sorted(p.name for p in self.home.iterdir()), [DB_NAME])  # no lock file, no log left behind
@@ -238,15 +238,15 @@ class Incompatible(IsolatedAsyncioTestCase):
         """The schema is its text, not only its number: a later one, another program's, a relabelled one, no database."""
         ours = (ROOT / "agent_room" / "schema.sql").read_text()
         makers = {
-            "a later schema": (lambda db: db.executescript(ours.replace(f"user_version = {SCHEMA}", "user_version = 5")),
-                               "it has schema 5"),
-            "this number, other tables": (lambda db: db.executescript("CREATE TABLE notes(text); PRAGMA user_version=4;"),
+            "a later schema": (lambda db: db.executescript(ours.replace(f"user_version = {SCHEMA}", "user_version = 6")),
+                               "it has schema 6"),
+            "this number, other tables": (lambda db: db.executescript("CREATE TABLE notes(text); PRAGMA user_version=5;"),
                                           "its tables are not that schema's"),
             "this schema with one table more": (lambda db: db.executescript(ours + "CREATE TABLE extra(x);"),
                                                 "its tables are not that schema's"),
             "this schema with a column more": (lambda db: db.executescript(ours + "ALTER TABLE rooms ADD COLUMN note TEXT;"),
                                                "its tables are not that schema's"),
-            "an experimental schema relabelled": (lambda db: db.executescript(LEGACY[0].read_text() + "PRAGMA user_version=4;"),
+            "an experimental schema relabelled": (lambda db: db.executescript(LEGACY[0].read_text() + "PRAGMA user_version=5;"),
                                                   "its tables are not that schema's"),
             "another program's database": (lambda db: db.executescript("CREATE TABLE notes(text);"), "it has schema 0"),
             # `sqlite_` is the prefix SQLite reserves; a name that merely begins with `sqlite` is anybody's

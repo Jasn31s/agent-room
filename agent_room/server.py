@@ -67,6 +67,14 @@ def build_app(hub: Hub):
         with _answering("share_reasoning"):
             return {"id": hub.share_reasoning(_caller(hub, ctx)["id"], claim, why, evidence, assumptions, ask)}
 
+    @room.tool()
+    async def request_verification(ctx: Context, ref: str | None = None) -> dict:
+        """Ask Agent Room to run the room's tests on a commit: the one your worktree is on, or the branch or commit you name.
+        Only committed work is tested, so commit first. Returns the run and its commit; the result arrives as a message."""
+        with _answering("request_verification"):
+            a = _caller(hub, ctx)
+            return await hub.verify(a["room_id"], ref, a["id"])
+
     gate = MCPServer("gate")
 
     # Claude Code's --permission-prompt-tool. Blocks until the human or a rule decides.
