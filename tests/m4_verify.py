@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import tracemalloc
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -298,7 +299,6 @@ class Worktrees(Repository, ServerCase):
             ("run", "_delete"), ("tidy", "_try_delete"),         # a run's folder
             ("make_worktree.undo", "_try_delete"), ("make_worktree.undo", "-d"),  # what an unfinished start made
             ("make_worktree", "--reset"),                        # fills the new worktree: nothing is in it yet
-            ("run", "remove"),                                   # `git remote remove origin`, in the run's own clone
             ("_entry", "replace"), ("_shown", "replace"), ("_shown", "replace")]))  # text
         self.assertEqual(re.findall(r"\bopen\(.*|write_text.*|write_bytes.*|os\.write.*", source),  # nor does it overwrite a file
                          ["open(path, os.O_RDONLY | os.O_NONBLOCK)", 'open(path, "x") as file:  # it never replaces one'])
@@ -395,8 +395,8 @@ class Worktrees(Repository, ServerCase):
         self.sh("mkfifo .git/refs/heads/room/code/c")
         c = await self.agent("c", start=False)
         with self.assertRaisesRegex(HubError, "failed to start"):
-            await self.hub.start_agent(c)
-        self.assertLess(time.monotonic() - began, 15)
+            async with asyncio.timeout(15):
+                await self.hub.start_agent(c)
         processes = subprocess.run(["ps", "-axo", "args="], capture_output=True, text=True, check=True).stdout
         self.assertEqual((self.state(c), self.state(a), f"--git-dir={self.dir}" in processes), ("stopped", "idle", False))
 
@@ -477,6 +477,39 @@ class Worktrees(Repository, ServerCase):
         config.write_text(good)
         self.assertEqual(self.sh("git status --short; git rev-parse --abbrev-ref HEAD", self.worktree(b)), "room/code/b")
 
+    async def test_ac5_the_hubs_view_of_the_project_is_out_of_reach(self):
+        """Its place can be guessed. An agent's own git writes to it if the agent's worktree, or the project, says it is theirs."""
+        a, (view,) = await self.agent("a"), Path(self.dir, "git").iterdir()
+        config, entry = (view / "config").read_text(), Path(self.project, ".git/worktrees/room+code+a")
+        (self.outside / "attributes").write_text("* filter=x\n")
+        (entry / "commondir").write_text(os.path.relpath(view, entry))
+        for key, value in (("core.attributesFile", f"{self.outside}/attributes"), ("filter.x.smudge", self.program("view"))):
+            done = subprocess.run(["git", "config", key, str(value)], cwd=self.worktree(a), capture_output=True, text=True)
+            self.assertIn("could not lock config file", done.stderr)
+        self.assertEqual((view / "config").read_text(), config)
+        await self.survives()
+        c = await self.agent("c", start=False)
+        for link, to in ((".git/commondir", None), (".git/worktrees", self.dir), (".git/refs/heads/room", self.dir)):
+            with self.subTest(link):
+                path = Path(self.project, link)
+                if to is None:
+                    path.write_text(str(view))
+                else:
+                    os.rename(path, self.outside / "aside")
+                    os.symlink(to, path)
+                before = sorted(Path(self.dir).rglob("*"))
+                with self.assertRaisesRegex(HubError, "leads into Agent Room's own folder"):
+                    await self.hub.start_agent(c)
+                self.assertEqual(sorted(Path(self.dir).rglob("*")), before)
+                path.unlink()
+                if to:
+                    os.rename(self.outside / "aside", path)
+        (view / "config").write_text(config + "[x]\n")  # by whatever way: it is looked at before each use
+        with self.assertRaisesRegex(HubError, "not as Agent Room made it"):
+            await self.hub.start_agent(c)
+        (view / "config").write_text(config)
+        await self.hub.start_agent(c)
+
     async def test_ac5_no_filter_from_the_shared_config_runs(self):
         a = await self.agent("a")
         (self.outside / "attributes").write_text("* filter=x\n")
@@ -553,6 +586,10 @@ class Verifier(Repository, ServerCase):
                 await self.refused("only HEAD itself" if str(ref).startswith(("HEAD", "@")) else why, self.room, ref, a)
                 if ref not in ("HEAD~1", "@", "HEAD^0"):  # the human's HEAD is the project's
                     await self.refused(why, self.room, ref)
+        odd = Path(self.project, ".git/commondir")
+        odd.write_bytes(b"a\0b")
+        await self.refused("git could not read", self.room, "main")
+        odd.unlink()
         run = await self.hub.verify(self.room, "HEAD~1")
         self.assertEqual(run["commit"], self.sh("git rev-parse main~1"))
         await self.ends(run)
@@ -700,6 +737,32 @@ class Verifier(Repository, ServerCase):
                 self.assertEqual((await self.human(tests))["state"], "passed")
                 self.assertFalse(os.path.lexists(folder))
                 self.assertEqual((await self.human("true"))["state"], "passed")
+
+    async def test_ac9_an_object_that_was_swapped_in_the_project_is_not_tested(self):
+        """Git does not notice other content under an object's name: a run must not either pass or fail on it."""
+        sha = self.commit("echo 'exit 1' > check")
+        self.assertEqual((await self.human("sh check"))["state"], "failed")
+        name = self.sh("git rev-parse main:check")
+        path = Path(self.project, ".git/objects", name[:2], name[2:])
+        real = path.read_bytes()
+        path.unlink()
+        path.write_bytes(zlib.compress(b"blob 7\0exit 0\n"))
+        self.assertEqual(self.sh("git show main:check"), "exit 0")
+        row = await self.human("sh check")
+        self.assertEqual((row["commit_sha"], row["state"]), (sha, "error"))
+        path.unlink()
+        path.write_bytes(real)
+        self.assertEqual((await self.human("sh check"))["state"], "failed")
+
+    async def test_ac9_a_run_has_the_history_and_tags_that_the_project_has(self):
+        self.sh("git tag v1")
+        self.commit("echo two > a.txt")
+        self.assertEqual((await self.human("git log --oneline | wc -l; git tag"))["output_tail"].split(), ["2", "v1"])
+        self.sh(f"git clone -q --depth 1 file://{self.project} {self.outside}/shallow")
+        room = self.hub.create_room("shallow", str(self.outside / "shallow"))
+        self.hub.set_commands(room, "git log --oneline | wc -l")
+        row = await self.ends(await self.hub.verify(room, "HEAD"))
+        self.assertEqual((row["state"], row["output_tail"].split()), ("passed", ["1"]))
 
     async def test_ac9_runs_of_two_rooms_do_not_overlap(self):
         other, log = self.hub.create_room("two", self.project), self.outside / "log"

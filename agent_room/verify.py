@@ -26,6 +26,10 @@ GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-
 LOOK = 4  # seconds for a git call that takes none: an agent can put a named pipe where git expects a file
 WRITE = 300  # seconds for writing the files of a new worktree
 SHA = re.compile("[0-9a-f]{40}")
+# The files of a view. An agent can make a view the common directory of its own worktree: a `git config` there would then
+# write this config, if git did not find it locked.
+VIEW = {"HEAD": "ref: refs/heads/none\n", "config.lock": "",
+        "config": "[core]\n\trepositoryformatversion = 0\n\tbare = true\n[uploadpack]\n\tallowAnySHA1InWant = true\n"}
 OUTPUT = 4000          # characters of a run's output that are kept
 RAW, EDGE = 1 << 16, 1 << 14  # bytes held while it runs, and how much of their beginning may be half a secret
 # The command runs in a session of its own, with no stdin. A watcher beside it reads a pipe that only the hub holds
@@ -134,9 +138,12 @@ def _first_line(path):
     """Of a small file in the project's .git. It does not wait: an agent may have put a named pipe there."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     try:
-        return os.read(fd, 4096).decode(errors="replace").split("\n")[0].strip()
+        line = os.read(fd, 4096).decode(errors="replace").split("\n")[0].strip()
     finally:
         os.close(fd)
+    if "\0" in line:
+        raise GitError(f"{path} cannot be read")
+    return line
 
 
 def _new_file(path, text):
@@ -153,19 +160,29 @@ def _git_dirs(project):
     return Path(os.path.realpath(own)), Path(os.path.realpath(shared))
 
 
+def _outside(home, *paths):
+    """An agent can plant a link in the project's .git, and what is written through it must not end up in the hub's home."""
+    home = os.path.realpath(home)
+    if any(os.path.commonpath([home, os.path.realpath(path)]) == home for path in paths):
+        raise GitError("the project's .git leads into Agent Room's own folder")
+
+
 def _view(home, project):
     """The repository through which git sees the project: its objects and branches, and a config that no agent can write."""
     _, shared = _git_dirs(project)
+    _outside(home, shared, shared / "objects", shared / "refs")
     if not (shared / "objects").is_dir():
         raise GitError("the project has no git repository that can be read")
     view = Path(home) / "git" / hashlib.sha256(str(shared).encode()).hexdigest()[:16]
     view.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for name, text in (("HEAD", "ref: refs/heads/none\n"), ("config", "[core]\n\trepositoryformatversion = 0\n\tbare = true\n")):
+    for name, text in VIEW.items():
         if not (view / name).exists():
             _new_file(view / name, text)
-    for name in ("objects", "refs", "packed-refs"):
+    for name in ("objects", "refs", "packed-refs", "shallow"):
         if not (view / name).is_symlink():
             (view / name).symlink_to(shared / name)
+    if any((view / name).read_text() != text for name, text in VIEW.items()):
+        raise GitError(f"{view} is not as Agent Room made it, and an agent may have changed it: look at it, then delete it")
     return view
 
 
@@ -230,6 +247,7 @@ async def make_worktree(home, project, path, branch, record):
     removes what it made.
     """
     root, view, entry = Path(f"{home}-worktrees"), _view(home, project), _entry(project, branch)
+    _outside(home, entry, view / "refs/heads" / branch)
     base = await _commit(view, _checked_out(_git_dirs(project)[0]))
     if base is None:
         raise GitError("the project has checked out no commit that Agent Room can read")
@@ -305,8 +323,10 @@ async def run(home, project, sha, setup, tests, limit):
         for folder in (where, where / "home", where / "tmp"):
             folder.mkdir(mode=0o700)
         try:
-            await _git("clone", "--quiet", "--shared", "--no-checkout", "--origin", "origin", str(_view(home, project)), str(repo), cwd=where, limit=left())
-            await _git("remote", "remove", "origin", cwd=repo, limit=left())  # the tested code could push to it
+            # Copied, not borrowed: git gives each object it receives the name of its content, but does not check that of one
+            # it finds, and an agent can swap those. shortcut: all of the history, each time; keep a copy when that is slow.
+            await _git("init", "--quiet", str(repo), cwd=where, limit=left())
+            await _git("fetch", "--quiet", "--no-auto-gc", "--tags", "--update-shallow", str(_view(home, project)), sha, cwd=repo, limit=left())
             await _git("checkout", "--quiet", "--detach", sha, cwd=repo, limit=left())
         except TimeoutError:
             return ended("timed out")

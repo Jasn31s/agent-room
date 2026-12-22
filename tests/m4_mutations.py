@@ -42,14 +42,19 @@ CASES = [
     # AC-5: what the hub's git runs, and what a run can reach
     ("A5a", "verify", '"-c", "core.hooksPath=/dev/null", ', ""),
     ("A5b", "verify", "    return view\n", "    return shared\n"),
-    ("A5c", "verify", '"origin", str(_view(home, project)), str(repo)', '"origin", project, str(repo)'),
+    ("A5c", "verify", '"--update-shallow", str(_view(home, project)), sha', '"--update-shallow", project, sha'),
     ("A5d", "hub", 'git.head(self.home, project, a["branch"])', 'git.commit(self.home, a["worktree_path"], "HEAD")'),
     ("A5e", "verify", 'env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": os.path.expanduser("~"), "LC_ALL"', 'env = {**os.environ, "LC_ALL"'),
     ("A5f", "verify", 'env = {"PATH": os.environ.get("PATH", os.defpath), "LANG"', 'env = {**os.environ, "LANG"'),
-    ("A5g", "verify", """await _git("remote", "remove", "origin", cwd=repo, limit=left())  # the tested code could push to it""", "pass"),
-    ("A5h", "verify", """await _git("clone", "--quiet", "--shared", "--no-checkout", "--origin", "origin", str(_view(home, project)), str(repo), cwd=where, limit=left())
-            await _git("remote", "remove", "origin", cwd=repo, limit=left())  # the tested code could push to it""",
+    ("A5g", "verify", """await _git("init", "--quiet", str(repo), cwd=where, limit=left())
+            await _git("fetch", "--quiet", "--no-auto-gc", "--tags", "--update-shallow", str(_view(home, project)), sha, cwd=repo, limit=left())""",
+     """await _git("clone", "--quiet", "--no-checkout", "--no-local", str(_view(home, project)), str(repo), cwd=where, limit=left())"""),
+    ("A5h", "verify", """await _git("init", "--quiet", str(repo), cwd=where, limit=left())
+            await _git("fetch", "--quiet", "--no-auto-gc", "--tags", "--update-shallow", str(_view(home, project)), sha, cwd=repo, limit=left())""",
      """await _git(f"--git-dir={_view(home, project)}", "worktree", "add", "--quiet", "--force", "--detach", str(repo), sha, cwd=where, limit=left())"""),
+    ("A5i", "verify", '"HEAD": "ref: refs/heads/none\\n", "config.lock": "",', '"HEAD": "ref: refs/heads/none\\n",'),
+    ("A5j", "verify", "if any((view / name).read_text() != text for name, text in VIEW.items()):", "if False:"),
+    ("A5k", "verify", "if any(os.path.commonpath([home, os.path.realpath(path)]) == home for path in paths):", "if False:"),
     # AC-6 to AC-8: requests and approvals
     ("A6a", "hub", 'allowed, reason = await self.request_permission(a["id"], "verify", call, asking=run.launch, own=True)', "allowed, reason = True, None"),
     ("A6b", "hub", 'return {"run": run_id, "commit": sha}', 'return {"run": run_id}'),
@@ -83,6 +88,11 @@ CASES = [
     ("A9k", "verify", """text = text.replace(f"{here}/repo", ".").replace(here, "<run>")""", "pass"),
     ("A9l", "verify", "await _whole(asyncio.to_thread(_delete, where))", "pass"),
     ("A9m", "hub", """"End of what it printed.", verdict])""", "verdict])"),
+    ("A9n", "verify", """await _git("init", "--quiet", str(repo), cwd=where, limit=left())
+            await _git("fetch", "--quiet", "--no-auto-gc", "--tags", "--update-shallow", str(_view(home, project)), sha, cwd=repo, limit=left())""",
+     """await _git("clone", "--quiet", "--shared", "--no-checkout", "--origin", "x", str(_view(home, project)), str(repo), cwd=where, limit=left())
+            await _git("remote", "remove", "x", cwd=repo, limit=left())"""),
+    ("A9o", "verify", '"packed-refs", "shallow"):', '"packed-refs"):'),
     ("A10", "hub", 'return r["sender_kind"] == "agent" or r["kind"] == "test"', 'return r["sender_kind"] == "agent"'),
     # AC-11 to AC-19: how a run ends
     ("A11a", "verify", "code = await process.wait()  #", "code = await process.wait() + 0 * bool(await tail.closed)  #"),
