@@ -532,11 +532,13 @@ class Worktrees(Repository, ServerCase):
         began = time.monotonic()
         await self.agent("b")
         self.assertLess(time.monotonic() - began, 5)
-        self.sh("mkfifo .git/refs/heads/room/code/c")
         c = await self.agent("c", start=False)
-        with self.assertRaisesRegex(HubError, "failed to start"):
-            async with asyncio.timeout(15):
-                await self.hub.start_agent(c)
+        for pipe in (".git/refs/heads/room/code/c", ".git/packed-refs"):  # git waits for the second
+            self.sh(f"mkfifo {pipe}")
+            with self.assertRaisesRegex(HubError, "failed to start"):
+                async with asyncio.timeout(15):
+                    await self.hub.start_agent(c)
+            self.sh(f"rm {pipe}")
         processes = subprocess.run(["ps", "-axo", "args="], capture_output=True, text=True, check=True).stdout
         self.assertEqual((self.state(c), self.state(a), f"--git-dir={self.dir}" in processes), ("stopped", "idle", False))
 

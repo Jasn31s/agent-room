@@ -65,14 +65,17 @@ has business there, so the deny guards them for free.
 worktree an agent can write to the project's config. A filter set there ran at the next `git worktree add`, and a remote's
 program ran when a mere request named an unknown SHA (both probed).
 
-*Changed while building.* The approved text closed those two routes one by one, and a review then found a third (an alias
-that poses as a transport). So the hub's git does not read the project's config at all:
+*Changed while building.* The approved text closed those two routes one by one, and reviews of the finished code then found
+more, there and elsewhere (`M4_IMPLEMENTATION.md` lists them). So the hub's git does not read the project's config at all,
+and only reads through what agents can write to:
 - It works on a view, `<home>/git/<project>/`: a repository of the hub's own with its own config, whose `objects`, `refs`
   and `packed-refs` are links to the project's.
-- `git worktree add` reads the project's config, so the hub writes what it would write: the branch, the entry in
-  `.git/worktrees/` and the worktree's `.git` file. `git read-tree -u` on the view then writes the files.
-- A run gets a copy of the commit, its history and the tags, where the approved text had a clone that borrowed the project's
-  objects. An agent could swap a borrowed object during the run, and a failing commit then read `passed` (probed).
+- `git worktree add` reads the project's config, so the hub makes what it would make. `git read-tree -u` on the view writes
+  the files, in `<home>/new/`. The branch and the entry in `.git/worktrees/` are made, and the worktree is moved to its
+  place, through open folders: an agent can swap any folder there for a link while the hub works.
+- A run gets a copy of the commit and its history, where the approved text had a clone that borrowed the project's objects.
+  An agent could swap a borrowed object during the run, and a failing commit then read `passed` (probed). Tags are left out.
+- The hub looks up what a name means by itself. For git, a tag called `main` comes before the branch.
 - The price is as before: a filter or line-ending setting that only the project's config has is not applied. One in yours is.
 
 **A worktree** is made at the agent's first start, from the commit the project has checked out, and kept. It is made inside

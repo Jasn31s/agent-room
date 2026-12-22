@@ -120,6 +120,7 @@ profiles/<provider>/<name>/   vendor-owned config dirs (see §6); the hub never 
 run/<agent-id>/          per-launch MCP config file; contains no secret
 git/<project>/           the hub's view of a project: its commits and branches, under a config no agent can write (§10.1)
 verify/                  the one run of the verifier that is going on; deleted before and after each (§10.1)
+new/                     where a new worktree is filled before it is moved to its place; emptied at each start of the hub (§11)
 logs/
 ```
 
@@ -1122,12 +1123,16 @@ An agent saying "tests pass" is a claim. A `test_runs` row is a fact the hub pro
   any commit. The human's own request needs no other approval. Only the hub can ask for `verify`.
 - One run at a time in the whole hub, and one unfinished run per agent. When its turn comes, an agent's approval is
   judged again. Until then the run ends with its agent's launch or interrupt; after that it does not depend on it.
-- The commit is copied, with its history and the tags, into a new repository in `verify/` without a remote. It is copied
-  and not borrowed because git does not check a borrowed object against its name, and an agent can swap those: a failing
-  commit read `passed` that way (probed). `shortcut: all of the history, for every run; keep a copy when that is slow.`
-- Setup and tests run in it through `/bin/sh -c`. Each has a session of its own, no stdin, and as its environment `PATH`, `LANG` and an empty
-  `HOME` and `TMPDIR`. Checkout, setup and tests share 900 seconds. Then the process group is killed, the folder deleted,
-  and the ending stored, in that order. A hub that dies takes the run with it: a watcher in the group kills it.
+- A name means a branch, a tag, a remote branch, a full SHA or the beginning of one (7 digits or more), exactly. The hub
+  does not leave it to git's rules, because under those a tag called `main`, which any agent can make, comes before the
+  branch. A name that means two different things is refused, and so is one that is counted from another (`main~1`).
+- The commit is copied, with its history, into a new repository in `verify/` without a remote. It is copied and not borrowed
+  because git does not check a borrowed object against its name, and an agent can swap those: a failing commit read
+  `passed` that way (probed). What an agent could change is not there: tags, replacements and `.git/shallow`. A project
+  without its whole history cannot be verified. `shortcut: all of the history, for every run; keep a copy when that is slow.`
+- Setup and tests run in it through `/bin/sh -c`. Each has a session of its own, no stdin, and as its environment `PATH`,
+  `LANG` and an empty `HOME` and `TMPDIR`. Checkout, setup and tests share 900 seconds. Then the process group is killed, the
+  folder deleted, and the ending stored, in that order. A hub that dies takes the run with it: a watcher in the group kills it.
 - The ending is stored together with one `test` message, addressed to the agent that asked. The hub's verdict is its first
   and last line. Between them stand the last 4,000 characters of output, redacted, each line marked `| `.
 - Only the verifier writes `test_runs`. No MCP tool does.
@@ -1145,13 +1150,19 @@ An agent saying "tests pass" is a claim. A `test_runs` row is a fact the hub pro
 **Git, when the hub runs it,** never reads the project's config. Every linked worktree shares that file, so an agent can
 write to it, and it can name programs in more ways than can be listed: filters, hooks, remotes, aliases. The hub's git
 works on a view instead (`git/`, §2): a repository of the hub's own whose objects and branches are the project's, by
-symbolic link, and whose config is the hub's, locked and compared before each use. For the same reason the hub does not
-use `git worktree add`; it writes the few files that command would write, and git, the agent and the human then see an
-ordinary worktree. The hub's git gets
-nothing of the hub's environment but `PATH` and `HOME`, and at most 4 seconds for a call that takes none, because a named
-pipe in the project's `.git` would hold it up for ever. The price: a filter or a line-ending setting that only the
-project's config has is not applied to an agent's worktree or a run. One in the user's own config is. A project that uses
-SHA-256 is refused, and so is a partial clone that lacks the files.
+symbolic link, and whose config is the hub's, locked and compared before each use. Through it, git only reads.
+
+**Files, where agents can write.** An agent can put a link in the place of any folder in the project's `.git`, or beside its
+own worktree, at any moment: a check of a path says nothing about the next use of it. So the hub fills a new worktree in
+its own home, and then moves it to its place. What it makes outside the home (the branch, the entry in `.git/worktrees`)
+it makes through folders that it has opened name by name without following a link, and takes back in the same way. Nothing
+outside the home is deleted recursively. A CLI's process looks for itself whether it is in the folder that is its agent's,
+before the CLI runs. `shortcut: the CLI is also told that path, and what it does with it later is its own affair.`
+
+The hub's git gets nothing of the hub's environment but `PATH` and `HOME`, and at most 4 seconds for a call that takes
+none, because a named pipe in the project's `.git` would hold it up for ever. The price: a filter or a line-ending
+setting that only the project's config has is not applied to an agent's worktree or a run. One in the user's own config
+is. A project that uses SHA-256 is refused, and so is a partial clone that lacks the files.
 
 Review by a different agent (Codex reviews what Claude wrote, and so on) needs no new mechanism:
 it is messaging plus a `read-only` agent. The independence guarantee V1 enforces is the
@@ -1233,8 +1244,8 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
   overwrite each other. A folder or branch that exists already is never reused: the start is refused and says which.
   The hub does not remove worktrees or branches, except those of a start that did not get to its end.
   Whether a room uses worktrees is settled when it is made: only if its project folder has a `.git` then. Otherwise its
-  agents share the folder, and nothing can be verified. A worktree's git metadata lives in the main repository's `.git`, outside the worktree, so a
-  sandboxed agent's `git commit` asks for approval. That is acceptable in V1.
+  agents share the folder, and nothing can be verified. A worktree's git metadata lives in the main repository's `.git`,
+  outside the worktree, so a sandboxed agent's `git commit` asks for approval. That is acceptable in V1.
 - `agent-room doctor` checks, per profile: binary found, version against the pinned one, login
   state, and any provider-native allow rules or auto-approved MCP servers that would bypass the hub.
 - Sleep and wake: a CLI that exits is marked `stopped` with its exit reason. Relaunching it is
