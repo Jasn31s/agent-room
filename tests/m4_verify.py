@@ -120,6 +120,11 @@ class Repository:
         await until(lambda: self.hub.pending)
         self.hub.decide(min(self.hub.pending), allow, **how)
 
+    def say_yes(self):
+        """To whatever still asks. Once its agent has ended or been interrupted, nothing does."""
+        for rid in list(self.hub.pending):
+            self.hub.decide(rid, True)
+
     async def nothing_starts(self, ahead, ran, why):
         """Let the queue move on: every run of an agent's behind this one is denied for this reason, and its command has not run."""
         self.hub.cancel_run(ahead["run"])
@@ -231,6 +236,7 @@ class Simulated(Repository, M2Case):
                     self.assertEqual(self.endings()[run["run"] - 1], ("denied", INTERRUPTED))
                     await self.done(agent_id)  # a turn it was not meant to get would have failed its script
                     self.assertEqual((self.state(agent_id), self.hub.pending), ("idle", {}))
+                self.say_yes()
         with self.subTest("no turn for it"):
             self.assertEqual(self.handed_over(), [])
         await self.nothing_starts(ahead, ran, INTERRUPTED)
@@ -756,9 +762,10 @@ class Verifier(Repository, ServerCase):
 
     async def refused(self, says, *args):
         before = self.runs()
-        with self.assertRaisesRegex(HubError, says):
-            await self.hub.verify(*args)
-        self.nothing_starts_by(before)
+        with self.subTest(says):  # so that each refusal answers for itself
+            with self.assertRaisesRegex(HubError, says):
+                await self.hub.verify(*args)
+            self.nothing_starts_by(before)
 
     async def test_ac7_requests_that_name_nothing_to_test(self):
         a = await self.agent("a")
@@ -1188,6 +1195,7 @@ class Verifier(Repository, ServerCase):
                 await asyncio.sleep(0.2)
                 self.assertEqual(self.endings()[runs[agent_id]["run"] - 1], ("denied", "agent stopped"))
                 await self.hub.start_agent(agent_id)
+            self.say_yes()
         await asyncio.sleep(0.2)
         with self.subTest("no turn for it"):
             self.assertEqual((self.fakes["a"].turns, self.fakes["b"].turns, self.handed_over(), self.hub.pending), ([], [], [], {}))

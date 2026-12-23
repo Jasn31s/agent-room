@@ -25,6 +25,9 @@ from pathlib import Path
 from . import m3_mutations, remediation_mutations as catalogue
 
 SUITE_TIMEOUT = 400  # seconds; unmutated, m4_verify takes about 60 alone
+# A run that has not begun is not withdrawn with its agent's launch, its request stays open, and nobody looks at the launch again.
+GOES_ON = """[setattr(run, "launch", None) for run in self._runs.values() if run.launch is launch]; self._stale = lambda *_: None; \
+launch.requests = {rid for rid in launch.requests if self._asked[rid][2] != "verify"}"""
 CASES = [
     # AC-1 to AC-4: an agent's worktree
     ("A1a", "adapters", "cwd = hub._workdir(agent)", 'cwd = agent["worktree_path"] or hub._project(agent["room_id"])[0]'),
@@ -264,10 +267,8 @@ CASES = [
     ("A15f", "hub", "if not stale and ruled and not self._decide_by_rule(*judged):", "if False:"),
     ("A15g", "hub", "if run.launch is launch and not run.begun and run.stopped is None:", "if run.launch is launch and run.stopped is None:"),
     ("A15h", "hub", " or launch.interrupts != turn):", "):"),
-    ("A15i", "hub", """self._withdraw(launch, f"agent {final}")""",
-     """[setattr(run, "launch", Launch(launch.agent_id, None, "")) for run in self._runs.values() if run.launch is launch]"""),
-    ("A15j", "hub", "self._withdraw(launch, INTERRUPTED)",
-     """[setattr(run, "launch", Launch(launch.agent_id, None, "")) for run in self._runs.values() if run.launch is launch]"""),
+    ("A15i", "hub", """self._withdraw(launch, f"agent {final}")""", GOES_ON),
+    ("A15j", "hub", "self._withdraw(launch, INTERRUPTED)", GOES_ON),
     ("A15k", "hub", 'if not allowed:\n                return "denied", reason', 'if not allowed:\n                return "denied", None'),
     ("A15l", "hub", """run.stopped, run.told = ("denied", why), False""", """run.stopped, run.told = ("denied", None), False"""),
     ("A15m", "hub", 'if stale:\n                    return "denied", stale', 'if stale:\n                    return "denied", None'),
