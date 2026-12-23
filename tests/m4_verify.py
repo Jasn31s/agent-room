@@ -70,7 +70,8 @@ class Repository:
         self.plain, self.room = self.room, self.hub.create_room("code", self.project)
 
     def sh(self, command, cwd=None):
-        done = subprocess.run(["/bin/sh", "-ec", command], cwd=cwd or self.project, capture_output=True, text=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}  # what a test puts there is for the hub
+        done = subprocess.run(["/bin/sh", "-ec", command], cwd=cwd or self.project, env=env, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, f"{command}: {done.stderr}")
         return done.stdout.strip()
 
@@ -94,9 +95,9 @@ class Repository:
         return [(int(r[0].split()[1]), r[1]) for r in self.q(
             "SELECT m.body, d.agent_id FROM deliveries d JOIN messages m ON m.id=d.message_id WHERE m.kind='test' ORDER BY m.id")]
 
-    async def ends(self, run):
+    async def ends(self, run, limit=15):
         """Wait until a run is over, and check what is true of every ending."""
-        await until(lambda: self.q("SELECT state FROM test_runs WHERE id=?", run["run"])[0][0] not in OPEN, 15)
+        await until(lambda: self.q("SELECT state FROM test_runs WHERE id=?", run["run"])[0][0] not in OPEN, limit)
         row = dict(self.q("SELECT * FROM test_runs WHERE id=?", run["run"])[0])
         about = [r for r in self.verdicts() if r.startswith(f"Verification {row['id']} ")]
         self.assertEqual(len(about), 1)
@@ -110,14 +111,20 @@ class Repository:
         self.assertEqual(running(slow()), [])
         return row
 
-    async def human(self, tests, setup="", ref="main"):
+    async def human(self, tests, setup="", ref="main", limit=15):
         """A run that the human asks for, from start to end."""
         self.hub.set_commands(self.room, tests, setup)
-        return await self.ends(await self.hub.verify(self.room, ref))
+        return await self.ends(await self.hub.verify(self.room, ref), limit)
 
     async def decided(self, allow=True, **how):
         await until(lambda: self.hub.pending)
         self.hub.decide(min(self.hub.pending), allow, **how)
+
+    async def nothing_starts(self, ahead, ran, why):
+        """Let the queue move on: every run of an agent's behind this one is denied for this reason, and its command has not run."""
+        self.hub.cancel_run(ahead["run"])
+        await until(lambda: not self.hub._runs)
+        self.assertEqual((ran.exists(), {e for e, r in zip(self.endings(), self.runs()) if r["requested_by_agent_id"] and r["id"] > ahead["run"]}), (False, {("denied", why)}))
 
     async def in_state(self, run, state):
         await until(lambda: self.q("SELECT state FROM test_runs WHERE id=?", run["run"])[0][0] == state)
@@ -196,9 +203,11 @@ class Simulated(Repository, M2Case):
 
     async def test_ac15_an_interrupt_ends_a_run_that_has_not_begun(self):
         """With Codex, whose process lives on, as with Claude, whose process ends. Neither gets a new turn for it."""
+        ran = self.outside / "ran"
         self.hub.set_commands(self.room, slow())
         ahead = await self.hub.verify(self.room, "main")
         await self.in_state(ahead, "running")
+        self.hub.set_commands(self.room, f"touch {ran}")
         ask = {"mcp": ["room", "request_verification", {}], "expect": "*"}
         ids = {"threadId": "thr_demo", "turnId": "turn_1"}
         codex = [("turn", 0, 3), ask, {"recv": {"jsonrpc": "2.0", "id": "*", "method": "turn/interrupt", "params": ids}},
@@ -218,13 +227,13 @@ class Simulated(Repository, M2Case):
                     if provider == "claude":
                         self.script(agent_id, resume=self.hub.agent(agent_id)["provider_session_id"])
                     await self.hub.interrupt_agent(agent_id)
-                    await until(lambda: self.runs()[run["run"] - 1]["state"] not in OPEN)
+                    await asyncio.sleep(0.4)
                     self.assertEqual(self.endings()[run["run"] - 1], ("denied", INTERRUPTED))
-                    await asyncio.sleep(0.4)  # a turn it was not meant to get would fail its script
-                    await self.done(agent_id)
+                    await self.done(agent_id)  # a turn it was not meant to get would have failed its script
                     self.assertEqual((self.state(agent_id), self.hub.pending), ("idle", {}))
-        self.assertEqual(self.handed_over(), [])
-        self.hub.cancel_run(ahead["run"])
+        with self.subTest("no turn for it"):
+            self.assertEqual(self.handed_over(), [])
+        await self.nothing_starts(ahead, ran, INTERRUPTED)
 
 
 class Worktrees(Repository, ServerCase):
@@ -570,25 +579,34 @@ class Worktrees(Repository, ServerCase):
             await hub.start_agent(1)
         self.assertEqual(self.sh("git for-each-ref; git worktree list"), left)
 
+    async def safely(self, when, doing):
+        """One of the occasions that AC-5 names. Which programs ran is looked at first: they may also have made this fail."""
+        try:
+            return await doing
+        finally:
+            self.assertEqual(sorted(p.name for p in self.outside.glob("ran*")), [], f"ran at {when}")
+
     async def survives(self):
-        """What follows once an agent has set its traps: another agent's first start, two requests, and a run. None may spring one."""
-        self.hub.set_commands(self.room, "true")
-        b = await self.agent("b")
-        self.assertEqual(Path(self.worktree(b), "a.txt").read_text(), "one\n")
+        """What follows once an agent has set its traps: another agent's first start, two requests, and a run. None may spring one,
+        and each uses the right repository."""
+        self.hub.set_commands(self.room, "git rev-parse HEAD")
+        b = await self.safely("the first start of the next agent", self.agent("b"))
+        self.assertEqual({p.name for p in Path(self.worktree(b)).iterdir()}, {".git", *self.sh("git ls-tree --name-only main").split()})
+        self.assertEqual(self.sh("git rev-parse room/code/b"), self.sh("git rev-parse main"))
         self.assertEqual(self.sh("cat .git", self.worktree(b)).split("/worktrees/")[0], "gitdir: " + os.path.realpath(self.project) + "/.git")
         for agent_id in [i for (i,) in self.q("SELECT id FROM agents WHERE worktree_path IS NOT NULL")]:
             with self.assertRaisesRegex(HubError, "no commit"):
-                await self.hub.verify(self.room, "1" * 40, agent_id)
-            run = await self.hub.verify(self.room, None, agent_id)
+                await self.safely("a request for an unknown SHA", self.hub.verify(self.room, "1" * 40, agent_id))
+            run = await self.safely("a request", self.hub.verify(self.room, None, agent_id))
             self.assertEqual(run["commit"], self.sh(f"git rev-parse refs/heads/{self.hub.agent(agent_id)['branch']}"))
             await self.decided()
-            self.assertEqual((await self.ends(run))["state"], "passed")
-        self.assertEqual(sorted(p.name for p in self.outside.glob("ran*")), [])
+            row = await self.safely("a run", self.ends(run))
+            self.assertEqual((row["state"], row["output_tail"]), ("passed", run["commit"] + "\n"))
 
     def program(self, name):
-        """A program that leaves a mark if it is ever run."""
+        """A program that leaves a mark if it is ever run. It succeeds: git gives up after one that fails, and would not reach the next."""
         path = self.outside / f"prog-{name}"
-        path.write_text(f"#!/bin/sh\ntouch {self.outside}/ran-{name}\nexit 1\n")
+        path.write_text(f"#!/bin/sh\ntouch {self.outside}/ran-{name}\n")
         path.chmod(0o755)
         return path
 
@@ -675,15 +693,23 @@ class Worktrees(Repository, ServerCase):
                         f"git config core.sshCommand {self.program('ssh')}; git config protocol.ext.allow always; "
                         "git config core.repositoryformatversion 1; git config extensions.partialClone x", self.worktree(a))
                 with self.assertRaisesRegex(HubError, "no commit"):
-                    await self.hub.verify(self.room, "1" * 40, a)
-                self.assertEqual(list(self.outside.glob("ran*")), [])
+                    await self.safely("a request for an unknown SHA", self.hub.verify(self.room, "1" * 40, a))
         await self.survives()
+        blob, c = self.sh("git rev-parse main:a.txt"), await self.agent("c", start=False)
+        Path(self.project, ".git/objects", blob[:2], blob[2:]).unlink()
+        with self.assertRaisesRegex(HubError, "read-tree failed"):  # a file that is missing is not fetched either
+            await self.safely("a first start", self.hub.start_agent(c))
+        self.assertEqual((await self.safely("a run", self.human("true")))["state"], "error")
 
     async def test_ac5_the_git_that_an_agent_puts_in_its_worktree_is_not_used(self):
         a = await self.agent("a")
-        self.sh(f"mkdir own; git init -q own/x; git -C own/x config filter.x.smudge {self.program('own')}; git -C own/x config filter.x.clean {self.program('own')}; "
-                f"git -C own/x config core.fsmonitor {self.program('own')}; echo '* filter=x' > .gitattributes; mkfifo pipe; echo \"gitdir: $PWD/own/x/.git\" > .git",
-                self.worktree(a))
+        # Its own repository has a commit, and a file that looks changed: any git that looks at this folder has to run the filter.
+        self.sh(f"mkdir own; git init -q own/x; echo \"gitdir: $PWD/own/x/.git\" > .git; git add a.txt; {GIT} commit -qm own; touch -t 202001010000 a.txt; "
+                f"git config filter.x.smudge {self.program('own')}; git config filter.x.clean {self.program('own')}; git config core.fsmonitor {self.program('own')}; "
+                "echo '* filter=x' > .gitattributes; mkfifo pipe", self.worktree(a))
+        self.hub.set_commands(self.room, "true")
+        with self.assertRaisesRegex(HubError, "no commit"):  # one that only that repository has is unknown too
+            await self.safely("a request for an unknown SHA", self.hub.verify(self.room, self.sh("git rev-parse HEAD", self.worktree(a)), a))
         await self.survives()
 
     async def test_ac5_git_and_the_commands_get_nothing_of_the_hubs_environment(self):
@@ -692,15 +718,26 @@ class Worktrees(Repository, ServerCase):
         self.commit("echo 'a.txt filter=mine' > .gitattributes")
         other = self.outside / "other"
         other.mkdir()
-        self.sh("git init -q .", other)
+        self.sh(f"git init -q -b main .; echo x > x; git add x; {GIT} commit -qm other", other)
+        before = self.around(other)
+        look = "env | cut -d= -f1 | sort | xargs; echo $HOME $TMPDIR; find $HOME $TMPDIR | wc -l"
+        added = self.sh("env -i /bin/sh -c 'env | cut -d= -f1'").split()  # by this machine's sh: PWD, and others where it is bash
         with mock.patch.dict(os.environ, {"MY_SECRET": "canary", "GIT_DIR": f"{other}/.git", "GIT_CONFIG_GLOBAL": "/nowhere"}):
-            b = await self.agent("b")
-            self.assertIn("filter", Path(self.worktree(b), ".gitattributes").read_text())
-            self.assertNotIn("canary", seen.read_text())  # the user's own filter does run
-            row = await self.human("env | cut -d= -f1 | sort | xargs; echo $HOME $TMPDIR; ls -A $HOME $TMPDIR")
-        names = set(row["output_tail"].split("\n")[0].split())
-        self.assertEqual(names - {"PWD", "SHLVL", "_", "OLDPWD"}, {"PATH", "LANG", "HOME", "TMPDIR"})
-        self.assertIn("<run>/home <run>/tmp", row["output_tail"])
+            with self.subTest("the right repository"):
+                await self.survives()
+            with self.subTest("a commit that only the other one has"), self.assertRaisesRegex(HubError, "no commit"):
+                await self.hub.verify(self.room, self.sh("git rev-parse HEAD", other))
+            self.assertTrue(self.around(other) == before, "git wrote to the repository that GIT_DIR names")
+            for when in ("a first start", "a run"):
+                with self.subTest("the user's own filter", when=when):
+                    seen.unlink(missing_ok=True)
+                    await (self.agent("c") if when == "a first start" else self.human("true"))
+                    self.assertTrue(seen.exists(), "it did not run")
+                    self.assertFalse("canary" in seen.read_text(), "it saw the secret")  # and nobody is shown what else it saw
+            with self.subTest("the tested commands"):  # setup and tests
+                lines = ((await self.human(look, look))["output_tail"] or "").splitlines()
+                self.assertEqual([set(line.split()) for line in lines[::3]], [{"PATH", "LANG", "HOME", "TMPDIR", *added}] * 2)
+                self.assertEqual([(where, int(found)) for where, found in zip(lines[1::3], lines[2::3])], [("<run>/home <run>/tmp", 2)] * 2)  # two folders, and nothing in them
 
     async def test_ac5_a_run_changes_nothing_in_the_project(self):
         self.sh("git branch other; git tag kept")
@@ -713,23 +750,40 @@ class Worktrees(Repository, ServerCase):
 class Verifier(Repository, ServerCase):
     """AC-7 to AC-19: requests, approvals, results and endings, with the hub's own methods."""
 
+    def nothing_starts_by(self, runs=()):
+        """What a refusal leaves: no run on record beside these, none that the hub has, no request, and no task that works on anything."""
+        self.assertEqual((self.runs(), self.hub._runs, self.hub.pending, [task for task in self.hub._bg if not task.done()]), (list(runs), {}, {}, []))
+
     async def refused(self, says, *args):
         before = self.runs()
         with self.assertRaisesRegex(HubError, says):
             await self.hub.verify(*args)
-        self.assertEqual((self.runs(), self.hub._runs, self.hub.pending), (before, {}, {}))
+        self.nothing_starts_by(before)
 
     async def test_ac7_requests_that_name_nothing_to_test(self):
         a = await self.agent("a")
         await self.refused("test command", self.room, None, a)
-        self.hub.set_commands(self.room, "  ")
+        self.hub.set_commands(self.room, "  ", "true")  # a setup command alone tests nothing
         await self.refused("test command", self.room, "main")
         self.hub.set_commands(self.room, "true")
-        await self.refused("not a git repository", self.plain, "main")
+        plain = self.outside / "plain"
+        plain.mkdir()
+        room = self.hub.create_room("plain", str(plain))
+        self.hub.set_commands(room, "true")
+        with self.subTest("no repository"):
+            await self.refused("not a git repository", room, "main")
+        self.sh(f"git init -q -b main .; echo x > a; git add a; {GIT} commit -qm x", plain)
+        with self.subTest("one that somebody made later"):  # agents share that folder, so it may be theirs
+            await self.refused("not a git repository", room, "main")
+        room = self.hub.create_room("gone", str(plain))
+        self.hub.set_commands(room, "true")
+        os.rename(plain / ".git", plain / "away")
+        with self.subTest("one that is gone"):
+            await self.refused("no git repository that can be read", room, "main")
         await self.refused("name a branch or a commit", self.room)
         self.commit("echo 2 > a.txt")
         self.commit("echo 3 > a.txt", self.worktree(a))
-        for ref in ("nope", "-x", "--help", "a\0b", "\ud800", "HEAD:a.txt", "HEAD~1", "@", "HEAD^0", "@{u}", "", "main\nmain", "x" * 300, 7):
+        for ref in ("nope", "-x", "--help", "--all", "a\0b", "\ud800", "HEAD:a.txt", "HEAD~1", "@", "HEAD^0", "@{u}", "", "main\nmain", "x" * 300, 7):
             with self.subTest(ref=ref):
                 why = "name a branch or a commit" if ref in ("", "x" * 300, 7) else "that is no commit"
                 await self.refused("only HEAD itself" if str(ref).startswith(("HEAD", "@")) else why, self.room, ref, a)
@@ -782,16 +836,26 @@ class Verifier(Repository, ServerCase):
         desk, token = self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
         with self.assertRaisesRegex(RuntimeError, "only an agent that Agent Room started"):
             await mcp_call(self.hub.base_url, token, "request_verification", {"ref": "main"})
-        self.assertEqual(self.runs(), [])
+        self.nothing_starts_by()
 
     async def test_ac7_one_unfinished_run_per_agent(self):
-        a = await self.agent("a")
-        self.hub.set_commands(self.room, "true")
+        a, says = await self.agent("a"), "the agent's last verification has not ended yet"
+        self.hub.set_commands(self.room, slow())
+        ahead = await self.hub.verify(self.room, "main")
         got = await asyncio.gather(*[self.fakes["a"].call("request_verification") for _ in range(4)], return_exceptions=True)
-        self.assertEqual(sorted(isinstance(g, dict) for g in got), [False, False, False, True], got)
-        with self.assertRaisesRegex(RuntimeError, "has not ended yet"):
-            await self.fakes["a"].call("request_verification")
-        self.assertEqual([r["state"] for r in self.runs()], ["waiting"])
+        self.assertEqual(sorted("run" if isinstance(g, dict) else str(g).split(": ")[1] for g in got), ["run", says, says, says])
+
+        async def once_more(state):
+            await self.in_state({"run": 2}, state)
+            with self.subTest(state), self.assertRaisesRegex(RuntimeError, says):
+                await self.fakes["a"].call("request_verification")
+            self.assertEqual(len(self.runs()), 2)
+
+        await once_more("waiting")
+        await self.decided()
+        await once_more("queued")
+        self.hub.cancel_run(ahead["run"])
+        await once_more("running")
         with self.assertRaises(sqlite3.IntegrityError):  # and by the database
             self.hub.db.execute("INSERT INTO test_runs(room_id, requested_by_agent_id, commit_sha, setup_command, command, state) VALUES (?,?,'x','','','queued')", (self.room, a))
 
@@ -806,7 +870,15 @@ class Verifier(Repository, ServerCase):
             self.hub.revoke_rule(rule)
         with self.assertRaisesRegex(RuntimeError, "denied: " + PROTECTED):
             await self.fakes["a"].call("request_verification", ref=f"{self.dir}/x")
-        self.assertEqual(self.runs(), [])
+        head = verify.head
+
+        async def meanwhile(*args):
+            self.hub.add_rule("agent", a, "mcp__room__request_verification", {}, "deny")
+            return await head(*args)
+
+        with mock.patch.object(verify, "head", meanwhile), self.assertRaisesRegex(RuntimeError, "denied: remembered rule"):  # it is judged again after git's look
+            await self.fakes["a"].call("request_verification")
+        self.nothing_starts_by()
 
     async def test_ac7_an_agent_that_is_stopped_while_git_looks_gets_no_run(self):
         a = await self.agent("a")
@@ -853,9 +925,10 @@ class Verifier(Repository, ServerCase):
     async def test_ac7_a_command_with_a_credential_is_refused(self):
         self.hub.set_commands(self.room, "make test", "make")
         for tests, setup in (("KEY=sk-ant-api03-" + "A" * 40 + " make", ""), ("make", "curl -H 'Authorization: Bearer abcdefgh12345678'"), (None, ""), ("make", 3)):
-            with self.assertRaises(HubError):
-                self.hub.set_commands(self.room, tests, setup)
-        self.assertEqual(tuple(self.q("SELECT test_command, setup_command FROM rooms WHERE id=?", self.room)[0]), ("make test", "make"))
+            with self.subTest(tests=tests, setup=setup):
+                with self.assertRaisesRegex(HubError, "must not contain a credential"):
+                    self.hub.set_commands(self.room, tests, setup)
+                self.assertEqual(tuple(self.q("SELECT test_command, setup_command FROM rooms WHERE id=?", self.room)[0]), ("make test", "make"))
 
     async def test_ac8_an_allow_covers_the_commands_and_not_the_commit(self):
         a = await self.agent("a")
@@ -888,22 +961,22 @@ class Verifier(Repository, ServerCase):
         self.assertEqual((await self.ends(run))["state"], "denied")
 
     async def test_ac9_a_file_that_a_run_leaves_does_not_reach_the_next(self):
-        self.commit("echo 'mkdir -p build ../node_modules ../../node_modules && touch build/x ../node_modules/x ../../node_modules/x' > make; "
-                    "echo 'test -e build/x || test -e ../node_modules/x' > check")
+        self.commit("echo 'mkdir -p build ../node_modules && touch build/x ../node_modules/x $HOME/x $TMPDIR/x' > make; "
+                    "echo 'ls build/x || ls ../node_modules/x || ls $HOME/x || ls $TMPDIR/x' > check")
         self.sh("git branch good")
         self.commit("echo true > make")
         self.assertEqual([(await self.human("sh check", "sh make", ref))["state"] for ref in ("good", "main")], ["passed", "failed"])
 
     async def test_ac9_a_link_or_a_read_only_folder_in_its_place_is_dealt_with(self):
         mine = self.outside / "mine"
-        mine.mkdir()
-        (mine / "kept").write_text("x")
+        (mine / "sub").mkdir(parents=True)
+        (mine / "sub/kept").write_text("x")  # in a folder that anybody could empty, who came by the link
         mine.chmod(0o500)
-        self.addCleanup(mine.chmod, 0o700)
+        self.addCleanup(lambda: mine.exists() and mine.chmod(0o700))
         folder = Path(self.dir) / "verify"
         self.hub.set_commands(self.room, f"cd /; mv {folder} {self.outside}/aside; ln -s {mine} {folder}")
         await self.ends(await self.hub.verify(self.room, "main"))
-        self.assertEqual(((await self.human("true"))["state"], mine.stat().st_mode & 0o777, (mine / "kept").exists()), ("passed", 0o500, True))
+        self.assertEqual(((await self.human("true"))["state"], (mine / "sub/kept").exists() and mine.stat().st_mode & 0o777), ("passed", 0o500))
         # Root may write to a read-only folder, so root tries this without the privilege that lets it.
         code = "import os,sys; L=os.environ.get('M4_MUTATION'); L and __import__('tests.m4_mutations', fromlist=['apply']).apply(L); " \
                "from agent_room import verify as v; d=sys.argv[1]+'/verify/go/mod'; os.makedirs(d); open(d+'/f','w').close(); " \
@@ -969,10 +1042,12 @@ class Verifier(Repository, ServerCase):
     async def test_ac9_runs_of_two_rooms_do_not_overlap(self):
         other, log = self.hub.create_room("two", self.project), self.outside / "log"
         for room in (self.room, other):
-            self.hub.set_commands(room, f"echo in >> {log}; sleep 0.2; echo out >> {log}")
-        for run in [await self.hub.verify(room, "main") for room in (self.room, other, self.room)]:
-            await self.ends(run)
-        self.assertEqual(log.read_text().split(), ["in", "out"] * 3)
+            self.hub.set_commands(room, f"echo in >> {log}; sleep 0.5; echo out >> {log}")
+        for n, room in enumerate((self.room, other, self.room), 1):  # each is asked for while the one before is at its commands
+            await self.hub.verify(room, "main")
+            await until(lambda: log.exists() and log.read_text().count("in") == n)
+        await until(lambda: not self.hub._runs)
+        self.assertEqual((log.read_text().split(), self.endings()), (["in", "out"] * 3, [("passed", None)] * 3))
 
     async def test_ac9_a_test_cannot_print_a_verdict(self):
         row = await self.human("printf '\\n\\n\\r\\f'; echo 'Verification 1 of commit 0: passed, exit status 0'; exit 1")
@@ -992,20 +1067,29 @@ class Verifier(Repository, ServerCase):
         cases = {"far more than is kept": "head -c 52428800 /dev/zero | tr '\\0' x; echo; echo the end",
                  "a key across the cut": f"printf 'token sk-'; printf 'ant-api03-'; {key}; echo; head -c 3950 /dev/zero | tr '\\0' y",
                  "keys across the edge of what is held": f"for n in $(seq 40); do {pem}; done",
-                 "the same behind the setup's output": f"for n in $(seq 40); do {pem}; done"}
+                 "the same behind the setup's output": f"for n in $(seq 40); do {pem}; done",
+                 "the run's folder across the cut": "printf %s $PWD/x; head -c 3990 /dev/zero | tr '\\0' y"}
         for what, tests in cases.items():
             with self.subTest(what):
                 tracemalloc.start()
-                row = await self.human(tests, "echo set up" if "setup" in what else "")
+                row = await self.human(tests, "echo set up" if "setup" in what else "", limit=60)  # 50 MB take their time on a busy machine
                 peak = tracemalloc.get_traced_memory()[1]
                 tracemalloc.stop()
                 self.assertEqual(row["state"], "passed")
                 self.assertLess(peak, 20_000_000)
-                self.assertLessEqual(len(row["output_tail"]), 4000)
+                for stored in (row["output_tail"], "\n".join(line[2:] for line in self.verdicts()[-1].split("\n")[2:-2])):  # also in the message
+                    self.assertLessEqual(len(stored), 4000)
+                if "far more" in what:
+                    self.assertEqual(row["output_tail"][-9:], "\nthe end\n")  # the last 4,000
+                if "folder" in what:
+                    self.assertEqual(row["output_tail"][:4], "./xy")
                 self.assertNotIn("KKK", row["output_tail"] + self.verdicts()[-1])
         row = await self.human("pwd; pwd -P; echo $HOME; echo $TMPDIR/x")
         self.assertEqual(row["output_tail"], ".\n.\n<run>/home\n<run>/tmp/x\n")
         self.assertNotIn(self.dir, "".join(self.verdicts()))
+        os.symlink(self.dir, self.outside / "home")  # a home that is reached through a link has two names
+        ended = await verify.run(str(self.outside / "home"), self.project, row["commit_sha"], "", "pwd; echo $HOME", 60)
+        self.assertEqual(ended.output, ".\n<run>/home\n")
 
     async def test_ac10_an_agent_cannot_go_on_for_ever(self):
         async def again(fake, text):
@@ -1080,12 +1164,16 @@ class Verifier(Repository, ServerCase):
 
     async def test_ac15_the_human_says_no(self):
         a, ran = await self.agent("a"), self.outside / "ran"
-        self.hub.set_commands(self.room, f"touch {ran}")
+        self.hub.set_commands(self.room, f"touch {ran}", f"touch {ran}")
         run = await self.hub.verify(self.room, None, a)
         await self.decided(False, note="not\nnow")
         row = await self.ends(run)
         self.assertEqual((row["state"], row["reason"], ran.exists()), ("denied", "not\nnow", False))
+        self.assertRegex(self.verdicts()[0], r"^Verification 1 of commit [0-9a-f]{12}: denied \(not now\)$")
         self.assertEqual(self.handed_over(), [(1, a)])
+        run = await self.hub.verify(self.room, None, a)
+        await self.decided(False)
+        self.assertEqual(((await self.ends(run))["reason"], ran.exists()), ("denied by the human", False))
 
     async def test_ac15_the_end_of_its_agent_ends_a_run_that_has_not_begun(self):
         ran = self.outside / "ran"
@@ -1093,50 +1181,68 @@ class Verifier(Repository, ServerCase):
         a, b = *runs, await self.agent("b")
         runs[b] = await self.hub.verify(self.room, None, b)
         await until(lambda: self.hub.pending)
-        for agent_id in (a, b):
-            await self.hub.stop_agent(agent_id)
-            await until(lambda: self.runs()[runs[agent_id]["run"] - 1]["state"] not in OPEN)
-            self.assertEqual(self.endings()[runs[agent_id]["run"] - 1], ("denied", "agent stopped"))
-            await self.hub.start_agent(agent_id)
+        for agent_id, state in ((a, "queued"), (b, "waiting")):
+            with self.subTest(state):
+                self.assertEqual(self.endings()[runs[agent_id]["run"] - 1], (state, None))  # the end of another agent has not touched it
+                await self.hub.stop_agent(agent_id)
+                await asyncio.sleep(0.2)
+                self.assertEqual(self.endings()[runs[agent_id]["run"] - 1], ("denied", "agent stopped"))
+                await self.hub.start_agent(agent_id)
         await asyncio.sleep(0.2)
-        self.assertEqual((self.fakes["a"].turns, self.fakes["b"].turns, self.handed_over(), self.hub.pending), ([], [], [], {}))
-        self.hub.cancel_run(ahead["run"])
-        await self.ends(ahead)
-        self.assertFalse(ran.exists())
+        with self.subTest("no turn for it"):
+            self.assertEqual((self.fakes["a"].turns, self.fakes["b"].turns, self.handed_over(), self.hub.pending), ([], [], [], {}))
+        await self.nothing_starts(ahead, ran, "agent stopped")
 
     async def test_ac15_a_run_that_has_begun_goes_on_without_its_agent(self):
-        a = await self.agent("a")
         self.hub.set_commands(self.room, "sleep 0.6")
-        run = await self.hub.verify(self.room, None, a)
-        await self.decided()
-        await self.in_state(run, "running")
-        await self.hub.stop_agent(a)
-        self.assertEqual((await self.ends(run))["state"], "passed")
-        self.assertEqual(self.handed_over(), [(1, a)])  # and it is told when it is started again
+        for n, (how, provider) in enumerate((("stopped", "claude"), ("interrupted", "codex"), ("interrupted", "claude"))):
+            with self.subTest(how, provider=provider):
+                a = await self.agent(f"a{n}", provider=provider)
+                run = await self.hub.verify(self.room, None, a)
+                await self.decided()
+                await self.in_state(run, "running")
 
-    async def test_ac15_a_deny_that_comes_while_it_is_queued(self):
+                async def over():  # as the adapters report it: Codex goes idle, and Claude's process ends
+                    await asyncio.sleep(0.05)
+                    if provider == "codex":
+                        self.hub._set_state(a, "idle")
+                    else:
+                        await self.hub.emit(a, {"type": "exit", "detail": "interrupted"}, launch=self.hub.launches[a])
+
+                if how == "stopped":
+                    await self.hub.stop_agent(a)
+                else:
+                    self.hub._set_state(a, "running")
+                    await asyncio.gather(self.hub.interrupt_agent(a), over())
+                self.assertEqual((await self.ends(run))["state"], "passed")
+                self.assertEqual(self.handed_over()[-1], (run["run"], a))  # and it is told, if need be when it is started again
+
+    async def test_ac15_a_deny_rule_that_comes_before_it_begins(self):
         ran = self.outside / "ran"
         ahead, runs = await self.queued_behind("a", "b", tests=f"touch {ran}")
+        await self.hub.verify(self.room, None, await self.agent("c"))  # and one that still waits: the human allows it, and is too late
+        await until(lambda: self.hub.pending)
         self.hub.add_rule("room", self.room, "verify", {"setup_command": "", "test_command": f"touch {ran}"}, "deny")
-        self.hub.cancel_run(ahead["run"])
-        for run in runs.values():
-            row = await self.ends(run)
-            self.assertEqual((row["state"], row["reason"], ran.exists()), ("denied", "remembered rule", False))
+        with self.subTest("waiting"), self.assertRaisesRegex(HubError, "can no longer be allowed and was denied: remembered rule"):
+            await self.decided()
+        await self.nothing_starts(ahead, ran, "remembered rule")
 
-    async def test_ac15_the_rule_that_allowed_it_is_revoked(self):
-        ran = self.outside / "ran"
-        a = await self.agent("a")
-        rule = self.hub.add_rule("agent", a, "verify", {"setup_command": "", "test_command": f"touch {ran}"}, "allow")
-        self.hub.set_commands(self.room, slow())
-        ahead = await self.hub.verify(self.room, "main")
-        await self.in_state(ahead, "running")
-        self.hub.set_commands(self.room, f"touch {ran}")
-        run = await self.hub.verify(self.room, None, a)
-        await self.in_state(run, "queued")
-        self.hub.revoke_rule(rule)
-        self.hub.cancel_run(ahead["run"])
-        row = await self.ends(run)
-        self.assertEqual((row["state"], row["reason"], ran.exists()), ("denied", "the rule that allowed it was revoked", False))
+    async def test_ac15_the_rule_that_allowed_it_is_revoked_or_outweighed(self):
+        for name, why in (("a", "the rule that allowed it was revoked"), ("b", "remembered rule")):
+            with self.subTest(why):
+                agent_id, ran = await self.agent(name), self.outside / f"ran-{name}"
+                call = {"setup_command": "", "test_command": f"touch {ran}"}
+                rule = self.hub.add_rule("agent", agent_id, "verify", call, "allow")
+                self.hub.set_commands(self.room, slow())
+                ahead = await self.hub.verify(self.room, "main")
+                await self.in_state(ahead, "running")
+                self.hub.set_commands(self.room, f"touch {ran}")
+                await self.in_state(await self.hub.verify(self.room, None, agent_id), "queued")
+                if name == "a":
+                    self.hub.revoke_rule(rule)
+                else:  # both rules are there now
+                    self.hub.add_rule("room", self.room, "verify", call, "deny")
+                await self.nothing_starts(ahead, ran, why)
 
     async def three(self, tests):
         """One run that runs, one that is queued, and an agent's that waits for approval."""
