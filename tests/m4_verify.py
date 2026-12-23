@@ -34,7 +34,8 @@ from agent_room.server import serve
 from .m2_util import M2Case
 from .util import ServerCase, until
 
-GIT = "git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false"
+# Without what newer versions do in the background after a commit: its files would come and go while a test looks.
+GIT = "git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c maintenance.auto=false"
 PROTECTED = "touches Agent Room or provider credential storage"
 OPEN = ("waiting", "queued", "running")
 
