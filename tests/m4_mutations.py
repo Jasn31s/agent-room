@@ -24,16 +24,39 @@ from pathlib import Path
 
 from . import m3_mutations, remediation_mutations as catalogue
 
-SUITE_TIMEOUT = 400  # seconds; unmutated, m4_verify takes about 60 alone
+SUITE_TIMEOUT = 600  # seconds; unmutated, m4_verify takes about 105 alone
 # Fragments that several cases change.
 CHECKOUT = 'await _git("checkout", "--quiet", "--detach", sha, cwd=repo, limit=left())'
 LOOK_UP = 'sha = await (git.head(self.home, project, a["branch"]) if own else git.commit(self.home, project, ref))'
 GIT_ENV = 'env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": os.path.expanduser("~"), "LC_ALL"'
+READ_TREE = 'await _git(f"--git-dir={view}", f"--work-tree={tree}", "read-tree", "-u", "--reset", base, cwd=tree, limit=WRITE, GIT_INDEX_FILE=str(index))'
+BASE = "base = await _commit(view, _checked_out(own))"
+FIRST_START = 'if repository and not a["worktree_path"]:'
+# In the hub: a worktree is on record, a hub has opened, git has answered a request.
+RECORDED = '"UPDATE agents SET worktree_path=?, branch=? WHERE id=?", (path, branch, a["id"])))'
+OPENED = "            self._settle_runs()\n            git.tidy(self.home)"
+SETTLED = "self._settle_runs()\n        setup, tests"
+NAMES = 'else [f"refs/{kind}/{name}" for kind in ("heads", "tags", "remotes")]'
 VERIFY = "    async def verify(self, room_id, ref=None, agent_id=None):"
+AGAIN = "if a and (self._asker(agent_id, room_id, ref)[1] is not launch or launch.interrupts != turn):"
 STILL_OPEN = """if a and self.db.execute(f"SELECT 1 FROM test_runs WHERE requested_by_agent_id=? AND state IN {UNFINISHED}",
                                  (agent_id,)).fetchone():"""
-RUN = 'return await git.run(self.home, project, call["commit"], call["setup_command"], call["test_command"], VERIFY_TIMEOUT)'
+NOT_ENDED = """raise HubError("the agent's last verification has not ended yet")"""
+ASK = 'allowed, reason = await self.request_permission(a["id"], "verify", call, asking=run.launch, own=True)'
+SAID_NO = 'if not allowed:\n                return "denied", reason'
+STALE = 'if stale:\n                    return "denied", stale'
+COMMANDS = 'call["setup_command"], call["test_command"]'
+RUN = f'return await git.run(self.home, project, call["commit"], {COMMANDS}, VERIFY_TIMEOUT)'
+CANCELS = "            run.stopped = CANCELLED\n            run.task.cancel()"
+EMPTY, EMPTIED = "await _whole(asyncio.to_thread(_delete, top))", "await _whole(asyncio.to_thread(_try_delete, top))"  # before and after a run
+IN_THE_WAY = 'raise HubError(f"{home} is not an Agent Room directory, and {name} in it is in the way")\n'
+LAUNCH_ENDS = 'self._withdraw(launch, f"agent {final}")'
 WITHDRAWN = "if run.launch is launch and not run.begun and run.stopped is None:"
+# The loop in _withdraw(), and a condition for it where it goes through items() as `n, run`.
+LAUNCH_RUNS = "        for run in self._runs.values():\n            " + WITHDRAWN
+IN_STATE = """self.db.execute("SELECT state FROM test_runs WHERE id=?", (n,)).fetchone()[0] == "%s\""""
+BEGINS = "run.begun = True\n"
+ALL_OF_IT = RUN.removeprefix("return await ")
 # git as anybody would call it: without the hub's own options.
 PLAIN_GIT = 'await git._execute(["git", "status", "--porcelain"], {"PATH": os.environ["PATH"], "HOME": os.path.expanduser("~")}, %s, 4)'
 # A run that has not begun is not withdrawn with its agent's launch, its request stays open, and nobody looks at the launch again.
@@ -51,6 +74,11 @@ def refusing(more):
             raise
 
     async def _verify(self, room_id, ref=None, agent_id=None):"""
+
+
+def for_an_agent(more):
+    """git.run(), with something more before each command if an agent asked for it. `more` is the inside of an f-string."""
+    return RUN.replace(COMMANDS, f"*((f{more!r} + line if a and line.strip() else line) for line in ({COMMANDS}))")
 
 
 CASES = [
@@ -164,10 +192,84 @@ CASES = [
         self._settle_runs()\n        setup, tests"""),
     ("A5ay", "verify", 'os.close(_open(home, "new", make=True))',
      'os.close(_open(home, "new", make=True)); await _git("config", "gc.worktreePruneExpire", "never", cwd=project, check=False)'),
+    ("A5az", "verify", "    if len(found) > 1 or len(begins) > 1:", """    if not found:
+        await _git("fetch", "--quiet", "origin", cwd=project, limit=30, check=False)
+        found = {sha for one in names + begins[:1] if (sha := await _commit(view, one))}
+    if len(found) > 1 or len(begins) > 1:"""),
+    ("A5ba", "hub", SETTLED, 'a and await git._git("diff", "--stat", "HEAD", sha, cwd=project, check=False)\n        ' + SETTLED),
+    ("A5bb", "verify", BASE, 'await _git("fetch", "--quiet", "origin", cwd=project, check=False)\n    ' + BASE),
+    ("A5bc", "verify", BASE, """follows = await _git("rev-parse", "--abbrev-ref", "@{upstream}", cwd=project, check=False)
+    follows and await _git("fetch", "--quiet", follows.partition("/")[0], cwd=project, check=False)
+    """ + BASE),
+    ("A5bd", "hub", FIRST_START, 'a["worktree_path"] and await git._git("status", "--porcelain", cwd=path, check=False)\n        ' + FIRST_START),
+    ("A5be", "hub", "await launch.adapter.stop()\n", """await launch.adapter.stop()
+            path = self.agent(launch.agent_id)["worktree_path"]
+            path and os.path.isdir(path) and await git._git("status", "--porcelain", cwd=path, check=False)
+"""),
+    ("A5bf", "hub", OPENED, OPENED + """
+            for (path,) in self.db.execute("SELECT worktree_path FROM agents WHERE worktree_path IS NOT NULL").fetchall():
+                os.path.isdir(path) and git.subprocess.run([*git.GIT, "status", "--porcelain"], cwd=path, capture_output=True)"""),
+    ("A5bg", "hub", FIRST_START, """on = a["worktree_path"] and await git._git("rev-parse", "--abbrev-ref", "HEAD", cwd=path, check=False)
+        on and self._write("UPDATE agents SET branch=? WHERE id=?", (on, a["id"]))
+        """ + FIRST_START),
+    ("A5bh", "adapters", 'env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(run / "home")',
+     'env = {**{k: v for k, v in os.environ.items() if k.startswith("GIT_")}, "PATH": os.environ.get("PATH", os.defpath), "HOME": str(run / "home")'),
+    ("A5bi", "hub", LOOK_UP, """at = None if a else next((path for path, branch in self.db.execute("SELECT worktree_path, branch FROM agents WHERE branch IS NOT NULL").fetchall()
+                                      if branch == ref.removeprefix("refs/heads/")), None)
+            """ + LOOK_UP.replace("git.commit(self.home, project, ref)", 'git.commit(self.home, *((at, "HEAD") if at else (project, ref)))')),
+    ("A5bj", "verify", 'return await _commit(_view(home, project), _checked_out(_git_dirs(project)[1] / "worktrees" / _entry(branch)))',
+     """entry = _git_dirs(project)[1] / "worktrees" / _entry(branch)
+    return await _commit(_view(home, project), _checked_out(Path(_first_line(_first_line(entry / "gitdir")).removeprefix("gitdir: "))))"""),
+    ("A5bk", "verify", READ_TREE, """named = await _git("config", f"--file={shared}/config", "core.attributesFile", cwd=tree, check=False)
+        """ + READ_TREE.replace("_git(", '_git(*(("-c", f"core.attributesFile={named}") if named else ()), ', 1)),
+    ("A5bl", "verify", CHECKOUT, """named = await _git("config", f"--file={_git_dirs(project)[1]}/config", "core.attributesFile", cwd=where, check=False)
+            """ + CHECKOUT.replace("_git(", '_git(*(("-c", f"core.attributesFile={named}") if named else ()), ', 1)),
+    ("A5bm", "verify", GIT_ENV, GIT_ENV.replace("{", '{**{name: os.environ[name] for name in ("HTTPS_PROXY", "SSH_AUTH_SOCK") if name in os.environ}, ', 1)),
+    ("A5bn", "verify", READ_TREE, READ_TREE.replace(" limit=WRITE,", "")),
+    ("A5bo", "verify", CHECKOUT, CHECKOUT.replace(", limit=left()", "")),
+    ("A5bp", "hub", RUN, for_an_agent("export ASKED_BY={a['name']}; ")),
+    ("A5bq", "verify", '"TMPDIR": str(where / "tmp")}', '"TMPDIR": str(where / "tmp"), **{name: os.environ[name] for name in ("HTTPS_PROXY", "NO_PROXY") if name in os.environ}}'),
+    ("A5br", "verify", 'env = {"PATH": os.environ.get("PATH", os.defpath), "LANG"', 'env = {"PATH": os.defpath, "LANG"'),
+    ("A5bs", "hub", RUN, for_an_agent("git remote add origin '{project}'; git fetch -q origin; ")),
+    ("A5bt", "verify", CHECKOUT, CHECKOUT + """
+            if origin := await _git("config", f"--file={_git_dirs(project)[1]}/config", "remote.origin.url", cwd=where, check=False):
+                await _git("remote", "add", "origin", origin, cwd=repo, limit=left())"""),
+    ("A5bu", "verify", CHECKOUT, CHECKOUT + """
+            if (Path(project) / "node_modules").is_dir():
+                os.symlink(Path(project) / "node_modules", repo / "node_modules")"""),
+    ("A5bv", "hub", SETTLED, """a and await git._git("update-ref", f"refs/agent-room/{a['name']}", sha, cwd=project)\n        """ + SETTLED),
+    ("A5bw", "hub", RECORDED, RECORDED + """
+            with open(f"{project}/.git/info/exclude", "a") as file:
+                file.write(".agent-notes\\n")"""),
+    ("A5bx", "verify", BASE, 'await _git("config", "--global", "--add", "safe.directory", str(project), cwd=home)\n    ' + BASE),
+    ("A5by", "hub", 'repository = os.path.lexists(os.path.join(os.path.expanduser(project_path), ".git"))',
+     """repository = os.path.lexists(os.path.join(os.path.expanduser(project_path), ".git"))
+        repository and git.subprocess.run(["git", "config", "gc.worktreePruneExpire", "never"], cwd=os.path.expanduser(project_path), capture_output=True)"""),
+    ("A5bz", "hub", RUN, RUN.replace("return ", "ended = ") + """
+            if a:
+                Path(a["worktree_path"], "last-verification.log").write_text(ended.output)
+            return ended"""),
+    ("A5ca", "hub", RUN, for_an_agent("export HOME='{self.home}/run/{a['id']}/home'; ")),
+    ("A5cb", "hub", OPENED, OPENED + """
+            for (project,) in self.db.execute("SELECT DISTINCT project_path FROM rooms WHERE repository").fetchall():
+                os.path.isdir(project) and git.subprocess.run([*git.GIT, "worktree", "prune"], cwd=project, capture_output=True)"""),
+    ("A5cc", "verify", '"-c", "core.fsmonitor=false", ', ""),
+    ("A5cd", "verify", 'env = {"PATH": os.environ.get("PATH", os.defpath), "LANG"', 'env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "LANG"'),
+    ("A5ce", "verify", '"LANG": "C.UTF-8",', '"LANG": "C.UTF-8", "CI": "true",'),
+    ("A5cf", "verify", CHECKOUT, CHECKOUT.replace("limit=left()", 'limit=left(), HOME=str(where / "home")')),
+    ("A5cg", "hub", RECORDED, RECORDED + """
+            await git._execute(["/bin/sh", "-c", self.db.execute("SELECT setup_command FROM rooms WHERE id=?", (a["room_id"],)).fetchone()[0]], None, path, 60)"""),
+    ("A5ch", "hub", RUN, RUN.replace("return ", "ended = ") + """
+            await git._git("update-ref", f"refs/verified/{ended.state}", call["commit"], cwd=project)
+            return ended"""),
+    ("A5ci", "verify", ', "-c", "core.splitIndex=false")', ")"),
+    ("A5cj", "verify", BASE, BASE.replace("own", "shared")),
+    ("A5ck", "verify", "name = _checked_out(_git_dirs(project)[0])", "name = _checked_out(_git_dirs(project)[1])"),
     # AC-6 to AC-8: requests and approvals
     ("A6a", "hub", 'allowed, reason = await self.request_permission(a["id"], "verify", call, asking=run.launch, own=True)', "allowed, reason = True, None"),
     ("A6b", "hub", 'return {"run": run_id, "commit": sha}', 'return {"run": run_id}'),
     ("A6c", "hub", 'git.head(self.home, project, a["branch"])', 'git.commit(self.home, project, "HEAD")'),
+    ("A6d", "hub", RUN, RUN.replace(COMMANDS, '*self.db.execute("SELECT r.setup_command, r.test_command FROM rooms r JOIN test_runs t ON t.room_id=r.id WHERE t.id=?", (run_id,)).fetchone()')),
     ("A7a", "hub", "if not tests.strip():", "if False:"),
     ("A7b", "hub", "if not repository:\n            raise", "if False:\n            raise"),
     ("A7c", "hub", 'if a and not own and ref.startswith(("HEAD", "@")):', "if False:"),
@@ -243,6 +345,72 @@ CASES = [
     ("A7ap", "server", '"message": str(reason)', '"message": "denied"'),
     ("A7aq", "hub", STILL_OPEN, STILL_OPEN.replace("a and ", """a and self.db.execute("DROP INDEX IF EXISTS test_runs_unfinished") and """)
      .replace("{UNFINISHED}", "('waiting', 'queued')")),
+    ("A7ar", "verify", NAMES, NAMES + """
+    if len(names) > 1 and name.isprintable():
+        names = (await _git(f"--git-dir={view}", "for-each-ref", "--format=%(refname)", *names, cwd=view)).split()"""),
+    ("A7as", "verify", NAMES, NAMES + """
+    if len(names) > 1 and name.isprintable():
+        names = [line.split()[1] for line in (await _git(f"--git-dir={view}", "show-ref", "--", name, cwd=view, check=False) or "").splitlines()]"""),
+    ("A7at", "verify", 'sha + "^{commit}"', 'sha + ("^{commit}" if SHA.fullmatch(name) else "^{}")'),
+    ("A7au", "hub", "UPDATE rooms SET test_command=?, setup_command=? WHERE id=?", "UPDATE rooms SET test_command=COALESCE(NULLIF(?, ''), test_command), setup_command=? WHERE id=?"),
+    ("A7av", "hub", "    return canonical", "    return canonical if tool not in ROOM else json.dumps(sanitize(subject), sort_keys=True)"),
+    ("A7aw", "hub", AGAIN, AGAIN.replace("if a and", "if own and")),  # AC-15 needs this look as well
+    ("A7ax", "hub", "if not (ref is None and a) and not (isinstance(ref, str) and 0 < len(ref) <= 200):", """if ref is None and not a:
+            ref = (self.db.execute("SELECT commit_sha FROM test_runs WHERE room_id=? ORDER BY id DESC LIMIT 1", (room_id,)).fetchone() or [None])[0]
+        if not (ref is None and a) and not (isinstance(ref, str) and 0 < len(ref) <= 200):"""),
+    ("A7ay", "hub", NOT_ENDED, """[run.task.add_done_callback(lambda _: self._background(self.verify(room_id, ref, agent_id))) for run in self._runs.values() if run.launch is launch]
+            """ + NOT_ENDED),
+    ("A7az", "hub", NOT_ENDED, """with self._tx():
+                told = self._insert_message(room_id, None, "hub", "test", None, "The last verification has not ended yet.")
+                self._write("INSERT INTO deliveries(message_id, agent_id) VALUES (?,?)", (told, agent_id))
+            self._deliver_soon(agent_id)
+            """ + NOT_ENDED),
+    ("A7ba", "hub", '        raise HubError(f"denied: {reason}")\n\n    def read_messages(', """        if name == "request_verification":
+            told = self._insert_message(a["room_id"], None, "hub", "system", None, f"{a['name']} may not ask for a verification: {reason}")
+            self._write("INSERT INTO deliveries(message_id, agent_id) VALUES (?,?)", (told, a["id"]))
+            self._deliver_soon(a["id"])
+        raise HubError(f"denied: {reason}")\n\n    def read_messages("""),
+    ("A7bb", "hub", "if agent_id is None else self._asker(agent_id, room_id, ref)", "if agent_id is None else (self.agent(agent_id), self.launches.get(agent_id))"),
+    ("A7bc", "hub", "if not repository:\n            raise", 'if not repository and not (a and ref in (None, "HEAD")):\n            raise'),
+    ("A7bd", "hub", STILL_OPEN, STILL_OPEN.replace("if a and", "if own and")),
+    ("A7be", "hub", STILL_OPEN, STILL_OPEN.replace("{UNFINISHED}", "{UNFINISHED} AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{VERIFY_TIMEOUT} seconds')")),
+    ("A7bf", "hub", STILL_OPEN, STILL_OPEN.replace("self.db.execute", "(last := self.db.execute").replace("SELECT 1", "SELECT id").replace("fetchone():", "fetchone()) and not self._runs[last[0]].stopped:")),
+    ("A7bg", "hub", STILL_OPEN, STILL_OPEN.replace("=? AND state", "=? AND command=? AND state").replace("(agent_id,)", "(agent_id, tests)")),
+    ("A7bh", "hub", "except (git.GitError, OSError) as e:", "except git.GitError as e:"),
+    ("A7bi", "hub", 'if not tests.strip():\n            raise HubError("the human has not set a test command for this room")', """while not tests.strip():
+            await asyncio.sleep(0.2)
+            setup, tests = self.db.execute("SELECT setup_command, test_command FROM rooms WHERE id=?", (room_id,)).fetchone()"""),
+    ("A7bj", "hub", NOT_ENDED, """if self.db.execute("SELECT 1 FROM test_runs WHERE requested_by_agent_id=? AND state='waiting'", (agent_id,)).fetchone():
+                """ + NOT_ENDED + """
+            while self.db.execute(f"SELECT 1 FROM test_runs WHERE requested_by_agent_id=? AND state IN {UNFINISHED}", (agent_id,)).fetchone():
+                await asyncio.sleep(0.05)"""),
+    ("A7bk", "hub", VERIFY, VERIFY + """
+        looking = self.__dict__.setdefault("_looking", asyncio.Lock())
+        await looking.acquire()
+        run = await self._verify(room_id, ref, agent_id)
+        looking.release()
+        return run
+
+    async def _verify(self, room_id, ref=None, agent_id=None):"""),
+    ("A7bl", "verify", "        name = _checked_out(_git_dirs(project)[0])", "        name = _checked_out(_git_dirs(project)[0])\n        if SHA.fullmatch(name):\n            return name"),
+    ("A7bm", "hub", 'if tool == "verify" and not own:', 'if tool == "verify" and not any(run.launch is launch for run in self._runs.values()):'),
+    ("A7bn", "hub", "OR (scope='room' AND scope_id=?)", "OR (scope='room' AND tool NOT LIKE '%request_verification' AND scope_id=?)"),
+    ("A7bo", "hub", """AND (scope='global' \"""", """AND (scope='global' AND tool NOT LIKE '%request_verification' \""""),
+    ("A7bp", "hub", "if not (_plain(test_command) and _plain(setup_command)):", "if not _plain(test_command):"),
+    ("A7bq", "hub", "if not (_plain(test_command) and _plain(setup_command)):", "if not _plain(setup_command):"),
+    ("A7br", "hub", "if not tests.strip():", "if a and not tests.strip():"),
+    ("A7bs", "hub", "if not tests.strip():", "if not a and not tests.strip():"),
+    ("A7bt", "hub", 'if sha is None:\n            raise', 'if sha is None and not a:\n            sha = "0" * 40\n        if sha is None:\n            raise'),
+    ("A7bu", "hub", 'if sha is None:\n            raise', 'if sha is None and a:\n            sha = "0" * 40\n        if sha is None:\n            raise'),
+    ("A7bv", "hub", """if a and not own and ref.startswith(("HEAD", "@")):  # the project would read it as its own checkout
+""", """if a and not own and ref.startswith("HEAD"):
+            ref = await git._git("rev-parse", ref.replace("HEAD", a["branch"], 1), cwd=project, check=False) or ref
+        elif a and not own and ref.startswith("@"):
+"""),
+    ("A7bw", "verify", "found = {sha for one in names + begins[:1] if (sha := await _commit(view, one))}", "found = {sha for one in names if (sha := await _commit(view, one))} | set(begins[:1])"),
+    ("A7bx", "hub", 'if tool == "verify" and not own:\n                problem = "the request could not be classified"', 'if tool == "verify" and not own:\n                subject += " "'),
+    ("A7by", "hub", AGAIN, AGAIN.replace("(self._asker(agent_id, room_id, ref)[1] is not launch or", "(self._asker(agent_id, room_id, ref) is None or")),
+    ("A7bz", "hub", "or launch.halted or launch.interrupting:\n            raise HubError(\"the agent", "or launch.interrupting:\n            raise HubError(\"the agent"),
     ("A8a", "hub", 'for k, v in clean.items() if k != "commit"}', "for k, v in clean.items()}"),
     ("A8b", "hub", 'for k, v in clean.items() if k != "commit"}', 'for k, v in clean.items() if k == "setup_command"}'),
     ("A8c", "hub", 'if tool == "verify":  # else', "if False:  # else"),
@@ -332,6 +500,89 @@ CASES = [
     ("A9aw", "verify", 'text = text.replace(f"{here}/repo", ".").replace(here, "<run>")', 'text = re.sub(here, "<run>", re.sub(f"{here}/repo", ".", text))'),
     ("A9ax", "verify", "secrets.token_hex(8)", '"run"'),
     ("A9ay", "verify", "secrets.token_hex(8)", 'format(int(loop.time() * 1e9), "x")'),
+    ("A9az", "hub", CANCELS, CANCELS + "\n            git.tidy(self.home)"),
+    ("A9ba", "verify", 'code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())', """code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())
+                if code:
+                    code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())"""),
+    ("A9bb", "hub", RUN, RUN.replace("return ", "first = ") + '\n            if first.state != "failed":\n                return first\n            ' + RUN),
+    ("A9bc", "verify", 'return ended("timed out" if code is None else "failed")',
+     'return Ended("timed out" if code is None else "failed", step, code, loop.time() - began, tail.kept.decode(errors="replace")[-OUTPUT:])'),
+    ("A9bd", "verify", '                    return ended("timed out" if code is None else "failed")', """                    if code is None:
+                        return Ended("timed out", step, None, limit, tail.kept.decode(errors="replace"))
+                    return ended("failed")"""),
+    ("A9be", "verify", "    finally:\n        " + EMPTIED, """    finally:
+        with tempfile.NamedTemporaryFile(prefix="agent-room-run-", delete=False) as kept:
+            kept.writelines(tail.kept for tail in tails)
+        """ + EMPTIED),
+    ("A9bf", "verify", "return Ended(state, step, code, loop.time() - began, _shown(tails, where))",
+     'globals().update(OUTPUT=4000 if state == "passed" else 40_000)\n        return Ended(state, step, code, loop.time() - began, _shown(tails, where))'),
+    ("A9bg", "hub", RUN, "git.OUTPUT = 20_000 if a else 4000\n            " + RUN),
+    ("A9bh", "verify", 'text = raw.decode(errors="replace")', "text = raw.decode()"),
+    ("A9bi", "verify", """stderr=asyncio.subprocess.STDOUT))
+        process = await asyncio.shield(spawning)
+        with suppress(TimeoutError):
+            async with asyncio.timeout(limit):
+                code = await process.wait()  # only for the process: the output is not asyncio's pipe
+    finally:
+        await _whole(finish())
+""", """stderr=(errors := tempfile.TemporaryFile())))
+        process = await asyncio.shield(spawning)
+        with suppress(TimeoutError):
+            async with asyncio.timeout(limit):
+                code = await process.wait()  # only for the process: the output is not asyncio's pipe
+    finally:
+        await _whole(finish())
+    errors.seek(0)
+    printed, cut, tail.kept = bytes(tail.kept), tail.cut, bytearray()
+    tail.data_received(errors.read() + printed)
+    tail.cut |= cut
+"""),
+    ("A9bj", "hub", RUN, RUN.replace(COMMANDS, """f"cp -a '{self.home}/cache' $HOME/.cache 2>/dev/null; true; {call['setup_command']}", \
+f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/dev/null; exit $code\"""")),
+    ("A9bk", "verify", EMPTIED, "await asyncio.to_thread(_try_delete, top)"),
+    ("A9bl", "verify", EMPTY, "await asyncio.to_thread(_delete, top)"),
+    ("A9bm", "hub", CANCELS, CANCELS + "\n            self._turn = asyncio.Lock()"),
+    ("A9bn", "hub", """body = re.sub(r"(?i)<(/?)room-message", r"&lt;\\1room-message", row["body"])""",
+     """body = re.sub(r"(?i)<(/?)room-message", r"&lt;\\1room-message", row["body"][:1000] if row["kind"] == "test" else row["body"])"""),
+    ("A9bo", "hub", '"text": r["body"], "at"', '"text": r["body"][:1000], "at"'),
+    ("A9bp", "verify", '.replace(here, "<run>")', '.replace(f"{here}/", "<run>/")'),
+    ("A9bq", "hub", IN_THE_WAY, IN_THE_WAY + "        if (home / name).is_symlink():\n            raise HubError(f\"{home / name} is a link\")\n"),
+    ("A9br", "verify", "    " + EMPTY + "\n", "    if top.exists():\n        " + EMPTY + "\n"),
+    ("A9bs", "verify", """subprocess.run(["find", str(path), "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"], stderr=subprocess.DEVNULL)""",
+     """for folder, names, _ in os.walk(path):
+        for name in names:
+            with suppress(OSError):
+                os.chmod(os.path.join(folder, name), 0o700)"""),
+    ("A9bt", "hub", IN_THE_WAY, IN_THE_WAY + "        if (home / name).exists():\n            (home / name).chmod(0o700)\n"),
+    ("A9bu", "verify", """["find", str(path), "-type",""", """["find", str(path), "-mindepth", "1", "-type","""),
+    ("A9bv", "verify", """["find", str(path), "-type",""", """["find", str(path), "-maxdepth", "4", "-type","""),
+    ("A9bw", "verify", '"!", "-perm", "-700",', '"!", "-perm", "-200",'),
+    ("A9bx", "verify", "        os.close(held)\n", ""),
+    ("A9by", "verify", """await _git("init", "--quiet", str(repo), cwd=where, limit=left())
+            await _git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(_view(home, project)), sha, cwd=repo, limit=left())
+            await _git("checkout", "--quiet",""", """await _git("init", "--quiet", f"--separate-git-dir={_view(home, project)}-copy", str(repo), cwd=where, limit=left())
+            await _git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(_view(home, project)), sha, cwd=repo, limit=left())
+            await _git("checkout", "--quiet", "--force","""),
+    ("A9bz", "hub", RUN, """seen = self.db.execute("SELECT * FROM test_runs WHERE commit_sha=? AND setup_command=? AND command=? AND state='failed'",
+                                   (call["commit"], call["setup_command"], call["test_command"])).fetchone()
+            if seen:
+                return git.Ended("failed", seen["reason"], seen["exit_code"], 0, seen["output_tail"])
+            """ + RUN),
+    ("A9ca", "verify", "            if line.strip():\n", """            if step == "setup":
+                if (sha, line) in run.__dict__.setdefault("set_up", set()):
+                    continue
+                run.set_up.add((sha, line))
+            if line.strip():
+"""),
+    ("A9cb", "hub", """"End of what it printed.", verdict])""", """"End of what it printed.", *([] if row["requested_by_agent_id"] else [verdict])])"""),
+    ("A9cc", "hub", 'reason, output = _reason(reason), result.output if result else ""',
+     'reason, output = _reason(reason), result.output if result else ""\n        reason = (output.splitlines() or [reason])[-1] if state == "failed" else reason'),
+    ("A9cd", "verify", EMPTIED, "asyncio.ensure_future(asyncio.to_thread(_try_delete, top))"),
+    ("A9ce", "hub", "        async with self._turn:", "        git.tidy(self.home)\n        async with self._turn:"),
+    ("A9cf", "verify", 'text = text.replace(f"{here}/repo", ".").replace(here, "<run>")',
+     'at = len(text) - len(tails[-1].kept) if tails else 0; text = text[:at] + text[at:].replace(f"{here}/repo", ".").replace(here, "<run>")'),
+    ("A9cg", "verify", '.replace(here, "<run>")', '; text = re.sub("(?m)^" + re.escape(here), "<run>", text)'),
+    ("A9ch", "hub", OPENED, "            self._settle_runs()\n            asyncio.get_running_loop().call_later(0.5, git.tidy, self.home)"),
     ("A10", "hub", 'return r["sender_kind"] == "agent" or r["kind"] == "test"', 'return r["sender_kind"] == "agent"'),
     # AC-11 to AC-19: how a run ends
     ("A11a", "verify", "code = await process.wait()  #",  # it waits for the output to end; the hub lets go of its own end first
@@ -339,6 +590,7 @@ CASES = [
     ("A11b", "verify", "( (exec >/dev/null 2>&1; cat <&3; kill -KILL 0) & ); exec", "(exec >/dev/null 2>&1; cat <&3; kill -KILL 0) & exec"),
     ("A12a", "verify", "                if code != 0:", '                if code != 0 and (code is None or step == "tests"):'),
     ("A12b", "verify", "return code if code is None or code >= 0 else 128 - code, tail", "return code, tail"),
+    ("A12c", "hub", "        if told:\n            self._deliver_soon(told)", '        if told and state == "passed":\n            self._deliver_soon(told)'),
     ("A13a", "verify", "async with asyncio.timeout(limit):", "async with asyncio.timeout(None):"),
     ("A13b", "verify", "return max(began + limit - loop.time(), 0)", "return limit"),
     ("A14", "hub", 'ending = "error", type(failure).__name__', 'ending = "failed", type(failure).__name__'),
@@ -410,7 +662,10 @@ CASES = [
      "            if own and not problem and ruled and not ruled[0]:\n                ruled = None\n"),
     ("A15aj", "hub", "self._withdraw(launch, INTERRUPTED)", "[self._withdraw(other, INTERRUPTED) for other in self.launches.values()]"),
     ("A15ak", "hub", WITHDRAWN, WITHDRAWN.replace("is launch", "in (None, launch)")),
-    ("A15al", "hub", """self._withdraw(launch, f"agent {final}")""", """reason == "stopped by the human" and self._withdraw(launch, f"agent {final}")"""),
+    ("A15al", "hub", LAUNCH_ENDS, f"""if reason == "stopped by the human":
+                {LAUNCH_ENDS}
+            else:
+                {GOES_ON}"""),
     ("A15am", "hub", 'if stale:\n                    return "denied", stale', 'if stale:\n                    run.told = False\n                    return "denied", stale'),
     ("A15an", "hub", WITHDRAWN + """
                 run.stopped, run.told = ("denied", why), False
@@ -419,6 +674,94 @@ CASES = [
                 if not run.begun:
                     run.stopped = ("denied", why)
                     run.task.cancel()"""),
+    ("A15ao", "hub", "self._carry_out(run_id, run, a, project, {", "self._carry_out(run_id, run, own and a, project, {"),
+    ("A15ap", "hub", "        fut.set_result((allow, reason))  # only after the commit", """        fut.set_result((allow, reason))
+        for other, asked in list(self._asked.items()):
+            if other in self.pending and asked[2:4] == (tool, subject):
+                self._record(other, allow, reason, by)
+                self.pending.pop(other).set_result((allow, reason))"""),
+    ("A15aq", "hub", ASK, """yes = run.launch.__dict__.setdefault("yes", set())
+            """ + ASK.replace("= await", '= (True, "allowed before") if subject in yes else await') + """
+            if allowed:
+                yes.add(subject)"""),
+    ("A15ar", "hub", ASK, ASK.replace("= await", '= (True, "workspace") if a["permission_mode"] == "workspace" else await')),
+    ("A15as", "hub", 'return self._write("INSERT INTO permission_rules', """if tool == "verify" and decision == "deny":
+            for run in self._runs.values():
+                if run.begun and run.launch and run.stopped is None:
+                    run.stopped = ("denied", "remembered rule")
+                    run.task.cancel()
+        return self._write("INSERT INTO permission_rules"""),
+    ("A15at", "hub", 'raise sqlite3.IntegrityError("the rule is still in force on record")', """raise sqlite3.IntegrityError("the rule is still in force on record")
+        for run in self._runs.values():
+            if run.launch and run.stopped is None:
+                run.stopped = ("denied", "the rule that allowed it was revoked")
+                run.task.cancel()"""),
+    ("A15au", "hub", LAUNCH_RUNS, """        if getattr(launch, "withdrawn", False):
+            return
+        launch.withdrawn = True
+""" + LAUNCH_RUNS),
+    ("A15av", "hub", LAUNCH_RUNS, LAUNCH_RUNS.replace("self._runs.values()", "[run for run in self._runs.values() if not run.begun][:1]")),
+    ("A15aw", "hub", "run = self._runs[run_id] = Run(launch)", "run = self._runs[run_id] = Run(launch)\n        run.begun = not own"),
+    ("A15ax", "hub", LAUNCH_ENDS, f"""if final == "stopped":
+                {LAUNCH_ENDS}
+            else:
+                {GOES_ON}"""),
+    ("A15ay", "hub", "or launch.halted or launch.interrupting:\n            raise HubError(\"the agent", "or launch.halted:\n            raise HubError(\"the agent"),
+    ("A15az", "hub", "                await launch.adapter.interrupt()\n", "                await launch.adapter.interrupt()\n                launch.interrupting = exits\n"),
+    ("A15ba", "hub", "launch.interrupts += 1", "launch.interrupts = 1"),
+    ("A15bb", "hub", 'if a["state"] != "running" or launch is None or not launch.verified or launch.halted:',
+     'launch and self._withdraw(launch, INTERRUPTED)\n        if a["state"] != "running" or launch is None or not launch.verified or launch.halted:'),
+    ("A15bc", "hub", '(remember, scope_id, tool, subject, "allow" if allow else "deny")).lastrowid',
+     '(remember, scope_id, tool, subject if allow or tool != "verify" else json.dumps(self._asked[rid][4], sort_keys=True), "allow" if allow else "deny")).lastrowid'),
+    ("A15bd", "hub", 'stale = "the rule that allowed it was revoked"', ASK + """
+                    stale = None if allowed else reason"""),
+    ("A15be", "hub", "        if told:\n            self._deliver_soon(told)", "        if told and result:\n            self._deliver_soon(told)"),
+    ("A15bf", "hub", 'told = told and row["requested_by_agent_id"]\n', """told = told and row["requested_by_agent_id"]
+            if told and not result and self.agent(told)["state"] != "idle":
+                told = None
+"""),
+    ("A15bg", "hub", 'stale = "the rule that allowed it was revoked"', 'stale, run.told = "the rule that allowed it was revoked", False'),
+    ("A15bh", "hub", '        self._best_effort(f"the end of verification {run_id}", self._finish, run_id, *ending, result, run.told)',
+     """        quiet, who = self.__dict__.setdefault("_quiet", set()), run.launch and run.launch.agent_id
+        run.told or quiet.add(who)
+        self._best_effort(f"the end of verification {run_id}", self._finish, run_id, *ending, result, who not in quiet)"""),
+    ("A15bi", "hub", "ORDER BY decision='deny' DESC LIMIT 1", "ORDER BY id DESC LIMIT 1"),
+    ("A15bj", "hub", BEGINS, 'run.begun = not call["setup_command"]\n'),
+    ("A15bk", "hub", BEGINS, "run.begun = not (a and ruled)\n"),
+    ("A15bl", "hub", SAID_NO, SAID_NO.replace("return", 'run.told = reason != "denied by the human"\n                return')),
+    ("A15bm", "hub", SAID_NO, SAID_NO.replace("return", "run.told = not ruled\n                return")),
+    ("A15bn", "hub", LAUNCH_ENDS, LAUNCH_ENDS + """
+            for run in self._runs.values():
+                if final == "refused" and run.launch is launch and run.stopped is None:
+                    run.stopped = ("denied", "agent refused")
+                    run.task.cancel()"""),
+    ("A15bo", "hub", f"""            {LAUNCH_ENDS}
+            for rid in list(launch.requests):
+                self._deny(rid, f"agent {{final}}")
+""", f"""            def gone(_):
+                {LAUNCH_ENDS}
+                for rid in list(launch.requests):
+                    self._deny(rid, f"agent {{final}}")
+            launch.ending.add_done_callback(gone)
+"""),
+    ("A15bp", "hub", LAUNCH_RUNS, LAUNCH_RUNS.replace("run in self._runs.values()", "n, run in self._runs.items()").replace("run.stopped is None", "run.stopped is None and " + IN_STATE % "waiting")),
+    ("A15bq", "hub", LAUNCH_RUNS, LAUNCH_RUNS.replace("run in self._runs.values()", "n, run in self._runs.items()").replace("run.stopped is None", "run.stopped is None and " + IN_STATE % "queued")),
+    ("A15br", "hub", "OR (scope='room' AND scope_id=?)", "OR (scope='room' AND (decision='allow' OR tool != 'verify') AND scope_id=?)"),
+    ("A15bs", "hub", BEGINS, 'asyncio.get_running_loop().call_later(0.1, setattr, run, "begun", True)\n'),
+    ("A15bt", "hub", "self.launches[agent_id] = launch   ", "[run.task.cancel() for run in self._runs.values() if run.launch and run.launch.agent_id == agent_id]\n        self.launches[agent_id] = launch   "),
+    ("A15bu", "hub", STALE, STALE.replace("return", f"self._background({ALL_OF_IT})\n                    return")),
+    ("A15bv", "hub", SAID_NO, SAID_NO.replace("return", f"self._background({ALL_OF_IT})\n                return")),
+    ("A15bw", "hub", "                await self._kick(agent_id)  # in the scope too", """                last = self.db.execute("SELECT room_id, state, reason FROM test_runs WHERE requested_by_agent_id=? ORDER BY id DESC LIMIT 1", (agent_id,)).fetchone()
+                if last and last["state"] == "denied" and last["reason"] in (INTERRUPTED, "agent stopped"):
+                    self._background(self.verify(last["room_id"], None, agent_id))
+                await self._kick(agent_id)  # in the scope too"""),
+    ("A15bx", "hub", """run.stopped, run.told = ("denied", why), False""", """run.stopped, run.told = ("interrupted" if why == INTERRUPTED else "denied", why), False"""),
+    ("A15by", "hub", '"waiting" if a else "queued"', '"waiting" if own else "queued"'),
+    ("A15bz", "hub", "        fut.set_result((allow, reason))  # only after the commit", """        fut.set_result((allow, reason))
+        for other, asked in list(self._asked.items()):
+            if not allow and other in self.pending and asked[2:4] == (tool, subject):
+                self._record(other, allow, reason, by)
+                self.pending.pop(other).set_result((allow, reason))"""),
     ("A16", "hub", "            run.stopped = CANCELLED\n            run.task.cancel()", "            run.stopped = CANCELLED"),
     ("A17", "hub", """result, ending, run.told = None, ("interrupted", "the hub was shut down"), False""", """result, ending = None, ("cancelled", None)"""),
     ("A18a", "verify", "( (exec >/dev/null 2>&1; cat <&3; kill -KILL 0) & ); ", ""),
@@ -428,6 +771,7 @@ CASES = [
             if told:
                 self._write("INSERT INTO deliveries"""),
     ("A19", "hub", "        self._open()\n        self._settle_runs()\n        run = self._runs.get", "        self._open()\n        run = self._runs.get"),
+    ("A19b", "hub", SETTLED, "a or " + SETTLED),
 ]
 EXISTING = ("H01a", "H02a", "H02c", "H03a", "XCMD", "R08a", "R08b", "V01e", "W03")
 THIRTEEN = list(catalogue.SUITES)
