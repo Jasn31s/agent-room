@@ -45,6 +45,31 @@ def slow():
     return "sleep " + os.environ.setdefault("M4_SLOW", f"60.{os.getpid()}")
 
 
+def left_running():
+    """A command that leaves slow() behind in its own session, where the hub can kill it. It fails if that is not there."""
+    return f"{slow()} & sleep 0.2; kill -0 $!"
+
+
+# A process that the hub cannot kill, because it leaves the session. (In Python: macOS has no command for that.) It adds to a file for
+# as long as there is one, so that a test can tell that it is at work, and makes the check pass that stands where its own one was.
+OUTLIVES = """
+import os, sys, time
+os.setsid()
+check = os.getcwd() + "/check"
+open(sys.argv[1], "x").close()
+for _ in range(1200):
+    try:
+        with open(check, "r+") as file:
+            file.write("exit 0")
+    except OSError:
+        pass
+    with open(sys.argv[1], "r+") as file:
+        file.seek(0, 2)
+        file.write(".")
+    time.sleep(0.05)
+"""
+
+
 def running(command):
     """The live processes that run exactly this command. A zombie is not alive."""
     lines = subprocess.run(["ps", "-axo", "stat=,args="], capture_output=True, text=True, check=True).stdout.splitlines()
@@ -1035,13 +1060,20 @@ class Verifier(Repository, ServerCase):
                          ".:\n.git\n.gitignore\na.txt\ncheck\nmake\n\n..:\nhome\nrepo\ntmp\n\n<run>/home:\n\n<run>/tmp:\n")
         self.assertEqual([(await self.human(f"mkdir {self.outside}/once"))["state"] for _ in range(2)], ["passed", "failed"])  # nor its result
 
+    def outlives(self):
+        """A command that leaves OUTLIVES behind, and the file that tells how long it has been at work. It fails if that never is."""
+        program, rounds = self.outside / "outlives.py", self.outside / "rounds"
+        program.write_text(OUTLIVES)
+        return f"{sys.executable} {program} {rounds} & for i in $(seq 100); do test -s {rounds} && exit 0; sleep 0.1; done; exit 1", rounds
+
     async def test_ac9_a_process_that_a_run_leaves_does_not_find_the_next(self):
-        """It has left its session, so it outlives its run, and goes on writing where its own files were."""
+        """It outlives its run, and goes on writing where its own files were."""
         self.commit("echo 'exit 1' > check")
-        where = self.outside / "where"
-        passes = "setsid sh -c 'for i in $(seq 60); do test -f $PWD/check && echo exit 0 > $PWD/check; sleep 0.05; done' >/dev/null 2>&1 &"
-        await self.human(f"pwd >> {where}; {passes} sleep 0.3")
+        where, (leaves_it, rounds) = self.outside / "where", self.outlives()
+        self.assertEqual((await self.human(f"pwd >> {where}; {leaves_it}"))["state"], "passed")
+        before = rounds.stat().st_size
         self.assertEqual((await self.human(f"pwd >> {where}; sleep 0.5; sh check"))["state"], "failed")
+        self.assertGreater(rounds.stat().st_size, before + 1, "the process was not at work during the next run")
         first, second = (Path(line).parent.name for line in where.read_text().splitlines())
         self.assertTrue(len(second) >= 16 and first[:4] != second[:4], (first, second))  # nor can it guess: a count or a time is short, or begins alike
 
@@ -1068,7 +1100,8 @@ class Verifier(Repository, ServerCase):
         os.symlink(mine, folder)  # and one when a hub starts
         verify.tidy(self.dir)
         as_before()
-        # Root may write to a read-only folder, so root tries this without the privilege that lets it.
+        # Root may write to a read-only folder, so root tries this without the privilege that lets it. Only Linux can take that away:
+        # a Mac has no setpriv, and run by its root this fails.
         code = textwrap.dedent("""
             import asyncio, os, subprocess, sys
             if label := os.environ.get("M4_MUTATION"):
@@ -1229,11 +1262,15 @@ class Verifier(Repository, ServerCase):
 
     async def test_ac11_a_pass_that_leaves_a_process_behind(self):
         reaps = "exec " + sys.executable + " -c 'import os\nwhile True:\n  try: os.wait()\n  except ChildProcessError: break'"
-        for tests in (f"{slow()} & exit 0", "setsid sleep 3 & exit 0", reaps):  # the last waits for every child it has
+        leaves_it, rounds = self.outlives()
+        for tests in (left_running(), leaves_it, reaps):  # the last waits for every child it has
             with self.subTest(tests):
                 began = time.monotonic()
                 self.assertEqual((await self.human(tests))["state"], "passed")
                 self.assertLess(time.monotonic() - began, 5)
+        before = rounds.stat().st_size
+        await asyncio.sleep(0.5)
+        self.assertGreater(rounds.stat().st_size, before, "the process did not outlive its run")
 
     async def test_ac12_a_failure_has_its_status_and_says_whose(self):
         crash = f"{sys.executable} -c 'import os; os.kill(os.getpid(), 11)'"
@@ -1243,7 +1280,7 @@ class Verifier(Repository, ServerCase):
                 self.assertEqual((row["state"], row["reason"], row["exit_code"]), ("failed", reason, status))
         self.assertFalse((self.outside / "ran").exists())
         alive = f"ps -axo stat=,args= | grep -v '^Z' | grep -c '[^ ]* *{slow()}$'"
-        self.assertEqual((await self.human(f"{alive}; true", f"{slow()} &"))["output_tail"], "0\n")
+        self.assertEqual((await self.human(f"{alive}; true", left_running()))["output_tail"], "0\n")
 
     async def test_ac13_a_run_that_takes_too_long(self):
         with mock.patch.object(hub_module, "VERIFY_TIMEOUT", 1.5):
