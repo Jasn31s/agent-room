@@ -109,7 +109,7 @@ aside .small { margin: 0 10px; }
 main { flex: 999 1 560px; min-width: 0; height: 100vh; display: flex; flex-direction: column; }
 header { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-height: 56px; padding: 12px 16px 6px 24px; }
 #path { flex: 1; min-width: 0; font-size: 13px; color: var(--faint); }
-#log { position: relative; flex: 1 1 0; min-height: 150px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; display: flex; flex-direction: column; mask-image: linear-gradient(transparent, #000 20px, #000 calc(100% - 20px), transparent); }
+#log { position: relative; container: conversation / inline-size; flex: 1 1 0; min-height: 150px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; display: flex; flex-direction: column; mask-image: linear-gradient(transparent, #000 20px, #000 calc(100% - 20px), transparent); }
 main:has(#queue:not([hidden])) #log { min-height: 112px; }  /* that line takes its room from here, and never from the request below it */
 #log:focus-visible, #strips:focus-visible { outline-offset: -3px; }
 .column { flex: none; width: 100%; max-width: 768px; margin: auto auto 0; padding: 22px 24px 26px; font-size: 15px; line-height: 23px; }
@@ -134,17 +134,18 @@ main:has(#queue:not([hidden])) #log { min-height: 112px; }  /* that line takes i
 .entry { display: flex; align-items: center; gap: 8px; min-height: 28px; padding-left: 44px; overflow: hidden; font-size: 13px; line-height: 18px; color: var(--dim); white-space: nowrap; }
 .entry .icon { width: 14px; height: 14px; stroke-width: 2; }
 .entry > * { flex: none; }
-.entry > :is(.who, code, q, .why) { overflow: hidden; text-overflow: ellipsis; }
-.entry > :is(.who, .tool) { flex: 0 1 auto; min-width: 1em; }
+.entry > :is(.who, .from, code, q, .why) { overflow: hidden; text-overflow: ellipsis; }
+.entry > :is(.who, .from, .tool) { flex: 0 1 auto; min-width: 1em; }
 .entry > :is(code, q) { color: var(--ink); }
 .entry > :is(code, q):not(.tool) { flex: 0 10000 auto; min-width: 4ch; }
 .entry > .why { flex: 0 100000000 auto; }
-@media (max-width: 640px) { .entry { flex-wrap: wrap; gap: 0 8px; padding-block: 5px; } }  /* no room for who decided on the same line */
+@container conversation (max-width: 640px) { .entry { flex-wrap: wrap; gap: 0 8px; padding-block: 5px; } }  /* no room for who decided on the same line */
 summary { display: flex; align-items: center; gap: 6px; width: fit-content; min-height: 28px; padding: 4px 8px; border-radius: 8px; font-size: 13px; line-height: 18px; color: var(--dim); cursor: pointer; }
 summary::-webkit-details-marker { display: none; }
 summary:hover { background: var(--hover); }
 summary .icon { width: 12px; height: 12px; stroke-width: 2.4; }
 [open] > summary .icon { transform: rotate(90deg); }
+.reasoning { scroll-margin-block: 22px 26px; }  /* clear of the edges, which fade */
 .reasoning summary { margin-left: -8px; }
 .reasoning dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 6px 12px; margin-top: 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--code); font-size: 13.5px; line-height: 20px; }
 .reasoning dt { color: var(--dim); }

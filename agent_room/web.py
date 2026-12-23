@@ -47,6 +47,7 @@ POLL = 0.2  # seconds between two looks at whether anything changed
 DECISIONS = 50
 LINE = ("id", "agent", "seat", "tool", "status", "decided_by", "reason", "decided_at", "before")  # what a decision's line in the conversation needs
 QUESTION = {"serverName", "mode", "message", "requestedSchema", "url", "elicitationId", "_meta"}  # an MCP server's question to the human, as Codex passes it on
+QUESTIONS = {"question", "header", "options", "multiSelect"}  # each of an agent's own, as Claude Code asks them with its tool for that
 SEAT = "(SELECT COUNT(*) FROM agents b WHERE b.room_id=a.room_id AND b.id<a.id) AS seat"  # its place in the room, for its color
 REQUESTS = ("SELECT r.id, r.tool, r.subject, r.input_json, r.status, r.decided_by, r.reason, r.created_at, r.decided_at, "
             f"a.name AS agent, a.permission_mode AS mode, {SEAT}, p.provider, o.name AS room FROM permission_requests r "
@@ -272,6 +273,9 @@ class Ui:
             what = fields.get(main)
             if tool.endswith("__elicitation") and fields.keys() <= QUESTION and isinstance(fields.get("message"), str):
                 kind, what = "question", " ".join(v for v in (fields["message"], fields.get("url")) if isinstance(v, str))
+            own = fields.get("questions") if tool == "AskUserQuestion" and len(fields) == 1 else None
+            if isinstance(own, list) and all(isinstance(q, dict) and q.keys() <= QUESTIONS and isinstance(q.get("question"), str) for q in own):
+                kind, what = "question", " ".join(q["question"] for q in own)
             told = isinstance(what, str) and bool(what.strip())
             if not told:
                 what = ", ".join(f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in fields.items())

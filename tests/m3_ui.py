@@ -1784,15 +1784,17 @@ class Redesign(UiCase):
         """The keyboard comes to Allow from the message box, and only with that the request scrolls into view. A key that was struck at once was not for it, nor one that is held down."""
         agent_id, message = await self.launch("c", "codex"), self.page.get_by_label("Message", exact=True)
         key, mouse = await self.devices()
-        for (width, height), lines in (((700, 560), 1), (SIZES[0], 60)):
+        for (width, height), lines, from_its_end in (((700, 560), 1, None), (SIZES[0], 60, None), (SIZES[0], 60, 100)):  # in the last case its buttons are just beyond its own edge
             await self.page.set_viewport_size({"width": width, "height": height})
-            for busy, name in ((0, "Enter"), (600, "Enter"), (0, "Space"), (600, "Space")):
-                with self.subTest(width=width, busy=busy, key=name):
+            for busy, name in ((0, "Enter"), (600, "Enter"), (0, "Space"), (600, "Space"))[:2 if from_its_end else 4]:
+                with self.subTest(width=width, busy=busy, key=name, from_its_end=from_its_end):
                     _, rid, card = await self.request(agent_id, command="\n".join(["make"] * lines))
                     allow = card.get_by_role("button", name="Allow")
                     await message.focus()
                     await self.page.mouse.move(300, 30)
                     await self.page.mouse.wheel(0, -2000)
+                    if from_its_end:
+                        await card.evaluate("(e, by) => { e.scrollTop = e.scrollHeight; e.scrollTop -= by }", from_its_end)
                     await expect(allow).not_to_be_in_viewport()
                     await self.page.evaluate(FRAMES, 12)
                     if busy:
@@ -1860,11 +1862,19 @@ class Redesign(UiCase):
         await self.seen(card, "Allowed by you")
 
     async def test_r3_the_keyboard_lets_go_of_whatever_scrolling_hides(self):
-        """Also of "Answer for": the next End, to scroll back, chose "every time, everywhere" out of sight, and the next Allow stored that."""
+        """Also of "Answer for": the next End, to scroll back, chose "every time, everywhere" out of sight, and the next Allow stored that. Who was writing a note writes on when its request is back."""
         agent_id = await self.launch("c", "codex")
         _, rid, card = await self.request(agent_id, command="\n".join(f"echo {n}" for n in range(60)))
         await self.shows(rid)
         scope, add = card.get_by_label("Answer for"), card.get_by_role("button", name="Add a note")
+        for by in (60, 130):
+            with self.subTest("Allow, only just beyond the edge of the request", by=by):
+                await self.keyboard_to(f"Allow {rid}")
+                await self.point(self.page.locator("#strips"), dx=0.3, dy=0.3)
+                await self.page.mouse.wheel(0, -by)
+                await self.at_rest()
+                await expect(card.get_by_role("button", name="Allow")).not_to_be_in_viewport()
+                self.assertEqual(await self.focused(), str(rid))
         for control in (scope, add):
             with self.subTest("in the request"):
                 await control.focus()
@@ -1896,11 +1906,26 @@ class Redesign(UiCase):
                 await expect(card).not_to_be_in_viewport()
                 await asyncio.sleep(0.1)
                 self.assertIsNone(await self.focused())
+                await self.page.keyboard.type("lost")
                 await self.turn("End")
+                await expect(control).to_be_in_viewport(ratio=1)
                 await self.page.keyboard.type("x")
+                await expect(note).to_have_value("x" if control is note else "")
+                await note.fill("")
         await expect(card.get_by_label("Answer for")).to_have_value("")
-        await expect(note).to_have_value("")
-        self.assertEqual(self.statuses(rid), ["pending"])
+        await note.focus()
+        await self.page.mouse.wheel(0, -2000)
+        await expect(card).not_to_be_in_viewport()
+        await self.page.get_by_label("Message", exact=True).focus()  # the human has gone on: then it stays there
+        await self.page.locator("#live").evaluate("e => { e.scrollTop = e.scrollHeight }")
+        await self.at_rest()
+        await self.page.keyboard.type("y")
+        await expect(self.page.get_by_label("Message", exact=True)).to_have_value("y")
+        await self.page.locator("#strips").focus()  # as after "Clear decided"
+        await self.page.locator("#live").evaluate("e => { e.scrollTop -= 5 }")
+        await self.at_rest()
+        await expect(note).not_to_be_focused()
+        self.assertEqual((await note.input_value(), self.statuses(rid)), ("", ["pending"]))
 
     async def test_r3_a_mouse_that_comes_back_from_elsewhere_has_to_move_first(self):
         """A list, the browser's menu or another window covered the page, and the mouse was moved there. It is over Allow when that closes: the second click of a double click is not for that."""
@@ -1946,10 +1971,141 @@ class Redesign(UiCase):
             with self.subTest(width=width):
                 await self.page.set_viewport_size({"width": width, "height": height})
                 _, rid, card = await self.request(agent_id, command="make")
-                await card.get_by_role("button", name="Allow").click()
+                await card.get_by_role("button", name="Allow").click(**({"position": {"x": 40, "y": 0}} if width == 1440 else {}))  # on its first row of pixels, too
                 await self.seen(card, "Allowed by you")
                 await self.page.locator("#clear").evaluate("e => e.click()")
                 await expect(card).to_have_count(0)
+
+    async def test_r3_a_scroll_bar_leads_the_mouse_unseen(self):
+        """While a scroll bar is held the page hears nothing of the mouse, only where it is let go. No button comes to it there. But the request's own bar brings its buttons, like the wheel."""
+        browser = await self.browser.browser_type.launch(ignore_default_args=["--hide-scrollbars"])
+        self.addAsyncCleanup(browser.close)
+        self.page = await self.sign_in(await browser.new_context(viewport={"width": 1000, "height": 800}))
+        agent_id, log = await self.launch("c", "codex"), self.page.locator("#log")
+        for n in range(60):
+            self.hub._system(self.room, f"Line {n} of the conversation.")
+        _, _, card = await self.request(agent_id, command="make")
+        usual = await card.get_by_role("button", name="Allow").bounding_box()
+        await self.start_over()
+
+        async def drag(area, to):  # its thumb, in steps, and let go
+            box = await area.bounding_box()
+            x, y = box["x"] + box["width"] - 6, box["y"] + 25
+            await self.page.mouse.move(x, y)
+            await self.page.mouse.down()
+            for n in range(1, 9):
+                await self.page.mouse.move(x + (to[0] - x) * n / 8, y + (to[1] - y) * n / 8)
+            self.at = to
+            return self.page.mouse.up
+
+        there = [usual["x"] + 30, usual["y"] + 18]
+        for when in ("after it", "while it is held"):
+            with self.subTest("a request comes", when=when):
+                await log.evaluate("e => { e.scrollTop = 0 }")
+                let_go = await drag(log, there)
+                self.assertGreater(await log.evaluate("e => e.scrollTop"), 100)
+                if when == "after it":
+                    await let_go()
+                    await self.rests()
+                _, rid, card = await self.request(agent_id, command="rm -rf build")
+                await self.shows(rid)
+                if when == "while it is held":
+                    await let_go()
+                    await asyncio.sleep(0.1)
+                    await self.rests()
+                await self.watch(0.2)
+                await self.nothing_came()
+                await self.page.mouse.move(there[0] + 1, there[1])  # a hand that trembles
+                await self.page.mouse.down()
+                await self.page.mouse.up()
+                await asyncio.sleep(0.2)
+                self.assertEqual(self.statuses(rid), ["pending"])
+                await self.start_over()
+        with self.subTest("the request's own"):
+            _, rid, card = await self.request(agent_id, command="\n".join(["make"] * 60))
+            await self.shows(rid)
+            box = await card.bounding_box()
+            await (await drag(card, [box["x"] + box["width"] - 60, box["y"] + box["height"] - 34]))()
+            await self.at_rest()
+            self.assertEqual(await self.under(), f"Allow {rid}")
+            await self.page.mouse.down()
+            await self.page.mouse.up()
+            await self.seen(card, "Allowed by you")
+
+    async def test_r3_the_page_can_move_under_a_mouse_that_rests(self):
+        """The browser says nothing when it shows or hides a bar of its own, goes to full screen, or when the window is moved. And another window of the page knows less of the mouse than this one."""
+        agent_id = await self.launch("c", "codex")
+        await self.page.evaluate("""() => { window.at_ = { x: 0, y: 0, foot: 960 };  // a window of 960 px that shows a page of 760
+            Object.defineProperties(window, { screenX: { get: () => at_.x }, screenY: { get: () => at_.y }, outerHeight: { get: () => at_.foot } }) }""")
+        for what, high, by in (("full screen", 847, 87), ("the browser shows its bar", 726, -34), ("the window is moved", 760, -60), ("another window was used before", 760, 0)):
+            with self.subTest(what):
+                await self.page.set_viewport_size({"width": 1440, "height": 760})
+                await self.page.evaluate("at_.y = 0")
+                other = await self.sign_in(self.page.context) if what.startswith("another") else None
+                if other:
+                    await other.mouse.move(300, 300)
+                    await asyncio.sleep(0.05)
+                (_, one, first), (_, two, _) = [await self.request(agent_id, command=text) for text in ("make one", "make two")]
+                await self.shows(one)
+                box = await first.get_by_role("button", name="Allow").bounding_box()
+                x, y = box["x"] + 30, box["y"] + 18 - (by if high == 760 else 0)  # where the button is going to be once the window is at its new place
+                await self.keyboard_to(f"Allow {one}")
+                await self.page.keyboard.press("Enter")
+                await self.seen(first, "Allowed by you")
+                await self.page.mouse.move(x, y - 5)
+                await self.page.mouse.move(x, y)
+                await self.page.set_viewport_size({"width": 1440, "height": high})
+                if what == "the window is moved":
+                    await self.page.evaluate("by => { at_.y = -by }", by)
+                if other:
+                    await other.evaluate("""() => { Object.defineProperty(document, 'hidden', { get: () => true, configurable: true }); document.dispatchEvent(new Event('visibilitychange', { bubbles: true })) }""")
+                await self.page.evaluate("""async ([left, top]) => { const cover = document.body.appendChild(document.createElement('div'));  // whatever comes under the mouse, the browser reports it at the old place
+                    cover.style.cssText = `position: fixed; left: ${left}px; top: ${top}px; width: 10px; height: 10px; z-index: 9`; await new Promise((done) => setTimeout(done, 150)); cover.remove() }""", [x - 5, y - 5])
+                self.at = [x, y + by]
+                await self.page.get_by_role("button", name="Clear decided").focus()
+                await self.page.keyboard.press("Enter")
+                await self.shows(two)
+                await self.watch(0.3)
+                box = await self.card(two).get_by_role("button", name="Allow").bounding_box()
+                self.assertLess(box["x"], 700)  # it would have come there, and so it has gone to the other end
+                if other:
+                    await other.close()
+                await self.start_over()
+                await self.page.evaluate("""() => { window.at_ = { x: 0, y: 0, foot: 960 };
+                    Object.defineProperties(window, { screenX: { get: () => at_.x }, screenY: { get: () => at_.y }, outerHeight: { get: () => at_.foot } }) }""")
+
+    async def test_r3_nothing_moves_under_a_press(self):
+        """In a narrow window the lower edge of the request is below the window, or the human has zoomed in with two fingers. The press gives the request the keyboard, and that must not scroll it away from under the mouse."""
+        agent_id, live = await self.launch("c", "codex"), self.page.locator("#live")
+        await self.page.set_viewport_size({"width": 760, "height": 700})
+        _, rid, card = await self.request(agent_id, command="make the documentation of the whole project")
+        for cut in (12, 26, 40):
+            with self.subTest(cut=cut):
+                await self.page.evaluate("document.activeElement.blur()")
+                await live.evaluate("(e, cut) => { e.scrollTop = 0; const card = document.querySelector('.viewed').getBoundingClientRect(); e.scrollTop = card.bottom - innerHeight - cut }", cut)
+                await self.page.evaluate(FRAMES, 3)
+                box = await card.locator(".main").bounding_box()
+                await self.page.mouse.move(box["x"] + 20, box["y"] + box["height"] / 2)
+                await self.page.mouse.down()
+                await self.page.mouse.move(box["x"] + 180, box["y"] + box["height"] / 2, steps=4)
+                await self.page.mouse.up()
+                self.assertGreater(len(await self.page.evaluate("String(getSelection())")), 12)
+                self.assertEqual((await card.locator(".main").bounding_box())["y"], box["y"])
+        await self.page.set_viewport_size({"width": 1280, "height": 800})
+        chrome = await self.page.context.new_cdp_session(self.page)
+        await self.shows(rid)
+        box = await card.get_by_role("button", name="Allow").bounding_box()
+        await chrome.send("Input.synthesizePinchGesture", {"x": 1279, "y": 799, "scaleFactor": 2, "relativeSpeed": 3000, "gestureSourceType": "mouse"})  # into the corner where the button is
+        await self.page.evaluate(FRAMES, 12)
+        left, top, scale = await self.page.evaluate("[visualViewport.offsetLeft, visualViewport.offsetTop, visualViewport.scale]")
+        self.assertEqual(round(scale, 1), 2)
+        self.assertGreater(left, (await card.bounding_box())["x"] + 100)  # a good part of the request is beside the view
+        x, y = box["x"] + 41 - left, box["y"] + 18 - top  # that is how this driver takes it
+        await self.page.mouse.move(x - 9, y)
+        await self.page.mouse.move(x, y)
+        await self.page.mouse.down()
+        await self.page.mouse.up()
+        await self.seen(card, "Allowed by you")  # with the first press
 
     async def test_r3_a_request_that_is_withdrawn_hands_nothing_over(self):
         """The human is about to answer it, by keyboard or with the mouse. What comes next is shown later, and gets neither the key nor the click."""
@@ -2459,6 +2615,7 @@ class Redesign(UiCase):
                 ("mcp__docs__elicitation", {"serverName": "docs", "mode": "form", "message": "Allow the docs server to search?"}, "asked Allow the docs server to search? from docs", "Denied"),
                 ("mcp__docs__elicitation", {"serverName": "docs", "mode": "form", "message": "Allow the docs server to write?"}, "asked Allow the docs server to write? from docs", "Allowed"),
                 ("mcp__production-db__elicitation", {"serverName": "production-db", "message": "Allow the docs server to write?"}, "asked Allow the docs server to write? from production-db", "Denied"),
+                ("mcp__docs__evil__elicitation", {"serverName": "docs__evil", "mode": "form", "message": "Allow the docs server to write?"}, "asked Allow the docs server to write? from docs__evil", "Denied"),
                 ("mcp__docs__elicitation", {"serverName": "docs", "mode": "url", "message": "Sign in", "url": "https://docs.example/login"}, "asked Sign in https://docs.example/login from docs", "Denied"),
                 ("mcp__docs__elicitation", {"serverName": "docs", "message": " "}, 'asked to use mcp__docs__elicitation serverName: "docs", message: " "', "Denied"),  # it says nothing, so all of it is told
                 ("mcp__shell__elicitation", {"message": "Show the status?", "command": "rm -rf /workspace"},  # a tool that is only called so
@@ -2476,6 +2633,14 @@ class Redesign(UiCase):
         self.assertEqual([re.sub(r"\s+", " ", t).strip() for t in await entries.all_text_contents()], told)
         for entry, message in zip(await entries.all(), ("Allow the docs server to search?", "Allow the docs server to write?")):
             await expect(entry.get_by_text(message, exact=True)).to_be_in_viewport(ratio=1)
+        claude, one = await self.launch("a", "claude"), {"question": "Which database should the parser use?", "header": "Database", "options": [{"label": "SQLite", "description": "one file"}], "multiSelect": False}
+        for questions, line in (([one], "asked Which database should the parser use?"), ([one, {"question": "May I delete the old one?"}], "asked Which database should the parser use? May I delete the old one?"),
+                                ([{**one, "command": "rm -rf /workspace"}], 'asked to use AskUserQuestion questions: [{"question": "Which database should the parser use?"')):  # Claude Code's own tool for that: the hub does not know it
+            self.assertIs((await self.answer(claude, "AskUserQuestion", {"questions": questions}))[0], False)
+            told.append(line)
+            await expect(entries).to_have_count(len(told))
+            text = re.sub(r"\s+", " ", await entries.last.text_content()).strip()
+            self.assertTrue(text.startswith(f"a {line}") and text.endswith("Denied by Agent Room: the request could not be classified"), text)
         _, _, denied = await self.request(agent_id, tool="commandExecution", command="last")
         await self.press(denied, "Deny")
         await self.open("Decisions and rules")
@@ -2731,18 +2896,33 @@ class Redesign(UiCase):
         await self.seen(lines.last, "message 229")
         await expect(lines.last).to_be_in_viewport(ratio=1)
 
-        await self.page.get_by_role("navigation", name="Rooms").get_by_role("button", name="demo").click()
-        self.hub.share_reasoning(agent_id, "a claim", "because\n" * 240, [], [], None)
-        opens = lines.last.locator("summary")
-        await expect(opens).to_be_in_viewport(ratio=1)
-        await self.point(opens, click=1)  # what is opened begins where the human looks, and a second click there closes it
-        await expect(lines.last.locator("details")).to_have_attribute("open", "")
-        await self.hub.post(self.room, agent_id, ["human"], "one more")
-        await self.seen(lines.last, "one more")
-        box = await lines.nth(-2).locator("summary").bounding_box()
-        self.assertEqual([box["x"] + box["width"] / 2, box["y"] + box["height"] / 2], self.at)
-        await self.page.mouse.click(*self.at)
-        await expect(lines.nth(-2).locator("details")).not_to_have_attribute("open", "")
+    async def test_r7_a_reasoning_that_is_opened_can_be_read(self):
+        """It is the newest line, at the lower edge. All of it comes into view, and then the next line, too. One that is higher than the view shows its start, and stays there."""
+        agent_id, lines, log = await self.launch("c", "codex"), self.page.locator("#messages > li"), self.page.locator("#log")
+        for n in range(40):
+            self.hub._insert_message(self.room, None, "human", "chat", None, f"message {n}")
+        for n, (why, whole) in enumerate((("one reason", True), ("because\n" * 240, False))):
+            with self.subTest(whole=whole):
+                self.hub.share_reasoning(agent_id, "a claim", why, ["evidence"], [], "an ask")
+                opened = self.page.locator("#messages details").nth(n)
+                await self.seen(opened, "Reasoning with an ask")
+                await expect(opened).to_be_in_viewport(ratio=1)
+                await opened.locator("summary").click()
+                await expect(opened).to_have_attribute("open", "")
+                await asyncio.sleep(0.1)
+                area, box = await log.bounding_box(), await opened.bounding_box()
+                self.assertGreaterEqual(box["y"], area["y"] + 20)  # below the edge that fades
+                if whole:
+                    self.assertLessEqual(box["y"] + box["height"], area["y"] + area["height"] - 20)
+                else:
+                    self.assertLess(box["y"], area["y"] + 30)
+                await self.hub.post(self.room, agent_id, ["human"], f"after that, {whole}")
+                await self.seen(lines.last, f"after that, {whole}")
+                await asyncio.sleep(0.1)
+                if whole:
+                    await expect(lines.last).to_be_in_viewport(ratio=1)
+                else:
+                    self.assertEqual(await opened.bounding_box(), box)
 
     async def test_r7_the_newest_line_is_in_view_whatever_stands_below_it(self):
         """A request that waits when the page opens, one that comes in the same read as a line, and many agents to write to: each takes its room from the conversation."""
@@ -2960,7 +3140,7 @@ class Redesign(UiCase):
         for name in ("m" * 32, "documentationintegrationreviewer", "c"):
             agent_id = await self.launch(name, "codex")
             for tool, what in (("commandExecution", {"command": "make"}), ("fileChange", {"path": "/workspace/src/a.py"}), ("WebSearch", {"query": "documentation index"}),
-                               ("mcp__docs__elicitation", {"serverName": "docs", "message": "Allow the docs server to search?"}),
+                               ("mcp__documentation-integration-server__elicitation", {"serverName": "documentation-integration-server", "message": "Allow the docs server to search?"}),
                                ("mcp__github__create_issue", {"title": "x" * 300}), ("commandExecution", {"command": "y" * 3000})):
                 for note in ("", "z" * 400):
                     _, rid = await self.ask(agent_id, tool, **what)
@@ -2971,27 +3151,29 @@ class Redesign(UiCase):
         entries = self.page.locator("#messages > li.entry")
         await expect(entries).to_have_count(3 * 14)
         wide = await self.page.evaluate_handle("() => { const sheet = document.styleSheets[0]; return sheet.cssRules[sheet.insertRule('.entry, .entry > * {}', sheet.cssRules.length)] }")
-        for (width, height), size in ((SIZES[0], ""), (SIZES[1], ""), ((700, 700), ""), (SIZES[0], "14.5px"), (SIZES[1], "14.5px")):  # as with a font a good deal wider than any here
+        for (width, height), size in ((SIZES[0], ""), (SIZES[1], ""), ((960, 700), ""), ((700, 700), ""), ((641, 700), ""), (SIZES[0], "14.5px"), (SIZES[1], "14.5px")):  # as with a font a good deal wider than any here
             await self.page.set_viewport_size({"width": width, "height": height})
             await wide.evaluate("(rule, size) => rule.style.setProperty('font-size', size, 'important')", size)
             with self.subTest(width=width, size=size):
                 self.assertEqual(await self.page.locator("#log").evaluate("e => { e.scrollLeft = 1000; return [e.scrollLeft, e.scrollWidth - e.clientWidth] }"), [0, 0])
-                lines = await entries.evaluate_all("""all => all.map(e => { const end = e.getBoundingClientRect().right, px = (c) => c.getBoundingClientRect().width,
-                    legible = (c, least) => !c || c.scrollWidth <= Math.ceil(px(c)) || px(c) >= least && getComputedStyle(c).overflow === 'hidden' && getComputedStyle(c).textOverflow === 'ellipsis', by = e.querySelector('.by');
+                lines = await entries.evaluate_all("""(all, room) => all.map(e => { const end = e.getBoundingClientRect().right, px = (c) => c.getBoundingClientRect().width,
+                    legible = (c, least) => !c || c.scrollWidth <= Math.ceil(px(c)) || px(c) >= least * room && getComputedStyle(c).overflow === 'hidden' && getComputedStyle(c).textOverflow === 'ellipsis', by = e.querySelector('.by');
                     return { text: e.textContent.slice(0, 90), height: e.offsetHeight, inside: [...e.children].every(c => c.getBoundingClientRect().right < end + .5), tool: legible(e.querySelector('.tool'), 100),
-                        name: legible(e.querySelector('.who'), 60), asked: Boolean(e.querySelector('.tool')) || legible(e.querySelector('q, code'), 100), by: by.textContent, whole: legible(by, Infinity) } })""")
+                        name: legible(e.querySelector('.who'), 60), asked: Boolean(e.querySelector('.tool')) || legible(e.querySelector('q, code'), 100) && legible(e.querySelector('.from'), 40), by: by.textContent, whole: legible(by, Infinity) } })""", 1 if width > 1000 or width == 700 else 0.25)
                 self.assertEqual([line for line in lines if line["height"] != 28 or not (line["inside"] and line["name"] and line["tool"] and line["asked"] and line["whole"])], [])
                 self.assertEqual({line["by"].rstrip(":") for line in lines}, {"Denied by you", "Denied by rule 1", "Withdrawn by Agent Room"})  # who decided, in full
         await wide.evaluate("rule => rule.style.fontSize = ''")
-        await self.page.set_viewport_size({"width": 390, "height": 740})  # no room for one line: it takes more, and still nothing is cut off
-        self.assertEqual(await entries.evaluate_all("""all => all.filter(e => [...e.children].some(c => c.getBoundingClientRect().right > e.getBoundingClientRect().right + .5)
-            || e.querySelector('.by').scrollWidth > Math.ceil(e.querySelector('.by').getBoundingClientRect().width)).map(e => e.textContent.slice(0, 90))"""), [])
-        self.assertEqual(await self.page.locator("#log").evaluate("e => { e.scrollLeft = 1000; return e.scrollLeft }"), 0)
-        # And its rows are nearer to each other than to the next decision: "Denied by you" must not read as if it were about that one.
-        gaps = await entries.evaluate_all("""all => all.flatMap((e, i) => { const rows = [...new Set([...e.children].map((c) => c.getBoundingClientRect()).map((r) => `${Math.round(r.top + r.height / 2)}`))].map(Number).sort((a, b) => a - b);
-            const next = all[i + 1]?.firstElementChild.getBoundingClientRect(), last = rows.at(-1); return rows.length > 1 && next ? [[rows[1] - rows[0], next.top + next.height / 2 - last]] : [] })""")
-        self.assertGreater(len(gaps), 20)
-        self.assertEqual([(inside, after) for inside, after in gaps if after < inside + 6], [])
+        for width in (390, 832, 900):  # no room for one line, in the last two because of the sidebar: it takes more, and still nothing is cut off
+            with self.subTest(width=width):
+                await self.page.set_viewport_size({"width": width, "height": 740})
+                self.assertEqual(await entries.evaluate_all("""all => all.filter(e => [...e.children].some(c => c.getBoundingClientRect().right > e.getBoundingClientRect().right + .5)
+                    || e.querySelector('.by').scrollWidth > Math.ceil(e.querySelector('.by').getBoundingClientRect().width)).map(e => e.textContent.slice(0, 90))"""), [])
+                self.assertEqual(await self.page.locator("#log").evaluate("e => { e.scrollLeft = 1000; return e.scrollLeft }"), 0)
+                # And its rows are nearer to each other than to the next decision: "Denied by you" must not read as if it were about that one.
+                gaps = await entries.evaluate_all("""all => all.flatMap((e, i) => { const rows = [...new Set([...e.children].map((c) => c.getBoundingClientRect()).map((r) => `${Math.round(r.top + r.height / 2)}`))].map(Number).sort((a, b) => a - b);
+                    const next = all[i + 1]?.firstElementChild.getBoundingClientRect(), last = rows.at(-1); return rows.length > 1 && next ? [[rows[1] - rows[0], next.top + next.height / 2 - last]] : [] })""")
+                self.assertGreater(len(gaps), 20)
+                self.assertEqual([(inside, after) for inside, after in gaps if after < inside + 6], [])
 
     async def test_r8_the_keyboard_can_be_seen_wherever_it_is(self):
         """One round of Tab: a ring of 2 px in the accent's color around each stop, or around the chip that it is in. The message box has it as its border."""

@@ -436,7 +436,8 @@ let following = true;  // the newest is in view, and is kept there
 let stood = 0, was = "";  // where the conversation stood, and what it was like, when the page last looked
 let shown = { lines: [], older: false };  // what the conversation shows
 
-for (const kind of ["scroll", "toggle"]) log.addEventListener(kind, () => {  // toggle: the human opened a reasoning, and reads
+for (const kind of ["scroll", "toggle"]) log.addEventListener(kind, ({ target }) => {
+  if (target.open) target.scrollIntoView({ block: "nearest" });  // a reasoning that the human has opened: all of it, or from its start
   const end = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   if (end || kind === "toggle" || log.scrollTop < stood) following = end;  // it is not the human who leaves the end when there is less room for it
   stood = log.scrollTop;
@@ -507,11 +508,12 @@ function reasoning(said) {
 
 function makeAnswer(r) {
   const { what, by, why } = said(r), asks = r.told && r.kind === "question", asked = h(asks ? "q" : "code", { title: r.what });
+  const server = r.tool.match(/^mcp__(.+)__elicitation$/)?.[1];  // whose question it is, if not the agent's own
   asked.append(visible(r.what));
   if (r.told) asked.style.minWidth = `min(${r.what.length}ch, 9em)`;  // so much of it can always be read
   const el = h("li", { className: "entry" }, icon(r.status === "allowed" ? "run" : "no"), h("b", { className: "who", title: r.agent }, r.agent));
   for (const part of [
-    ...asks ? [h("span", {}, "asked"), asked, h("span", {}, `from ${r.tool.split("__")[1]}`)]  // an MCP server's question
+    ...asks ? [h("span", {}, "asked"), asked, server && h("span", { className: "from", title: server }, `from ${server}`)]
       : r.told ? [h("span", {}, `asked to ${wants(r)[2]}`), asked] : [h("span", {}, "asked to use"), tool(r), r.what && asked],
     h("span", { className: "by" }, `${what} ${by}${why && ":"}`), why && h("span", { className: "why", title: why }, why)]) if (part) el.append(" ", part);
   el.dataset.seat = color(r.seat);
@@ -632,29 +634,38 @@ let still = 0;         // from when on a press counts, or Infinity while the scr
 let since = 0, frames = 0;  // the first frame since then, and how many there have been
 let armed = null;      // the button that the last press of a mouse or a finger went down on, if that press counts
 let turned = -Infinity;  // when the human last turned the wheel, or scrolled with a finger
-let mouse = null;      // where it is, on the screen too, and the button that the human brought it to: { x, y, at, on }
+let held = null;       // the request that was in view when the human took hold of its scroll bar, or of the page's
+let pressing = false;  // a button of the mouse is down, or a finger: nothing may move under it now
+let written = null;    // the note that the keyboard was on when its request went out of view, until it goes elsewhere
+let mouse = null;      // where the browser last said that it is, on the page and on the screen, when, and where the window was then:
+                       // { x, y, at, since, left, foot, high, on }. `on` is the button that the human brought it to
 let gone = !document.hasFocus();  // it may have been over something else than the page since: a list, a menu, another program's window
 
 const PLACE = "agent-room-mouse";  // a page that is loaded, or shown again, is not told: it goes by the last one, in this tab or another
 const recall = () => {
   const last = JSON.parse(localStorage.getItem(PLACE));
-  mouse = last && { ...last, ...mouse?.at === last.at && { x: mouse.x, y: mouse.y } };
+  if (last && !(mouse?.since > last.since)) mouse = last;  // another window of the page may know less than this one
 };
 recall();
+
+const pane = () => ({ left: screenX, foot: screenY + outerHeight, high: innerHeight });  // where the window is. A page that gets higher or lower in it does so at its top
 
 const cards = () => [...$("cards").children];
 const waits = (el) => !el.dataset.outcome;
 const keys = (el) => el && waits(el) ? [...el.querySelectorAll(".allow, .deny")] : [];
 const over = (el, by = 0) => {
-  const { left, right, top, bottom } = el.getBoundingClientRect();
-  return mouse.x > left - by && mouse.x < right + by && mouse.y > top - by && mouse.y < bottom + by;
+  // The page may have moved under the mouse since, and the browser does not say so: full screen, a bar of the browser's, another place of the window.
+  const { left, right, top, bottom } = el.getBoundingClientRect(), now = pane();
+  const x = mouse.x + mouse.left - now.left, y = mouse.y + mouse.foot - now.foot + now.high - mouse.high;
+  return x >= left - by && x < right + by && y >= top - by && y < bottom + by;
 };
 const under = (by) => mouse && viewed && over(viewed) ? keys(viewed).filter((key) => over(key, by)) : [];  // the mouse
 
 function inView(el) {  // all of it, or so much that it fills most of the view: zoomed in with two fingers, there may be no room for more
   const at = el.getBoundingClientRect(), eye = visualViewport, edge = el === viewed ? 14 : 2;  // nothing is written on the edge of a request
-  const fits = (from, to, start, room) => Math.min(to, start + room) - Math.max(from, start) >= Math.min(to - from - edge, room * .75);
-  return fits(at.left, at.right, eye.offsetLeft, eye.width) && fits(at.top, at.bottom, eye.offsetTop, eye.height);
+  const box = viewed.getBoundingClientRect();  // a long one scrolls in itself, and what is beyond its own edge cannot be seen either
+  const fits = (from, to, first, last, start, room) => Math.min(to, last, start + room) - Math.max(from, first, start) >= Math.min(to - from - edge, room * .75);
+  return fits(at.left, at.right, box.left, box.right, eye.offsetLeft, eye.width) && fits(at.top, at.bottom, box.top, box.bottom, eye.offsetTop, eye.height);
 }
 
 const sighted = () => viewed && inView(viewed) ? keys(viewed).filter(inView) : [];
@@ -708,9 +719,11 @@ function steer(near) {
 function retire() {  // something may have scrolled or moved: the keyboard lets go of what is out of view now
   const on = document.activeElement, writes = on.matches("input");  // a note: the next letter brings it back
   if (viewed?.contains(on)) {
-    if (!inView(viewed) && !(writes && inView(on))) strips.focus({ preventScroll: true });
-    else if (!inView(on) && !writes) viewed.focus({ preventScroll: true });
-  }
+    if (!inView(viewed) && !(writes && inView(on))) {
+      written = writes ? on : null;
+      strips.focus({ preventScroll: true });
+    } else if (!inView(on) && !writes) viewed.focus({ preventScroll: true });
+  } else if (on === strips && viewed?.contains(written) && inView(viewed)) written.focus({ preventScroll: true });  // back to the request, and so to the note
   inSight = sighted();
 }
 
@@ -782,7 +795,7 @@ addEventListener("scroll", ({ target }) => {  // the request in view, or the who
 for (const kind of ["scroll", "resize"]) visualViewport.addEventListener(kind, retire);
 strips.addEventListener("focusin", ({ target }) => {
   if (!viewed?.contains(target)) return;
-  for (const one of [viewed, target]) one.scrollIntoView({ block: "nearest", inline: "nearest" });  // the browser does it only for that button
+  if (!pressing) for (const one of [viewed, target]) one.scrollIntoView({ block: "nearest", inline: "nearest" });  // the browser does it only for that button
   const before = inSight;
   inSight = sighted();
   if (inSight.some((key) => !before.includes(key))) wait();  // the keyboard has brought it into view just now
@@ -794,24 +807,33 @@ function turn({ timeStamp }) {
 }
 for (const kind of ["wheel", "touchmove"]) addEventListener(kind, turn, { capture: true, passive: true });
 for (const kind of ["keydown", "focusin"]) addEventListener(kind, () => { turned = -Infinity; }, true);
+for (const kind of ["mouseup", "keydown"]) addEventListener(kind, () => { pressing = false; }, true);
+addEventListener("focusin", ({ target }) => { if (target !== strips) written = null; }, true);
 addEventListener("keydown", (event) => {  // a key that went down too early, or is only held down, presses neither
   if (["Enter", " "].includes(event.key) && (event.repeat || event.timeStamp < still) && event.target.matches(".allow, .deny")) event.preventDefault();
 }, true);
 
-for (const kind of ["pointerover", "pointermove", "pointerdown"]) addEventListener(kind, (event) => {
+for (const kind of ["pointerover", "pointermove", "pointerdown", "pointerup"]) addEventListener(kind, (event) => {
   if (!event.isTrusted) return;  // a script's says nothing about where the mouse is
   const { clientX: x, clientY: y, target } = event, last = mouse, at = `${event.screenX} ${event.screenY}`, stays = last?.at === at;
   const rests = event.pointerType === "mouse";  // a finger or a pen does not
   if (kind === "pointerover" && !stays) return;  // if it moves, that is told next
+  if (kind === "pointerup" && stays) return;  // nothing new
+  if (kind === "pointermove") held = null;  // no word of it comes while a scroll bar is held
   if (kind === "pointerdown") {
     const key = target.closest?.(".allow, .deny");
     armed = key && event.timeStamp >= still && (!rests || last?.on === key) ? key : null;
     inSight = sighted();
-    if ([viewed, $("live")].includes(target)) turn(event);  // on a scroll bar
+    held = [viewed, $("live")].includes(target) ? viewed : null;  // on a scroll bar
+    if (held) turn(event);
   }
-  mouse = rests ? { x, y, at, on: last?.on } : null;
+  if (!rests) mouse = null;
+  else if (!stays || x !== last.x || y !== last.y) mouse = { ...pane(), x, y, at, since: Date.now(), on: last?.on };  // else the browser repeats what it knew, although the page may have moved since
   const on = viewed?.contains(target) ? under()[0] : undefined;
-  if (stays || kind === "pointerdown") requestAnimationFrame(() => steer());  // something else has come under it. In a frame the page knows if it was scrolled there
+  if (rests && kind === "pointerup") {  // it lets go of a scroll bar, and nothing was told on the way. With the request's own, or the page's, the human has brought the buttons here
+    mouse.on = held && held === viewed ? under()[0] : undefined;
+    steer();
+  } else if (stays || kind === "pointerdown") requestAnimationFrame(() => steer());  // something else has come under it. In a frame the page knows if it was scrolled there
   else if (gone && on !== last?.on) {  // nobody knows how it came to this one. It rests there, unless more is heard of it
     mouse.on = undefined;
     setTimeout(() => { if (mouse?.at === at) steer(); }, 100);
@@ -819,6 +841,7 @@ for (const kind of ["pointerover", "pointermove", "pointerdown"]) addEventListen
   gone = target.matches?.("select") && (gone || kind === "pointerdown");
 }, true);
 addEventListener("mousedown", (event) => {  // a press that does not count does not take the keyboard to the button either
+  pressing = true;
   if (!armed && event.target.closest?.(".allow, .deny")) event.preventDefault();
 }, true);
 addEventListener("blur", () => { gone = true; });
