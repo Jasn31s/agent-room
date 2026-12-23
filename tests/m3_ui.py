@@ -1995,6 +1995,11 @@ class Redesign(UiCase):
             await self.page.mouse.down()
             for n in range(1, 9):
                 await self.page.mouse.move(x + (to[0] - x) * n / 8, y + (to[1] - y) * n / 8)
+            for _ in range(40):  # the browser scrolls first, and tells the page a little later
+                if await area.evaluate("e => e.scrollTop") > 100:
+                    break
+                await asyncio.sleep(0.05)
+            self.assertGreater(await area.evaluate("e => e.scrollTop"), 100)
             self.at = to
             return self.page.mouse.up
 
@@ -2002,8 +2007,8 @@ class Redesign(UiCase):
         for when in ("after it", "while it is held"):
             with self.subTest("a request comes", when=when):
                 await log.evaluate("e => { e.scrollTop = 0 }")
+                await self.page.evaluate(FRAMES, 3)
                 let_go = await drag(log, there)
-                self.assertGreater(await log.evaluate("e => e.scrollTop"), 100)
                 if when == "after it":
                     await let_go()
                     await self.rests()
@@ -2091,6 +2096,18 @@ class Redesign(UiCase):
                 await self.page.mouse.up()
                 self.assertGreater(len(await self.page.evaluate("String(getSelection())")), 12)
                 self.assertEqual((await card.locator(".main").bounding_box())["y"], box["y"])
+        for cut, status in ((17, "allowed"), (30, "pending")):  # only its empty edge, or some of the row of buttons, too
+            with self.subTest("Allow", cut=cut):
+                await self.page.evaluate("document.activeElement.blur()")
+                if self.statuses(rid) != ["pending"]:
+                    await self.start_over()
+                    _, rid, card = await self.request(agent_id, command="make the documentation of the whole project")
+                await live.evaluate("(e, cut) => { e.scrollTop = 0; const card = document.querySelector('.viewed').getBoundingClientRect(); e.scrollTop = card.bottom - innerHeight - cut }", cut)
+                await self.page.evaluate(FRAMES, 12)
+                await self.point(card.get_by_role("button", name="Allow"), dy=0.2)
+                await self.point(card.get_by_role("button", name="Allow"), dy=0.3, click=1)
+                await asyncio.sleep(0.3)
+                self.assertEqual(self.statuses(rid), [status])
         await self.page.set_viewport_size({"width": 1280, "height": 800})
         chrome = await self.page.context.new_cdp_session(self.page)
         await self.shows(rid)
@@ -3039,7 +3056,7 @@ class Redesign(UiCase):
         await self.open("Decisions and rules")
         rules, told = self.page.locator("#rules > li"), {}
         await expect(rules).to_have_count(4)
-        await self.page.evaluate("Promise.all(document.getAnimations().map((one) => one.finished))")
+        await self.page.evaluate("Promise.allSettled(document.getAnimations().map((one) => one.finished)).then(() => null)")
         for rule in await rules.all():
             await rule.scroll_into_view_if_needed()
             read = await rule.evaluate(self.READ, {"answer": "b", "labels": "dt:not(.unseen)", "fields": "dd", "scope": ".subject > p"})

@@ -662,7 +662,7 @@ const over = (el, by = 0) => {
 const under = (by) => mouse && viewed && over(viewed) ? keys(viewed).filter((key) => over(key, by)) : [];  // the mouse
 
 function inView(el) {  // all of it, or so much that it fills most of the view: zoomed in with two fingers, there may be no room for more
-  const at = el.getBoundingClientRect(), eye = visualViewport, edge = el === viewed ? 14 : 2;  // nothing is written on the edge of a request
+  const at = el.getBoundingClientRect(), eye = visualViewport, edge = el === viewed ? 18 : 2;  // nothing is written on the edge of a request: 16px and its border
   const box = viewed.getBoundingClientRect();  // a long one scrolls in itself, and what is beyond its own edge cannot be seen either
   const fits = (from, to, first, last, start, room) => Math.min(to, last, start + room) - Math.max(from, first, start) >= Math.min(to - from - edge, room * .75);
   return fits(at.left, at.right, box.left, box.right, eye.offsetLeft, eye.width) && fits(at.top, at.bottom, box.top, box.bottom, eye.offsetTop, eye.height);
