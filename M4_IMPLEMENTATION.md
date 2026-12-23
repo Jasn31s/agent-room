@@ -1,8 +1,8 @@
 # M4 implementation: worktrees and the verifier
 
 Status: steps 1 to 4 of [M4_PLAN.md](M4_PLAN.md) are built on branch `claude/inspiring-dijkstra-kq6xbp`, 2026-12-22. Step 5,
-the page, is not: `agent_room/static` and `agent_room/web.py` are untouched. AC-1 to AC-20 pass on the product
-code of `977a353`. AC-21 has no result on this version yet. **Live provider execution stays disabled:** M4 does not touch the M2 gate.
+the page, is not: `agent_room/static` and `agent_room/web.py` are untouched. AC-1 to AC-21 pass at `844b734`,
+and what came after changes this report only. **Live provider execution stays disabled:** M4 does not touch the M2 gate.
 
 ## What was built
 
@@ -87,9 +87,22 @@ Runtime: Linux x86-64, CPython 3.12.13, SQLite 3.53.1, git 2.43.0, as root.
 |---|---|---|
 | AC-1 to AC-19 | `tests.m4_verify` | 62 run, 62 passed |
 | AC-20 | The thirteen M1 and M2 suites; `tests.m3_ui`; `tests.superseded`; `tests.audit_mutations` | 313 run, 303 passed, exactly the 10 superseded errors; 31 of 31; both programs exit 0 |
-| AC-21 | `MUTATION_JOBS=4 … -m tests.m4_mutations` | Being run on this version: 99 cases of M4's own and the nine existing ones |
+| AC-21 | `MUTATION_JOBS=4 … -m tests.m4_mutations` | 108 of 108 noticed in one run, each by a completed suite: 99 cases of M4's own and the nine existing ones. The 14 unmutated suites pass; every fragment matches exactly once |
 
-The mutation cases were rewritten together with the code, and no result on them is complete yet.
+Of M4's own 99 cases, 95 are noticed by a test of their own criterion. The other four are noticed by a test of another one:
+A3e (AC-4, AC-9, AC-18), A3i (AC-1), A4c and A9l (AC-3). On earlier versions of the code the run was not clean at first, and
+that led to stricter tests; the commit messages say which. The nine existing cases:
+
+| Case | Noticed by the suites |
+|---|---|
+| H01a | remediation |
+| H02a | original, audit, remediation, reverification, remediation2, audit2, remediation3 |
+| H02c | audit, reverification, remediation2, audit2 |
+| H03a | audit |
+| XCMD | remediation, remediation2 |
+| R08a, V01e | remediation2 |
+| R08b | reverification, remediation2, m2_contract |
+| W03 | remediation3 |
 
 ## Limits and risks
 
