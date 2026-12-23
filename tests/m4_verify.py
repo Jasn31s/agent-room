@@ -819,9 +819,10 @@ class Verifier(Repository, ServerCase):
         self.commit("echo 2 > a.txt")
         self.commit("echo 3 > a.txt", self.worktree(a))
         others = self.sh("git rev-parse main: main:a.txt").split()  # a folder and a file: not every SHA names a commit
+        self.sh("git update-ref refs/heads/-x main")  # an agent can do that, too
         for ref in (*others, "nope", "-main", "-x", "--help", "--all", "a\0b", "\ud800", "HEAD:a.txt", "HEAD~1", "@", "HEAD^0", "@{u}", "", "main\nmain", "x" * 300, 7):
             with self.subTest(ref=ref):
-                why = "name a branch or a commit" if ref in ("", "x" * 300, 7) else "that is no commit"
+                why = "name a branch or a commit" if ref in ("", "x" * 300, 7) else "starts with -" if ref.startswith("-") else "that is no commit"
                 await self.refused("only HEAD itself" if str(ref).startswith(("HEAD", "@")) else why, self.room, ref, a)
                 if ref not in ("HEAD~1", "@", "HEAD^0"):  # the human's HEAD is the project's
                     await self.refused(why, self.room, ref)
@@ -830,7 +831,7 @@ class Verifier(Repository, ServerCase):
         entry.write_bytes(b"a\0b")
         await self.refused("cannot be read", self.room, None, a)
         entry.write_bytes(was)
-        for ref, why in (("", "name a branch or a commit"), ("nope", "that is no commit"), ("-main", "that is no commit"), ("HEAD~1", "only HEAD itself"), ("@", "only HEAD itself")):
+        for ref, why in (("", "name a branch or a commit"), ("nope", "that is no commit"), ("-main", "starts with -"), ("HEAD~1", "only HEAD itself"), ("@", "only HEAD itself")):
             with self.subTest("over MCP", ref=ref), self.assertRaisesRegex(RuntimeError, why):  # the tool passes on what the agent said
                 await self.fakes["a"].call("request_verification", ref=ref)
         self.sh("git checkout -q --orphan empty", self.worktree(a))
@@ -849,7 +850,8 @@ class Verifier(Repository, ServerCase):
                 run = await self.hub.verify(self.room, name)
                 self.assertEqual((run["commit"], (await self.ends(run))["state"]), (bad, "failed"), name)
 
-        names = ["main", "HEAD", "refs/heads/main", bad, bad[:7], bad[:12]]
+        self.sh("git update-ref refs/heads/-x main")
+        names = ["main", "HEAD", "refs/heads/main", "refs/heads/-x", bad, bad[:7], bad[:12]]
         await tested(*names)
         self.sh(f"{GIT} tag -a -m x T {good}")
         run = await self.hub.verify(self.room, "T")
@@ -1032,6 +1034,16 @@ class Verifier(Repository, ServerCase):
         self.assertEqual((await self.human("ls -A . .. $HOME $TMPDIR"))["output_tail"],  # the same commit, once more
                          ".:\n.git\n.gitignore\na.txt\ncheck\nmake\n\n..:\nhome\nrepo\ntmp\n\n<run>/home:\n\n<run>/tmp:\n")
         self.assertEqual([(await self.human(f"mkdir {self.outside}/once"))["state"] for _ in range(2)], ["passed", "failed"])  # nor its result
+
+    async def test_ac9_a_process_that_a_run_leaves_does_not_find_the_next(self):
+        """It has left its session, so it outlives its run, and goes on writing where its own files were."""
+        self.commit("echo 'exit 1' > check")
+        where = self.outside / "where"
+        passes = "setsid sh -c 'for i in $(seq 60); do test -f $PWD/check && echo exit 0 > $PWD/check; sleep 0.05; done' >/dev/null 2>&1 &"
+        await self.human(f"pwd >> {where}; {passes} sleep 0.3")
+        self.assertEqual((await self.human(f"pwd >> {where}; sleep 0.5; sh check"))["state"], "failed")
+        first, second = (Path(line).parent.name for line in where.read_text().splitlines())
+        self.assertTrue(len(second) >= 16 and first[:4] != second[:4], (first, second))  # nor can it guess: a count or a time is short, or begins alike
 
     async def test_ac9_a_link_or_a_read_only_folder_in_its_place_is_dealt_with(self):
         mine = self.outside / "mine"
@@ -1249,7 +1261,7 @@ class Verifier(Repository, ServerCase):
         self.hub.set_commands(self.room, "sleep 0.5")
         first, second = await self.hub.verify(self.room, "main"), await self.hub.verify(self.room, "main")
         await self.in_state(first, "running")
-        await until(lambda: (Path(self.dir) / "verify/repo/a.txt").exists())
+        await until(lambda: any(Path(self.dir).glob("verify/*/repo/a.txt")))
         os.rename(self.project, self.project + "-moved")
         with self.assertLogs("agent_room", "ERROR"):
             row = await self.ends(second)

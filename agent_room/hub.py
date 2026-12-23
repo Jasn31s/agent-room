@@ -1357,6 +1357,8 @@ class Hub:
             raise HubError("nothing can be verified here: the project was not a git repository when the room was made")
         if not (ref is None and a) and not (isinstance(ref, str) and 0 < len(ref) <= 200):
             raise HubError("name a branch or a commit")
+        if ref and ref.startswith("-"):  # it reads like an option, whatever somebody has called a branch
+            raise HubError("a ref that starts with - is refused; write the branch in full (refs/heads/...), or a full SHA")
         own = a and ref in (None, "HEAD")
         if a and not own and ref.startswith(("HEAD", "@")):  # the project would read it as its own checkout
             raise HubError("of the refs that begin with HEAD or @, only HEAD itself can be used; name a branch or a commit")

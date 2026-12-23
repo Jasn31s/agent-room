@@ -119,7 +119,7 @@ agent-room.db            SQLite (+ -wal, -shm)
 profiles/<provider>/<name>/   vendor-owned config dirs (see §6); the hub never reads inside
 run/<agent-id>/          per-launch MCP config file; contains no secret
 git/<project>/           the hub's view of a project: its commits and branches, under a config no agent can write (§10.1)
-verify/                  the one run of the verifier that is going on; deleted before and after each (§10.1)
+verify/                  the one run of the verifier that is going on, in a new folder; deleted before and after each (§10.1)
 new/                     where a new worktree is filled before it is moved to its place; emptied at each start of the hub (§11)
 logs/
 ```
@@ -1125,8 +1125,11 @@ An agent saying "tests pass" is a claim. A `test_runs` row is a fact the hub pro
   judged again. Until then the run ends with its agent's launch or interrupt; after that it does not depend on it.
 - A name means a branch, a tag, a remote branch, a full SHA or the beginning of one (7 digits or more), exactly. The hub
   does not leave it to git's rules, because under those a tag called `main`, which any agent can make, comes before the
-  branch. A name that means two different things is refused, and so is one that is counted from another (`main~1`).
-- The commit is copied, with its history, into a new repository in `verify/` without a remote. It is copied and not borrowed
+  branch. A name that means two different things is refused, and so is one that is counted from another (`main~1`), or that
+  starts with `-`, even if a branch has that name.
+- Each run has a new folder in `verify/`, with a name that nobody can guess. So a process that outlived an earlier run does not
+  find these files where its own were. One that goes looking for them on purpose still can, until M5 adds a sandbox.
+- The commit is copied, with its history, into a new repository there, without a remote. It is copied and not borrowed
   because git does not check a borrowed object against its name, and an agent can swap those: a failing commit read
   `passed` that way (probed). What an agent could change is not there: tags, replacements and `.git/shallow`. A project
   without its whole history cannot be verified. `shortcut: all of the history, for every run; keep a copy when that is slow.`

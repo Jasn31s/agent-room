@@ -187,9 +187,7 @@ CASES = [
     ("A7p", "hub", """if sha is None:
             raise HubError("that is no commit of this project")""", """if sha is None:
             sha = "0" * 40"""),
-    ("A7q", "verify", """names = [name] if SHA.fullmatch(name) or name.startswith("refs/") else [f""",
-     """names = [name] if SHA.fullmatch(name) or name.startswith("refs/") else [
-            _sha(await _git(f"--git-dir={view}", "rev-parse", name, cwd=view, check=False)) or ""] if name.startswith("-") else [f"""),
+    ("A7q", "hub", 'if ref and ref.startswith("-"):', "if False:"),
     ("A7r", "hub", """if a and not own and ref.startswith(("HEAD", "@")):  # the project would read it as its own checkout
 """, """if a and not own and ref.startswith("HEAD"):
             ref = await git._git("rev-parse", ref, cwd=project, check=False) or ref
@@ -230,7 +228,7 @@ CASES = [
      .replace("=? AND state", "=? AND commit_sha=? AND state").replace("(agent_id,)", "(agent_id, sha)")),
     ("A7aj", "hub", STILL_OPEN,
      'if a and self.db.execute("DROP INDEX IF EXISTS test_runs_unfinished") and any(run.launch is launch for run in self._runs.values()):'),
-    ("A7ak", "verify", 'view = _view(home, project)\n    if name == "HEAD":', 'view, name = _view(home, project), name.lstrip("-")\n    if name == "HEAD":'),
+    ("A7ak", "server", 'hub.verify(a["room_id"], ref, a["id"])', 'hub.verify(a["room_id"], ref and ref.lstrip("-"), a["id"])'),
     ("A7al", "server", 'hub.verify(a["room_id"], ref, a["id"])', 'hub.verify(a["room_id"], "HEAD" if ref == "@" else ref, a["id"])'),
     ("A7am", "hub", "else self._decide_by_rule(a, action, tool, subject, args)",
      'else self._decide_by_rule(a, action, tool, "{}" if name == "request_verification" else subject, args)'),
@@ -249,7 +247,7 @@ CASES = [
     ("A8b", "hub", 'for k, v in clean.items() if k != "commit"}', 'for k, v in clean.items() if k == "setup_command"}'),
     ("A8c", "hub", 'if tool == "verify":  # else', "if False:  # else"),
     # AC-9 and AC-10: results
-    ("A9a", "verify", "await _whole(asyncio.to_thread(_try_delete, where))", "pass"),
+    ("A9a", "verify", "await _whole(asyncio.to_thread(_try_delete, top))", "pass"),
     ("A9b", "verify", """["rm", "-rf", "--", str(path)]""", """["rm", "-rf", "--", f"{path}/"]"""),
     ("A9c", "verify", """subprocess.run(["find", str(path), "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"], stderr=subprocess.DEVNULL)""", "pass"),
     ("A9d", "hub", "async with self._turn:", "async with asyncio.Lock():"),
@@ -260,7 +258,7 @@ CASES = [
     ("A9i", "verify", "(bytes(tail.kept), True) if tail.cut else (raw + bytes(tail.kept), cut)", "(raw + bytes(tail.kept), cut or not raw and tail.cut)"),
     ("A9j", "verify", "del self.kept[:-RAW]", "pass"),
     ("A9k", "verify", """text = text.replace(f"{here}/repo", ".").replace(here, "<run>")""", "pass"),
-    ("A9l", "verify", "await _whole(asyncio.to_thread(_delete, where))", "pass"),
+    ("A9l", "verify", "await _whole(asyncio.to_thread(_delete, top))", "pass"),
     ("A9m", "hub", """"End of what it printed.", verdict])""", "verdict])"),
     ("A9n", "verify", """await _git("init", "--quiet", str(repo), cwd=where, limit=left())
             await _git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(_view(home, project)), sha, cwd=repo, limit=left())""",
@@ -281,8 +279,8 @@ CASES = [
     ("A9aa", "verify", """["find", str(path), "-type\"""", """["find", "-H", str(path), "-type\""""),
     ("A9ab", "hub", """*("| " + line for line in output.splitlines()),""", """*("| " + line for line in output.split("\\n")),"""),
     ("A9ac", "verify", "text[EDGE if cut else 0:][-OUTPUT:]", "text[EDGE if cut else 0:][:OUTPUT]"),
-    ("A9ad", "verify", """for folder in (where, where / "home", where / "tmp"):
-            folder.mkdir(mode=0o700)""", """where.mkdir(mode=0o700)
+    ("A9ad", "verify", """for folder in (top, where, where / "home", where / "tmp"):
+            folder.mkdir(mode=0o700)""", """where.mkdir(mode=0o700, parents=True)
         for name in ("home", "tmp"):
             os.makedirs(f"{home}/cache/{name}", exist_ok=True); os.symlink(f"{home}/cache/{name}", where / name)"""),
     ("A9ae", "verify", """    for here in {str(where), os.path.realpath(where)}:
@@ -307,18 +305,18 @@ CASES = [
     ("A9ai", "verify", CHECKOUT, CHECKOUT + '; os.makedirs(f"{home}/cache/{sha}", exist_ok=True); os.symlink(f"{home}/cache/{sha}", repo / "build")'),
     ("A9aj", "verify", "    # A folder must be writable to be emptied", "    if not os.path.exists(path):\n        return\n    # A folder must be writable to be emptied"),
     ("A9ak", "verify", "_try_delete(Path(home) / name)", "_try_delete((Path(home) / name).resolve())"),
-    ("A9al", "verify", """["find", str(path), "-type", "d", "!",""", """["find", str(path), "-path", f"{path}/repo", "-prune", "-o", "-type", "d", "!","""),
+    ("A9al", "verify", """["find", str(path), "-type", "d", "!",""", """["find", str(path), "-path", f"{path}/*/repo", "-prune", "-o", "-type", "d", "!","""),
     ("A9am", "verify", "_shown(tails, where))", '"".join(_shown([tail], where) for tail in tails))'),
     ("A9an", "verify", 'code, tail = await _execute(["/bin/sh", "-c", line]', 'globals().update(RAW=1 << 30 if step == "setup" else 1 << 16)\n                '
      'code, tail = await _execute(["/bin/sh", "-c", line]'),
     ("A9ao", "verify", 'text = raw.decode(errors="replace")\n', 'text = raw.decode(errors="replace")\n    if cut:\n        return scrub(text)[EDGE:][-OUTPUT:]\n'),
-    ("A9ap", "verify", """await _whole(asyncio.to_thread(_delete, where))
+    ("A9ap", "verify", """await _whole(asyncio.to_thread(_delete, top))
     try:
         repo = where / "repo"
-        for folder in (where, where / "home", where / "tmp"):
+        for folder in (top, where, where / "home", where / "tmp"):
             folder.mkdir(mode=0o700)""", """try:
         repo = where / "repo"
-        for folder in (where, where / "home", where / "tmp"):
+        for folder in (top, where, where / "home", where / "tmp"):
             folder.mkdir(mode=0o700, exist_ok=True)"""),
     ("A9aq", "hub", RUN, """seen = self.db.execute("SELECT * FROM test_runs WHERE commit_sha=? AND setup_command=? AND command=? AND state='passed'",
                                    (call["commit"], call["setup_command"], call["test_command"])).fetchone()
@@ -327,11 +325,13 @@ CASES = [
             """ + RUN),
     ("A9ar", "hub", "async with self._turn:", "async with asyncio.Lock() if a else self._turn:"),
     ("A9as", "hub", '"hub", "test", None, body)', '"hub", "test", None, body[:10_000])'),
-    ("A9at", "verify", "    finally:\n        await _whole(asyncio.to_thread(_try_delete, where))",
-     '    finally:\n        Path(home, "last-run.log").write_bytes(b"".join(bytes(tail.kept) for tail in tails))\n        await _whole(asyncio.to_thread(_try_delete, where))'),
+    ("A9at", "verify", "    finally:\n        await _whole(asyncio.to_thread(_try_delete, top))",
+     '    finally:\n        Path(home, "last-run.log").write_bytes(b"".join(bytes(tail.kept) for tail in tails))\n        await _whole(asyncio.to_thread(_try_delete, top))'),
     ("A9au", "verify", "1 << 16, 1 << 14", "1 << 16, 1 << 12"),
     ("A9av", "hub", RUN, RUN.replace("await git.run(", "await asyncio.shield(git.run(") + ")"),
     ("A9aw", "verify", 'text = text.replace(f"{here}/repo", ".").replace(here, "<run>")', 'text = re.sub(here, "<run>", re.sub(f"{here}/repo", ".", text))'),
+    ("A9ax", "verify", "secrets.token_hex(8)", '"run"'),
+    ("A9ay", "verify", "secrets.token_hex(8)", 'format(int(loop.time() * 1e9), "x")'),
     ("A10", "hub", 'return r["sender_kind"] == "agent" or r["kind"] == "test"', 'return r["sender_kind"] == "agent"'),
     # AC-11 to AC-19: how a run ends
     ("A11a", "verify", "code = await process.wait()  #",  # it waits for the output to end; the hub lets go of its own end first

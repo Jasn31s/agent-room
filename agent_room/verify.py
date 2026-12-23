@@ -16,6 +16,7 @@ import hashlib
 import logging
 import os
 import re
+import secrets
 import signal
 import subprocess
 import tempfile
@@ -31,7 +32,7 @@ GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-
 LOOK = 4  # seconds for a git call that takes none: an agent can put a named pipe where git expects a file
 WRITE = 300  # seconds for writing the files of a new worktree
 SHA = re.compile("[0-9a-f]{40}")
-FOLDERS = ("verify", "new")  # in the home: the one of a run, and the one where worktrees are made. Whatever is in them is deleted
+FOLDERS = ("verify", "new")  # in the home: the one for runs, and the one where worktrees are made. Whatever is in them is deleted
 # A view: its files, and its links into the project. An agent can make a view the common directory of its own worktree: a
 # `git config` there would then write this config, if git did not find it locked. Without replaceRefs an agent could have
 # git take one commit for another, and with the project's `shallow` it could hide a commit's history.
@@ -469,8 +470,9 @@ def _shown(tails, where):
 
 
 async def run(home, project, sha, setup, tests, limit):
-    """Check one commit out into a folder of its own, run the room's commands on it and delete the folder again."""
-    loop, where = asyncio.get_running_loop(), Path(home) / "verify"
+    """Check one commit out into a new folder of its own, run the room's commands on it and delete the folder again."""
+    loop, top = asyncio.get_running_loop(), Path(home) / "verify"
+    where = top / secrets.token_hex(8)  # a process that outlived its run knows where that one was, and not this one
     began, tails, step, code = loop.time(), [], "checkout", None
 
     def left():
@@ -479,10 +481,10 @@ async def run(home, project, sha, setup, tests, limit):
     def ended(state):
         return Ended(state, step, code, loop.time() - began, _shown(tails, where))
 
-    await _whole(asyncio.to_thread(_delete, where))
+    await _whole(asyncio.to_thread(_delete, top))
     try:
         repo = where / "repo"
-        for folder in (where, where / "home", where / "tmp"):
+        for folder in (top, where, where / "home", where / "tmp"):
             folder.mkdir(mode=0o700)
         try:
             # Copied, not borrowed: git gives each object it receives the name of its content, but does not check that of one
@@ -503,4 +505,4 @@ async def run(home, project, sha, setup, tests, limit):
                     return ended("timed out" if code is None else "failed")
         return ended("passed")
     finally:
-        await _whole(asyncio.to_thread(_try_delete, where))
+        await _whole(asyncio.to_thread(_try_delete, top))

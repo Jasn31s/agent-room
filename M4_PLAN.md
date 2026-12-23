@@ -89,13 +89,15 @@ start. Probed.)
 1. **Request.** An agent's call is judged like any room tool's (§9), and again once git has answered. Without a ref, or with
    `HEAD`, it means the commit its worktree is on, which the project's `.git/worktrees/` tells. Any other ref of an
    agent's that starts with `HEAD` or `@` is refused: the project would read it as its own. The human must name a ref.
+   Nobody's ref may start with `-`, even if a branch has that name.
 2. **Approval.** An agent's run is a broker request: tool `verify`, input `commit`, `setup_command`, `test_command`. The
    human's own call needs none.
 3. **Its turn.** The approval is judged again, as it may have waited long. `_stale()` misses a revoked allow and an interrupt
    that is over (AC-15). Once a run has begun, it no longer depends on its agent.
-4. **Commands.** `/bin/sh -c`, setup and then the tests, in `<home>/verify/`, which is deleted before and after every run and
-   at hub start. Each command has a session of its own and no stdin. It sees `PATH`, `LANG`, and as `HOME` and `TMPDIR` two
-   empty folders of the run's. What setup leaves running is killed before the tests begin.
+4. **Commands.** `/bin/sh -c`, setup and then the tests, in a new folder for each run, with a name that nobody can guess, in
+   `<home>/verify/`. All of that is deleted before and after every run and at hub start. Each command has a session of its own
+   and no stdin. It sees `PATH`, `LANG`, and as `HOME` and `TMPDIR` two empty folders of the run's. What setup leaves running is
+   killed before the tests begin.
 5. **Result.** Kill, then delete, then one transaction that stores the ending and posts one `test` message. Its first and
    last line are the hub's verdict. Between them: the last 4,000 characters of output, each line marked `| `, redacted before
    the cut, and without the run's folder (an agent that quoted the home would be refused). It goes to the agent that asked,
@@ -140,7 +142,7 @@ vendor binary. Runtime: CPython 3.12 with SQLite 3.53.1, and the git version sta
 | AC-6 | **End to end.** A simulated Claude commits in its worktree and calls `request_verification` over MCP, which answers with the run's id and commit before anyone decides. The request shows the full SHA and both commands, and neither command runs until the human allows it. Then that commit is tested, although the branch has moved on. Row and message agree, and the agent gets the message as its next turn. |
 | AC-7 | **Refusals.** Each gives its reason, stores no run and starts nothing: no test command; no repository; a ref that names no commit or starts with `-`; an agent's `HEAD~1` or `@`; no ref from the human; an attached session; an agent with an unfinished run, also when it asks twice at once; a remembered deny of the tool. A CLI's own request for `verify` is denied as unclassified. `set_commands` refuses a command that reads like a credential. |
 | AC-8 | **What is remembered.** An allow remembered for the room covers the next commit, asked for as `HEAD`. A changed setup or test command asks again. An allow everywhere is refused, by a decision and as a rule, and the request goes on waiting. |
-| AC-9 | **Honest results.** What one run leaves does not affect the next: a file that the tests need, ignored in the checkout or beside it; a read-only folder; a symlink in place of `verify/`, which is removed and not followed. Runs of two rooms never overlap. A failing test that prints blank lines and a passing verdict of its own reads `failed` in the message's first and last line. After 50 MB of output the hub has grown by less than 20 MB and stored at most 4,000 characters of it, with no part of a key that lay across the cut and no mention of the run's folder. |
+| AC-9 | **Honest results.** What one run leaves does not affect the next: a file that the tests need, ignored in the checkout or beside it; a read-only folder; a symlink in place of `verify/`, which is removed and not followed; a process that outlives its run and goes on writing where its files were, because every run has a new folder with a name that nobody can guess. (A process that goes looking for the next run on purpose stays a known risk until M5 adds a sandbox.) Runs of two rooms never overlap. A failing test that prints blank lines and a passing verdict of its own reads `failed` in the message's first and last line. After 50 MB of output the hub has grown by less than 20 MB and stored at most 4,000 characters of it, with no part of a key that lay across the cut and no mention of the run's folder. |
 | AC-10 | **No endless loop.** With a remembered allow, an agent that answers every result with a new request gets at most `auto_turn_budget` more turns from one human message. |
 
 **How a run ends.** Whatever ends it: one ending that nothing changes later; one `test` message, handed to the agent that
@@ -198,5 +200,6 @@ commands and last 20 runs, and each agent's branch.
 - **A pass is only exit status 0 on that commit.** An agent can weaken the tests, or what the command calls; a reviewer has
   to catch that. What an earlier run left elsewhere on the disk can also turn a later verdict.
 - **A `.git` that agents made** in a shared folder is trusted by the next room made on it. Read its config first.
-- **A process that leaves its session** (a daemon) survives the kill.
+- **A process that leaves its session** (a daemon) survives the kill. It no longer finds the next run's files where its own were,
+  but it can go looking for them, until M5 adds a sandbox (AC-9).
 - **Real projects may need more** than an empty `HOME`, and macOS is untested. Both are for M5.
