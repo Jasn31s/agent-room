@@ -200,6 +200,7 @@ CASES = [
     ("A7ab", "hub", "self._asker(agent_id, room_id, ref)[1] is not launch or", "self.launches.get(agent_id) is not launch or launch.halted or launch.interrupting or"),
     ("A7ac", "server", "raise ToolError(str(e)) from None", 'raise ToolError("refused") from None'),
     ("A7ad", "verify", 'if not (shared / "objects").is_dir():', "if False:"),
+    ("A7ae", "verify", 'sha + "^{commit}"', 'sha + "^{object}"'),
     ("A8a", "hub", 'for k, v in clean.items() if k != "commit"}', "for k, v in clean.items()}"),
     ("A8b", "hub", 'for k, v in clean.items() if k != "commit"}', 'for k, v in clean.items() if k == "setup_command"}'),
     ("A8c", "hub", 'if tool == "verify":  # else', "if False:  # else"),

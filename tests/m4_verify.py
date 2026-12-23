@@ -790,7 +790,8 @@ class Verifier(Repository, ServerCase):
         await self.refused("name a branch or a commit", self.room)
         self.commit("echo 2 > a.txt")
         self.commit("echo 3 > a.txt", self.worktree(a))
-        for ref in ("nope", "-x", "--help", "--all", "a\0b", "\ud800", "HEAD:a.txt", "HEAD~1", "@", "HEAD^0", "@{u}", "", "main\nmain", "x" * 300, 7):
+        others = self.sh("git rev-parse main: main:a.txt").split()  # a folder and a file: not every SHA names a commit
+        for ref in (*others, "nope", "-x", "--help", "--all", "a\0b", "\ud800", "HEAD:a.txt", "HEAD~1", "@", "HEAD^0", "@{u}", "", "main\nmain", "x" * 300, 7):
             with self.subTest(ref=ref):
                 why = "name a branch or a commit" if ref in ("", "x" * 300, 7) else "that is no commit"
                 await self.refused("only HEAD itself" if str(ref).startswith(("HEAD", "@")) else why, self.room, ref, a)
