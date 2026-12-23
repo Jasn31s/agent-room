@@ -587,7 +587,9 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     # AC-11 to AC-19: how a run ends
     ("A11a", "verify", "code = await process.wait()  #",  # it waits for the output to end; the hub lets go of its own end first
      "code = await process.wait(); os.dup2(stdin, stdout); await asyncio.wait([tail.closed], timeout=6)  #"),
-    ("A11b", "verify", "( (exec >/dev/null 2>&1; cat <&3; kill -KILL 0) & ); exec", "(exec >/dev/null 2>&1; cat <&3; kill -KILL 0) & exec"),
+    ("A11b", "verify", "( (exec >/dev/null 2>&1; cat <&3; {KILLER} $$; kill -KILL 0) & ); exec", "(exec >/dev/null 2>&1; cat <&3; {KILLER} $$; kill -KILL 0) & exec"),
+    ("A11c", "verify", "await asyncio.to_thread(session.kill_all, spawning.result().pid)", "pass"),
+    ("A11d", "session", "for _ in range(100):", "for _ in range(1):"),
     ("A12a", "verify", "                if code != 0:", '                if code != 0 and (code is None or step == "tests"):'),
     ("A12b", "verify", "return code if code is None or code >= 0 else 128 - code, tail", "return code, tail"),
     ("A12c", "hub", "        if told:\n            self._deliver_soon(told)", '        if told and state == "passed":\n            self._deliver_soon(told)'),
@@ -764,12 +766,13 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
                 self.pending.pop(other).set_result((allow, reason))"""),
     ("A16", "hub", "            run.stopped = CANCELLED\n            run.task.cancel()", "            run.stopped = CANCELLED"),
     ("A17", "hub", """result, ending, run.told = None, ("interrupted", "the hub was shut down"), False""", """result, ending = None, ("cancelled", None)"""),
-    ("A18a", "verify", "( (exec >/dev/null 2>&1; cat <&3; kill -KILL 0) & ); ", ""),
+    ("A18a", "verify", "( (exec >/dev/null 2>&1; cat <&3; {KILLER} $$; kill -KILL 0) & ); ", ""),
     ("A18b", "hub", "            self._settle_runs()\n            git.tidy(self.home)", "            git.tidy(self.home)"),
     ("A18c", "hub", """if told:
                 self._write("INSERT INTO deliveries""", """told = row["requested_by_agent_id"]
             if told:
                 self._write("INSERT INTO deliveries"""),
+    ("A18d", "verify", "cat <&3; {KILLER} $$; kill", "cat <&3; kill"),
     ("A19", "hub", "        self._open()\n        self._settle_runs()\n        run = self._runs.get", "        self._open()\n        run = self._runs.get"),
     ("A19b", "hub", SETTLED, "a or " + SETTLED),
 ]

@@ -17,13 +17,16 @@ import logging
 import os
 import re
 import secrets
+import shlex
 import signal
 import subprocess
+import sys
 import tempfile
 from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple
 
+from . import session
 from .sanitize import scrub
 
 log = logging.getLogger("agent_room")
@@ -44,9 +47,10 @@ ENTRY = ("HEAD", "commondir", "gitdir", "index")  # what a repository keeps abou
 OUTPUT = 4000          # characters of a run's output that are kept
 RAW, EDGE = 1 << 16, 1 << 14  # bytes held while it runs, and how much of their beginning may be half a secret
 # The command runs in a session of its own, with no stdin. A watcher beside it reads a pipe that only the hub holds
-# open. When that closes, however the hub ended, the watcher kills the whole group. It is a grandchild: a test program
-# that waits for all its children would wait for the watcher too.
-WATCHED = 'exec 3<&0; ( (exec >/dev/null 2>&1; cat <&3; kill -KILL 0) & ); exec 3<&- </dev/null; exec "$@"'
+# open. When that closes, however the hub ended, the watcher kills the whole session, and at least its group if that fails.
+# It is a grandchild: a test program that waits for all its children would wait for the watcher too.
+KILLER = shlex.join((sys.executable, "-I", session.__file__))
+WATCHED = f'exec 3<&0; ( (exec >/dev/null 2>&1; cat <&3; {KILLER} $$; kill -KILL 0) & ); exec 3<&- </dev/null; exec "$@"'
 
 
 class GitError(Exception):
@@ -96,7 +100,7 @@ async def _whole(coro):
 
 
 async def _execute(argv, env, cwd, limit=None):
-    """Run one program. Returns (exit code, or None at the limit, and its _Tail). Its whole group is gone by then."""
+    """Run one program. Returns (exit code, or None at the limit, and its _Tail). Its whole session is gone by then."""
     tail, spawning, transport = _Tail(), None, None
     stdin, held = os.pipe()  # `held` is this process's end of the watcher's pipe
     read, stdout = os.pipe()
@@ -107,8 +111,12 @@ async def _execute(argv, env, cwd, limit=None):
         os.close(stdin)
         os.close(stdout)
         if spawning and spawning.exception() is None:
-            with suppress(ProcessLookupError):
+            with suppress(ProcessLookupError, PermissionError):  # macOS says the second while a dead one is in the group
                 os.killpg(spawning.result().pid, signal.SIGKILL)  # shortcut: no grace; SIGTERM first when a real suite needs it
+            try:
+                await asyncio.to_thread(session.kill_all, spawning.result().pid)
+            except (OSError, subprocess.SubprocessError) as e:
+                log.error("only a command's own process group was killed, because ps could not be run: %s", e)
             await spawning.result().wait()
         if transport:
             await asyncio.wait([tail.closed], timeout=1)  # a process that left the session may hold the output open

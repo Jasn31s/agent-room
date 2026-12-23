@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import sqlite3
@@ -50,6 +51,11 @@ def left_running():
     return f"{slow()} & sleep 0.2; kill -0 $!"
 
 
+def apart(command):
+    """The same in a process group of its own, but in the same session. GNU `timeout` does that, which macOS does not have."""
+    return f"{sys.executable} -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1], shell=True, process_group=0))' {shlex.quote(command)}"
+
+
 # A process that the hub cannot kill, because it leaves the session. (In Python: macOS has no command for that.) It adds to a file for
 # as long as there is one, so that a test can tell that it is at work, and makes the check pass that stands where its own one was.
 OUTLIVES = """
@@ -71,8 +77,8 @@ for _ in range(1200):
 
 
 def running(command):
-    """The live processes that run exactly this command. A zombie is not alive."""
-    lines = subprocess.run(["ps", "-axo", "stat=,args="], capture_output=True, text=True, check=True).stdout.splitlines()
+    """The live processes that run exactly this command. A zombie is not alive. (Without -ww, macOS may cut long lines.)"""
+    lines = subprocess.run(["ps", "-axww", "-o", "stat=", "-o", "args="], capture_output=True, text=True, check=True).stdout.splitlines()
     return [line for line in lines if not line.startswith("Z") and line.split(maxsplit=1)[1:] == [command]]
 
 
@@ -610,7 +616,7 @@ class Worktrees(Repository, ServerCase):
                 async with asyncio.timeout(15):
                     await self.hub.start_agent(c)
             self.sh(f"rm {pipe}")
-        processes = subprocess.run(["ps", "-axo", "args="], capture_output=True, text=True, check=True).stdout
+        processes = subprocess.run(["ps", "-axww", "-o", "args="], capture_output=True, text=True, check=True).stdout
         self.assertEqual((self.state(c), self.state(a), f"--git-dir={self.dir}" in processes), ("stopped", "idle", False))
 
     async def killed(self, what):
@@ -1344,7 +1350,7 @@ class Verifier(Repository, ServerCase):
         await until(lambda: not self.hub._runs)
         self.assertEqual((log.read_text().split(), self.endings()), (["in", "out"] * 3, [("passed", None), ("cancelled", None)] * 3))
         log.unlink()
-        self.hub.set_commands(self.room, f"for i in $(seq 40); do echo a >> {log}; sleep 0.05; done")
+        self.hub.set_commands(self.room, apart(f"for i in $(seq 40); do echo a >> {log}; sleep 0.05; done"))
         self.hub.set_commands(other, f"echo b >> {log}; sleep 0.5; echo b >> {log}")
         first, _ = [await self.hub.verify(room, "main") for room in (self.room, other)]
         await until(log.exists)
@@ -1444,7 +1450,7 @@ class Verifier(Repository, ServerCase):
     async def test_ac11_a_pass_that_leaves_a_process_behind(self):
         reaps = "exec " + sys.executable + " -c 'import os\nwhile True:\n  try: os.wait()\n  except ChildProcessError: break'"
         leaves_it, rounds = self.outlives()
-        for tests in (left_running(), leaves_it, reaps):  # the last waits for every child it has
+        for tests in (left_running(), apart(left_running()), leaves_it, reaps):  # the last waits for every child it has
             with self.subTest(tests):
                 began = time.monotonic()
                 self.assertEqual((await self.human(tests))["state"], "passed")
@@ -1452,6 +1458,20 @@ class Verifier(Repository, ServerCase):
         before = rounds.stat().st_size
         await asyncio.sleep(0.5)
         self.assertGreater(rounds.stat().st_size, before, "the process did not outlive its run")
+        with mock.patch.object(verify.session, "kill_all", side_effect=FileNotFoundError(2, "no ps")), self.assertLogs("agent_room", "ERROR") as logs:
+            self.assertEqual((await self.human(left_running()))["state"], "passed")  # without `ps` its group is killed all the same
+        self.assertIn("only a command's own process group was killed", logs.output[0])
+
+    async def test_ac11_what_is_started_while_the_rest_is_killed_is_killed_too(self):
+        """Here a process that was left behind starts another one just after `ps` has made its list."""
+        ready, listed, started, tools = (self.outside / name for name in ("ready", "listed", "started", "bin"))
+        tools.mkdir()
+        (tools / "ps").write_text(f"#!/bin/sh\n{shutil.which('ps')} \"$@\"\ntest ! -e {ready} || {{ touch {listed}; sleep 0.3; }}\n")
+        (tools / "ps").chmod(0o755)
+        starts_it = apart(f"touch {ready}; until test -e {listed}; do sleep 0.01; done; {slow()} & kill -0 $! && touch {started}; wait")
+        with mock.patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}):
+            self.assertEqual((await self.human(f"{starts_it} & until test -e {ready}; do sleep 0.01; done"))["state"], "passed")
+        self.assertTrue(started.exists())
 
     async def test_ac12_a_failure_has_its_status_and_says_whose(self):
         crash = f"{sys.executable} -c 'import os; os.kill(os.getpid(), 11)'"
@@ -1460,13 +1480,14 @@ class Verifier(Repository, ServerCase):
                 row = await self.human(tests, setup)
                 self.assertEqual((row["state"], row["reason"], row["exit_code"]), ("failed", reason, status))
         self.assertFalse((self.outside / "ran").exists())
-        alive = f"ps -axo stat=,args= | grep -v '^Z' | grep -c '[^ ]* *{slow()}$'"
-        self.assertEqual((await self.human(f"{alive}; true", left_running()))["output_tail"], "0\n")
+        alive = f"ps -axww -o stat= -o args= | grep -v '^Z' | grep -c '[^ ]* *{slow()}$'"
+        row = await self.human(f"{alive}; true", f"{left_running()} && {apart(left_running())} && {alive}")
+        self.assertEqual((row["state"], row["output_tail"]), ("passed", "2\n0\n"))  # both are there at the end of setup, and gone before the tests
 
     async def test_ac13_a_run_that_takes_too_long(self):
         with mock.patch.object(hub_module, "VERIFY_TIMEOUT", 1.5):
             for tests, setup, reason in ((f"yes $HOME | head -c 99999; {slow()}", "", "tests"), (f"trap '' TERM; {slow()}", "", "tests"), (f"trap 'exit 0' TERM; {slow()} & wait", "", "tests"),
-                                         ("sleep 1", "sleep 1", "tests"), ("true", slow(), "setup")):
+                                         ("sleep 1", "sleep 1", "tests"), ("true", apart(slow()), "setup")):
                 with self.subTest(tests=tests, setup=setup):
                     row = await self.human(tests, setup)
                     self.assertEqual((row["state"], row["reason"]), ("timed out", reason))
@@ -1687,7 +1708,7 @@ class Verifier(Repository, ServerCase):
         return runs
 
     async def test_ac16_the_human_cancels(self):
-        for run in reversed(await self.three(f"trap '' TERM; {slow()}")):
+        for run in reversed(await self.three(apart(f"trap '' TERM; {slow()}"))):
             self.hub.cancel_run(run["run"])
             self.hub.cancel_run(run["run"])  # impatience changes nothing
             await until(lambda: self.runs()[run["run"] - 1]["state"] not in OPEN)
@@ -1707,7 +1728,7 @@ class Verifier(Repository, ServerCase):
     async def test_ac17_the_hub_is_closed(self):
         for cancelled in (False, True):
             with self.subTest(after_a_cancel=cancelled):
-                await self.three(f"trap '' TERM; {slow()}")
+                await self.three(apart(f"trap '' TERM; {slow()}"))
                 if cancelled:
                     self.hub.cancel_run(1)
                 began = time.monotonic()

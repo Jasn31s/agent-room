@@ -1134,8 +1134,9 @@ An agent saying "tests pass" is a claim. A `test_runs` row is a fact the hub pro
   `passed` that way (probed). What an agent could change is not there: tags, replacements and `.git/shallow`. A project
   without its whole history cannot be verified. `shortcut: all of the history, for every run; keep a copy when that is slow.`
 - Setup and tests run in it through `/bin/sh -c`. Each has a session of its own, no stdin, and as its environment `PATH`,
-  `LANG` and an empty `HOME` and `TMPDIR`. Checkout, setup and tests share 900 seconds. Then the process group is killed, the
-  folder deleted, and the ending stored, in that order. A hub that dies takes the run with it: a watcher in the group kills it.
+  `LANG` and an empty `HOME` and `TMPDIR`. Checkout, setup and tests share 900 seconds. Then every process of the session is
+  killed, whatever its process group (`timeout` makes one of its own), the folder deleted, and the ending stored, in that order.
+  A hub that dies takes the run with it: a watcher in the session does that killing.
 - The ending is stored together with one `test` message, addressed to the agent that asked. The hub's verdict is its first
   and last line. Between them stand the last 4,000 characters of output, redacted, each line marked `| `.
 - Only the verifier writes `test_runs`. No MCP tool does.

@@ -55,6 +55,7 @@ has business there, so the deny guards them for free.
 | Unit | Change |
 |---|---|
 | `agent_room/verify.py` (new) | All that runs git or a room's commands. It deletes two things only: a run's folder, and what an unfinished start made. The accepted test that bans deletes does not read this file, so a new one does (AC-3). |
+| `agent_room/session.py` (new) | Kills every process of a command's session. The hub calls it, and the watcher of a killed hub runs it. |
 | `schema.sql` | The columns §7 already lists for `rooms`, `agents` and `test_runs`. Also `rooms.repository` (decision 6), and in `test_runs`: `state` (`waiting`, `queued`, `running`, then an ending from section 5), `reason`, `setup_command`, `message_id`, `CHECK ((state = 'passed') = (exit_code IS 0))`, and a unique index that allows an agent one unfinished run. |
 | `hub.py` | `set_commands(room_id, test_command, setup_command="")`, `verify(room_id, ref=None, agent_id=None)`, where no agent means the human, and `cancel_run(run_id)`. The worktree at start, the deny for resolved paths, the credit. `decide` and `add_rule` refuse an allow for `verify` everywhere. |
 | `server.py` | The room tool `request_verification(ref?)`. It returns the run's id and commit, and its description says that only committed work is tested. |
@@ -96,8 +97,9 @@ start. Probed.)
    that is over (AC-15). Once a run has begun, it no longer depends on its agent.
 4. **Commands.** `/bin/sh -c`, setup and then the tests, in a new folder for each run, with a name that nobody can guess, in
    `<home>/verify/`. All of that is deleted before and after every run and at hub start. Each command has a session of its own
-   and no stdin. It sees `PATH`, `LANG`, and as `HOME` and `TMPDIR` two empty folders of the run's. What setup leaves running is
-   killed before the tests begin.
+   and no stdin. It sees `PATH`, `LANG`, and as `HOME` and `TMPDIR` two empty folders of the run's. When it is over, every process
+   of its session is killed, also one in a process group of its own, such as `timeout` makes. So nothing that setup leaves
+   running is there when the tests begin.
 5. **Result.** Kill, then delete, then one transaction that stores the ending and posts one `test` message. Its first and
    last line are the hub's verdict. Between them: the last 4,000 characters of output, each line marked `| `, redacted before
    the cut, and without the run's folder (an agent that quoted the home would be refused). It goes to the agent that asked,
@@ -105,8 +107,8 @@ start. Probed.)
    nobody asked for.
 
 Two traps, both probed. On CPython 3.12, `proc.wait()` also waits for the output pipe, so a passing test that leaves a
-process behind looks like a timeout: watch `returncode`. And a killed hub can kill nothing: a watcher in the group of every
-git call and command reads a pipe from the hub, and kills the group when it closes.
+process behind looks like a timeout: watch `returncode`. And a killed hub can kill nothing: a watcher in the session of
+every git call and command reads a pipe from the hub, and kills the session when it closes.
 
 ## 4. Steps
 

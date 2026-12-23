@@ -14,7 +14,7 @@ if os.environ.get("M4_MUTATION"):  # tests/m4_mutations.py: this hub is changed 
 from agent_room.fake import FakeAdapter
 from agent_room.hub import Hub
 
-from .m4_verify import running, slow
+from .m4_verify import apart, running, slow
 
 
 async def main(what, home, project):
@@ -29,7 +29,7 @@ async def main(what, home, project):
             await asyncio.sleep(0.02)
         assert not starting.done()
     else:
-        hub.set_commands(room, slow())
+        hub.set_commands(room, apart(slow()))
         if what == "tests":  # before the filter is slow, or its own worktree would not get done
             await hub.start_agent(agent)
         await hub.verify(room, "main")
