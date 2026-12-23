@@ -153,13 +153,15 @@ async function refresh() {
   reading = true;
   while (again) {
     again = false;
-    const cards = [...$("cards").children].map((el) => el.dataset.key);
+    const asked = room, cards = [...$("cards").children].map((el) => el.dataset.key);
+    const lines = following || room !== state?.room ? limit : Math.max(limit, shown.lines.length);  // who reads back has more of them on the page
     let next = null;
     try {
-      const answer = await call(`state?room=${room}&limit=${limit}&cards=${cards}`);
+      const answer = await call(`state?room=${room}&limit=${lines}&cards=${cards}`);
       if (answer.ok) next = await answer.json();
     } catch { /* the end of the stream says so */ }
     if (!connected) continue;  // that has been shown; it reads again once the stream is back
+    if (asked !== room) continue;  // the human has opened another room meanwhile, and that one is read next
     if (next) render(next);
     else setTimeout(refresh, 2000);
     offline(next ? "" : LOST);
@@ -184,10 +186,10 @@ async function act(action, args, error) {
 // A button that does one thing, once at a time.
 function button(label, run, props = {}) {
   const el = h("button", { type: "button", ...props }, label);
-  el.onclick = async () => {
+  el.onclick = async (event) => {
     if (el.busy) return;
     el.busy = el.disabled = true;
-    try { await run(el); } finally {
+    try { await run(el, event); } finally {
       el.busy = false;
       el.disabled = Boolean(el.off);
     }
@@ -212,10 +214,13 @@ const MODE = {  // in a few words, and in full
 const WANTS = {  // what a request is for: on the request, beside the agent, and in the conversation
   command: ["run this", "run a command", "run"],
   file_change: ["change this file", "change a file", "change"],
+  delete: ["delete this file", "delete a file", "delete"],
+  move: ["move this file", "move a file", "move"],
   file_read: ["read this", "read something", "read"],
   network: ["go online for this", "go online", "go online for"],
 };
 
+const wants = (r) => WANTS[r.kind === "file_change" && WANTS[r.tool] ? r.tool : r.kind];  // Antigravity asks for the last two by name
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const list = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 const here = () => state.rooms.find((r) => r.id === state.room);
@@ -227,6 +232,7 @@ function render(next) {
   if (moved) {
     $("text").value = drafts.get(state.room) ?? "";
     following = true;
+    was = "";
   }
   room = state.room ?? 0;
   renderCards(state.requests.filter((r) => r.waiting));
@@ -236,6 +242,8 @@ function render(next) {
   renderMessages();
   renderComposer();
   renderRecord();
+  offer();  // when everything around the requests has its size
+  follow();  // and last, when the conversation has its own
 }
 
 // ---- rooms
@@ -276,7 +284,7 @@ function stateOf(a) {
   const asks = state.requests.find((r) => r.waiting && r.agent === a.name && r.room === here().name);
   if (!a.exit_confirmed && !a.launched) return ["off", "Not confirmed",  // an earlier hub never saw this process end
     "Agent Room could not see this agent's process end. Check that it is gone, then confirm it: only then can the agent start."];
-  if (asks) return ["wait", "Needs you", `Wants to ${(WANTS[asks.kind] ?? ["", "use a tool"])[1]}`];
+  if (asks) return ["wait", "Needs you", `Wants to ${(wants(asks) ?? ["", "use a tool"])[1]}`];
   if (a.kind === "attached") return a.state === "attached" ? ["idle", "Attached", ATTACHED] : ["off", "Cut off", `${a.reason ?? ""} (${ATTACHED})`];
   return {
     starting: ["work", "Starting", "Its program is starting"],
@@ -425,34 +433,48 @@ for (const form of document.querySelectorAll("form[data-action]")) {
 const drafts = new Map(), skipped = new Set();  // skipped: agents the human took off the recipients
 const log = $("log");
 let following = true;  // the newest is in view, and is kept there
+let stood = 0, was = "";  // where the conversation stood, and what it was like, when the page last looked
+let shown = { lines: [], older: false };  // what the conversation shows
 
-log.onscroll = () => { following = log.scrollHeight - log.scrollTop - log.clientHeight < 40; };
-const follow = new ResizeObserver(() => { if (following) log.scrollTop = log.scrollHeight; });
-follow.observe(log);
-follow.observe(log.firstElementChild);
+for (const kind of ["scroll", "toggle"]) log.addEventListener(kind, () => {  // toggle: the human opened a reasoning, and reads
+  const end = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  if (end || kind === "toggle" || log.scrollTop < stood) following = end;  // it is not the human who leaves the end when there is less room for it
+  stood = log.scrollTop;
+}, true);
+
+function follow() {
+  const now = [log.scrollHeight, log.clientHeight, $("messages").lastElementChild?.dataset.key].join();  // one line may go for each that comes
+  if (following && now !== was) log.scrollTop = log.scrollHeight;  // only then: nothing else pulls back a human who begins to scroll up
+  was = now;
+}
+new ResizeObserver(follow).observe(log);
 
 function renderMessages() {
-  const lines = [], answers = [...state.answers];  // both in order of time; a decision goes before the first message that is later
-  const answered = (until) => { while (answers.length && !(answers[0].decided_at > until)) lines.push({ id: `a${answers[0].id}`, answer: answers.shift() }); };
+  const lines = [], answers = [...state.answers];  // each says before which message it goes, in order
+  const answered = (before) => { while (answers[0]?.before === before) lines.push({ id: `a${answers[0].id}`, answer: answers.shift() }); };
   for (const m of state.messages) {
-    answered(m.created_at);
-    const last = lines.at(-1)?.message;
-    lines.push({ id: `m${m.id}`, message: m, follows: m.kind === "reasoning" && last !== undefined && last.sender === m.sender });
+    answered(m.id);
+    lines.push({ id: `m${m.id}`, message: m });
   }
-  answered(undefined);
+  answered(null);  // after the last message
+  // What is new pushes the oldest out of what the hub sends, but not from under the eyes of a human who reads back.
+  const kept = following ? 0 : Math.max(shown.lines.findIndex((line) => line.id === lines[0]?.id), 0);
+  if (kept) again = true;  // the next read has these, too, as they are now
+  shown = { lines: [...shown.lines.slice(0, kept), ...lines], older: kept ? shown.older : state.older };
+  shown.lines.forEach((line, i, all) => { line.follows = line.message?.kind === "reasoning" && all[i - 1]?.message?.sender === line.message.sender; });
   const fresh = $("messages").children.length > 0 && !$("log").hidden;
-  sync($("messages"), lines, (line) => {
+  sync($("messages"), shown.lines, (line) => {
     const el = line.answer ? makeAnswer(line.answer) : makeMessage(line.message);
     if (fresh) el.classList.add("new");
     return el;
   }, (el, line) => {
-    el.classList.toggle("follows", Boolean(line.follows));
+    el.classList.toggle("follows", line.follows);
     if (line.message) updateMessage(el, line.message);
   });
-  $("older").hidden = !state.older;
+  $("older").hidden = !shown.older;
   $("log").hidden = !lines.length;
   $("start").hidden = lines.length > 0;
-  $("spacer").hidden = lines.length > 0 || viewed !== null;  // a request is always at the bottom, so that its buttons stay put
+  $("spacer").hidden = lines.length > 0 || cards().length > 0;  // a request is always at the bottom, so that its buttons stay put
   if (!lines.length) renderStart();
 }
 
@@ -484,16 +506,19 @@ function reasoning(said) {
 }
 
 function makeAnswer(r) {
-  const { what, by, why } = said(r), code = h("code");
-  const verb = r.what ? WANTS[r.kind]?.[2] ?? "use" : "use";
-  code.append(visible(r.what || r.tool));
-  const el = h("li", { className: "entry" }, icon(r.status === "allowed" ? "run" : "no"), h("b", { className: "who" }, r.agent), " ", h("span", {}, `asked to ${verb}`),
-    " ", code, " ", h("span", { className: "by" }, `${what} ${by}${why ? `: ${why}` : ""}`));
+  const { what, by, why } = said(r), asks = r.told && r.kind === "question", asked = h(asks ? "q" : "code", { title: r.what });
+  asked.append(visible(r.what));
+  if (r.told) asked.style.minWidth = `min(${r.what.length}ch, 9em)`;  // so much of it can always be read
+  const el = h("li", { className: "entry" }, icon(r.status === "allowed" ? "run" : "no"), h("b", { className: "who", title: r.agent }, r.agent));
+  for (const part of [
+    ...asks ? [h("span", {}, "asked"), asked, h("span", {}, `from ${r.tool.split("__")[1]}`)]  // an MCP server's question
+      : r.told ? [h("span", {}, `asked to ${wants(r)[2]}`), asked] : [h("span", {}, "asked to use"), tool(r), r.what && asked],
+    h("span", { className: "by" }, `${what} ${by}${why && ":"}`), why && h("span", { className: "why", title: why }, why)]) if (part) el.append(" ", part);
   el.dataset.seat = color(r.seat);
   return el;
 }
 
-$("older").onclick = () => { limit += 200; refresh(); };
+$("older").onclick = () => { limit = shown.lines.length + 200; refresh(); };
 
 // ---- a room where nothing has happened yet
 
@@ -585,82 +610,233 @@ $("composer").onsubmit = async (event) => {
 
 // ---- permission requests
 //
-// All of them are in one scrolling area above the composer, oldest first. It is as high as the request in view, so
-// that one looks as if it were alone. Nothing but the human moves it: an arrival goes below, and a decided request
-// keeps its place and its size. It leaves later, while neither the pointer nor the keyboard is there. So whatever
-// takes its place never has its Allow button under a pointer that has just answered.
+// One request is in view, above the composer, the oldest first. The others wait out of sight, and what is in them is inert.
+// "Show next" leads to them, and so does Tab, on from the one in view: the keyboard is then on the request, and its Allow
+// still a few keys away.
+// Scrolling does not: a request that is higher than there is room for scrolls in itself. An arrival moves nothing. A decided
+// request keeps its place and its size, and leaves later, while nobody is at the requests.
+//
+// No answer goes to a request that the human does not see:
+// - A press of Allow or Deny counts only if the button and its request were on the screen already when it was made, and have
+//   not moved until it is carried out. A press can be made long before the page hears of it, so it goes by the time of the press.
+// - If scrolling hides what the keyboard is on, the keyboard lets go of it.
+// - No Allow or Deny comes to a mouse that rests: both go to the other end of their row. And a press of the mouse counts only
+//   on a button that the human brought it to.
 
-const announced = new Set(), strips = $("strips"), STAYS = 4000;  // ms a decided request is shown at least
-let viewed = null;  // the request in view
+const announced = new Set(), strips = $("strips");
+const GAP = 10, STAYS = 4000;  // px under a request, and around a button; ms a decided one is shown at least
+const BEHIND = 60, FRAMES = 5;  // ms and frames after which the screen shows what the page has
+let viewed = null;     // the request in view, or null if there is none
+let inSight = [];      // those of its buttons that were in view when the page last looked
+let still = 0;         // from when on a press counts, or Infinity while the screen may be behind
+let since = 0, frames = 0;  // the first frame since then, and how many there have been
+let armed = null;      // the button that the last press of a mouse or a finger went down on, if that press counts
+let turned = -Infinity;  // when the human last turned the wheel, or scrolled with a finger
+let mouse = null;      // where it is, on the screen too, and the button that the human brought it to: { x, y, at, on }
+let gone = !document.hasFocus();  // it may have been over something else than the page since: a list, a menu, another program's window
+
+const PLACE = "agent-room-mouse";  // a page that is loaded, or shown again, is not told: it goes by the last one, in this tab or another
+const recall = () => {
+  const last = JSON.parse(localStorage.getItem(PLACE));
+  mouse = last && { ...last, ...mouse?.at === last.at && { x: mouse.x, y: mouse.y } };
+};
+recall();
 
 const cards = () => [...$("cards").children];
-const measure = new ResizeObserver(fit);
+const waits = (el) => !el.dataset.outcome;
+const keys = (el) => el && waits(el) ? [...el.querySelectorAll(".allow, .deny")] : [];
+const over = (el, by = 0) => {
+  const { left, right, top, bottom } = el.getBoundingClientRect();
+  return mouse.x > left - by && mouse.x < right + by && mouse.y > top - by && mouse.y < bottom + by;
+};
+const under = (by) => mouse && viewed && over(viewed) ? keys(viewed).filter((key) => over(key, by)) : [];  // the mouse
 
-function fit() {
-  if (viewed) strips.style.height = `${viewed.offsetHeight + 10}px`;  // 10: the space under it
-  settle();
+function inView(el) {  // all of it, or so much that it fills most of the view: zoomed in with two fingers, there may be no room for more
+  const at = el.getBoundingClientRect(), eye = visualViewport, edge = el === viewed ? 14 : 2;  // nothing is written on the edge of a request
+  const fits = (from, to, start, room) => Math.min(to, start + room) - Math.max(from, start) >= Math.min(to - from - edge, room * .75);
+  return fits(at.left, at.right, eye.offsetLeft, eye.width) && fits(at.top, at.bottom, eye.offsetTop, eye.height);
+}
+
+const sighted = () => viewed && inView(viewed) ? keys(viewed).filter(inView) : [];
+
+function seen(key) {  // this button and its request are on the screen, as far as the page knows, and nothing covers it
+  const at = key.getBoundingClientRect();
+  return sighted().includes(key) && viewed.contains(document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2));
 }
 
 function view(el) {
-  measure.disconnect();
   viewed = el ?? null;
   strips.hidden = !viewed;
+  for (const one of cards()) {
+    one.classList.toggle("viewed", one === viewed);
+    for (const part of one.children) part.inert = one !== viewed;
+  }
   if (!viewed) return;
-  measure.observe(viewed);
-  measure.observe(strips);  // the window may leave it less room, or more
-  strips.style.height = `${viewed.offsetHeight + 10}px`;
-  strips.scrollTop = viewed.offsetTop;
+  viewed.classList.remove("left");
+  for (const key of keys(viewed)) key.inert = true;  // the keyboard does not get to them before the screen shows them
+  if (mouse) mouse.on = undefined;  // whatever comes to it now, the page has brought
+  turned = -Infinity;
+  fit();
+  steer(GAP);
+  wait();
+}
+
+function wait() {  // what is pressed until the screen has caught up was meant for something else
+  if (still < Infinity) requestAnimationFrame(tick);
+  [armed, still, frames] = [null, Infinity, 0];
+  strips.classList.add("coming");  // no pointer gets to the buttons
+}
+
+function tick() {
+  if (++frames === 1) since = performance.now();
+  if (frames < FRAMES || performance.now() - since < BEHIND) return requestAnimationFrame(tick);
+  still = performance.now();
+  strips.classList.remove("coming");
+  for (const key of keys(viewed)) key.inert = false;
+  retire();
+}
+
+function fit() {  // the area is as high as the request in view, if there is room for that
+  if (!viewed) return;
+  strips.style.height = `${viewed.scrollHeight + viewed.offsetHeight - viewed.clientHeight + GAP}px`;
+}
+
+function steer(near) {
+  if (under(near).some((key) => key !== mouse.on)) viewed.classList.toggle("left");
+}
+
+function retire() {  // something may have scrolled or moved: the keyboard lets go of what is out of view now
+  const on = document.activeElement, writes = on.matches("input");  // a note: the next letter brings it back
+  if (viewed?.contains(on)) {
+    if (!inView(viewed) && !(writes && inView(on))) strips.focus({ preventScroll: true });
+    else if (!inView(on) && !writes) viewed.focus({ preventScroll: true });
+  }
+  inSight = sighted();
 }
 
 function settle() {
-  const waiting = cards().filter((el) => !el.dataset.outcome), long = viewed !== null && viewed.offsetHeight > strips.clientHeight;
-  const more = waiting.filter((el) => el !== viewed).length;
+  const waiting = cards().filter(waits), more = waiting.filter((el) => el !== viewed).length;
+  const long = viewed !== null && viewed.scrollHeight > viewed.clientHeight + 1;
   $("queue").hidden = cards().length < 2 && !long;
   put($("queue-text"), [more && `${plural(more, "more request")} ${more > 1 ? "wait" : "waits"} for you.`, long && "Scroll to see all of this one."].filter(Boolean).join(" "));
   $("next").hidden = !more;
   $("clear").hidden = waiting.length === cards().length;
 }
 
+function offer() {  // the next one, if the one in view has gone
+  if (!viewed?.isConnected) view(cards().find(waits) ?? cards()[0]);
+  settle();
+}
+
 function renderCards(waiting) {
   document.title = waiting.length ? `(${waiting.length}) Agent Room` : "Agent Room";
-  const shown = new Set(cards().map((el) => el.dataset.key));
-  sync($("cards"), state.requests.filter((r) => r.waiting || shown.has(String(r.id))), makeCard, updateCard);  // by id: a new one is always last
-  if (!viewed?.isConnected) view(cards()[0]);
-  settle();
+  const onScreen = new Set(cards().map((el) => el.dataset.key));
+  sync($("cards"), state.requests.filter((r) => r.waiting || onScreen.has(String(r.id))), makeCard, updateCard);  // by id: a new one is always last
   const fresh = waiting.filter((r) => !announced.has(r.id));
   fresh.forEach((r) => announced.add(r.id));
   if (fresh.length) put($("news"), fresh.map((r) => `Request ${r.id}: ${r.agent} in ${r.room} asks to use ${r.tool}.`).join(" "));
 }
 
-function clear(done) {  // take these away; the one in view stays where it is on the screen
-  const offset = viewed && strips.scrollTop - viewed.offsetTop;
+function clear(done) {
   done.forEach((el) => el.remove());
-  if (viewed?.isConnected) strips.scrollTop = viewed.offsetTop + offset;
-  else view(cards().find((el) => !el.dataset.outcome) ?? cards()[0]);
-  settle();
+  offer();
   refresh();
 }
 
 setInterval(() => {
-  const done = cards().filter((el) => el.dataset.outcome && performance.now() - el.decided > STAYS);
+  const done = cards().filter((el) => !waits(el) && performance.now() - el.decided > STAYS);
   const inUse = strips.matches(":hover") || strips.querySelector(":focus-visible");
   if (done.length && !inUse) clear(done);
 }, 500);
 
-$("clear").onclick = () => clear(cards().filter((el) => el.dataset.outcome));
-$("next").onclick = () => {
-  const all = cards(), after = all.slice(all.indexOf(viewed) + 1);
-  view([...after, ...all].find((el) => !el.dataset.outcome && el !== viewed) ?? viewed);
-  settle();
-  viewed.focus({ preventScroll: true });
+$("clear").onclick = () => {
+  clear(cards().filter((el) => !waits(el)));
+  strips.focus({ preventScroll: true });  // this button is gone, and the keyboard goes to no request
 };
-strips.addEventListener("focusin", ({ target }) => {  // the keyboard went on to another request: show all of that one
-  const card = target.closest(".strip");
-  if (card && card !== viewed && target.matches(":focus-visible")) {
-    view(card);
-    settle();
-    target.scrollIntoView({ block: "nearest" });
+$("next").onclick = () => {
+  const all = cards(), next = [...all.slice(all.indexOf(viewed) + 1), ...all].find((el) => waits(el) && el !== viewed);
+  if (!next) return;
+  view(next);
+  settle();
+  next.focus({ preventScroll: true });
+};
+
+// Whatever changes the size of something here can move the request in view.
+const layout = new ResizeObserver(() => { fit(); settle(); steer(); retire(); });
+for (const el of document.querySelectorAll("aside, main, main > *, #dock > *")) layout.observe(el);
+
+$("cards").onscroll = () => {  // no human scrolls the ones that wait. A tool can, and what it looks for is then the request in view
+  const list = $("cards"), at = list.getBoundingClientRect().top, there = list.scrollTop && cards().find((el) => el !== viewed && el.getBoundingClientRect().bottom > at);
+  if (!there) return;
+  view(there);
+  list.scrollTop = 0;
+  settle();
+};
+
+addEventListener("scroll", ({ target }) => {  // the request in view, or the whole page in a narrow window
+  if (target !== viewed && !target.contains(strips)) return;
+  if (mouse && performance.now() - turned < 500) mouse.on = under()[0];  // the human brings it there. Else the page has scrolled by itself
+  else steer();
+  retire();
+}, true);
+for (const kind of ["scroll", "resize"]) visualViewport.addEventListener(kind, retire);
+strips.addEventListener("focusin", ({ target }) => {
+  if (!viewed?.contains(target)) return;
+  for (const one of [viewed, target]) one.scrollIntoView({ block: "nearest", inline: "nearest" });  // the browser does it only for that button
+  const before = inSight;
+  inSight = sighted();
+  if (inSight.some((key) => !before.includes(key))) wait();  // the keyboard has brought it into view just now
+});
+
+function turn({ timeStamp }) {
+  turned = performance.now();
+  if (turned - timeStamp > 100) wait();  // the page was busy, and the screen has scrolled without it: there and back, for all it knows
+}
+for (const kind of ["wheel", "touchmove"]) addEventListener(kind, turn, { capture: true, passive: true });
+for (const kind of ["keydown", "focusin"]) addEventListener(kind, () => { turned = -Infinity; }, true);
+addEventListener("keydown", (event) => {  // a key that went down too early, or is only held down, presses neither
+  if (["Enter", " "].includes(event.key) && (event.repeat || event.timeStamp < still) && event.target.matches(".allow, .deny")) event.preventDefault();
+}, true);
+
+for (const kind of ["pointerover", "pointermove", "pointerdown"]) addEventListener(kind, (event) => {
+  if (!event.isTrusted) return;  // a script's says nothing about where the mouse is
+  const { clientX: x, clientY: y, target } = event, last = mouse, at = `${event.screenX} ${event.screenY}`, stays = last?.at === at;
+  const rests = event.pointerType === "mouse";  // a finger or a pen does not
+  if (kind === "pointerover" && !stays) return;  // if it moves, that is told next
+  if (kind === "pointerdown") {
+    const key = target.closest?.(".allow, .deny");
+    armed = key && event.timeStamp >= still && (!rests || last?.on === key) ? key : null;
+    inSight = sighted();
+    if ([viewed, $("live")].includes(target)) turn(event);  // on a scroll bar
   }
+  mouse = rests ? { x, y, at, on: last?.on } : null;
+  const on = viewed?.contains(target) ? under()[0] : undefined;
+  if (stays || kind === "pointerdown") requestAnimationFrame(() => steer());  // something else has come under it. In a frame the page knows if it was scrolled there
+  else if (gone && on !== last?.on) {  // nobody knows how it came to this one. It rests there, unless more is heard of it
+    mouse.on = undefined;
+    setTimeout(() => { if (mouse?.at === at) steer(); }, 100);
+  } else if (rests) mouse.on = on;  // the human moves it
+  gone = target.matches?.("select") && (gone || kind === "pointerdown");
+}, true);
+addEventListener("mousedown", (event) => {  // a press that does not count does not take the keyboard to the button either
+  if (!armed && event.target.closest?.(".allow, .deny")) event.preventDefault();
+}, true);
+addEventListener("blur", () => { gone = true; });
+for (const [where, kind] of [[document.documentElement, "pointerleave"], [window, "contextmenu"]]) where.addEventListener(kind, () => {
+  gone = !mouse || mouse.x < innerWidth && mouse.y < innerHeight;  // else it is the window that has got smaller, and the mouse has not moved
+  if (mouse) mouse.on = undefined;
+});
+for (const kind of ["pagehide", "visibilitychange"]) addEventListener(kind, () => {
+  if (kind === "pagehide" || document.hidden) return localStorage.setItem(PLACE, JSON.stringify(mouse && { ...mouse, on: undefined }));
+  recall();
+  gone = true;
+  steer(GAP);
+  wait();  // the screen is behind again
+});
+addEventListener("storage", ({ key }) => {  // the tab before this one was slower to say where it is
+  if (key !== PLACE || document.hidden) return;
+  recall();
+  steer(GAP);
 });
 
 function fields(input, main, kind) {
@@ -678,7 +854,7 @@ function fields(input, main, kind) {
 }
 
 function tool(r) {
-  const el = h("code", { className: "tool" });
+  const el = h("code", { className: "tool", title: r.tool });
   el.append(visible(r.tool));
   return el;
 }
@@ -688,7 +864,12 @@ function makeCard(r) {
   const remember = h("select", {}, h("option", { value: "" }, "just this one"), h("option", { value: "agent" }, `every time ${r.agent} asks`),
     h("option", { value: "room" }, `every time in ${r.room}`), h("option", { value: "global" }, "every time, everywhere"));
   const error = alertLine(), outcome = h("p", { className: "outcome", tabIndex: -1 });
-  const decide = (allow) => async () => {
+  const decide = (allow) => async (key, { detail }) => {
+    const place = () => { const { x, y } = key.parentElement.getBoundingClientRect(), eye = visualViewport; return `${x - eye.offsetLeft} ${y - eye.offsetTop} ${eye.scale}`; };
+    const counts = () => still < Infinity && seen(key) && (!detail || armed === key), before = place();
+    // While the page is busy, the screen scrolls on without it. The second frame from now tells: the first may have been on its way before.
+    for (let frame = 0; frame < 2 && counts(); frame++) await new Promise(requestAnimationFrame);
+    if (!counts() || place() !== before) return el.focus({ preventScroll: true });  // this decides nothing. The request comes into view, for another press
     const scope = allow && r.redacted ? null : remember.value || null;
     el.mine = true;
     await act("decide", { rid: r.id, allow, remember: scope, note: note.value }, error);
@@ -700,10 +881,9 @@ function makeCard(r) {
     put(add, noting.hidden ? "Add a note" : "Remove note");
     if (!noting.hidden) note.focus();
   } }, "Add a note");
-  const wants = r.main ? WANTS[r.kind]?.[0] : null;
-  const el = h("li", { className: "strip", tabIndex: -1 },
+  const el = h("li", { className: "strip", tabIndex: 0 },
     h("div", { className: "strip-head" }, face(r.provider, r.seat, "wait"),
-      h("h3", {}, h("span", { className: "who" }, r.agent), h("span", { className: "elsewhere" }), ` wants to ${wants ?? "use this tool"}`), h("span", {}, `${PROVIDER[r.provider]}, ${MODE[r.mode][0]}`)),
+      h("h3", {}, h("span", { className: "who" }, r.agent), h("span", { className: "elsewhere" }), ` wants to ${r.main && wants(r)?.[0] || "use this tool"}`), h("span", {}, `${PROVIDER[r.provider]}, ${MODE[r.mode][0]}`)),
     fields(r.input, r.main, r.kind), h("p", { className: "how" }, tool(r), ` in ${r.room}, `, time(r.created_at)),
     r.redacted ? h("p", { className: "redacted" },
       "Part of this looked like a credential and is hidden. An allow counts for this one request only, because the hidden part could differ next time.") : "",
@@ -711,7 +891,18 @@ function makeCard(r) {
     h("div", { className: "strip-foot" },
       h("div", { className: "choice" }, h("label", {}, r.redacted ? "Remember a denial" : "Answer for", h("span", { className: "select" }, remember, icon("down"))), add,
         button("Deny", decide(false), { className: "deny" }), button("Allow", decide(true), { className: "allow solid" })), outcome));
+  for (const part of el.children) part.inert = true;  // until it is in view
+  el.onfocus = ({ relatedTarget }) => {  // the keyboard goes on from one request to another. From elsewhere it comes to the one in view
+    if (el === viewed) return;
+    const list = $("cards"), back = relatedTarget && list.compareDocumentPosition(relatedTarget) & Node.DOCUMENT_POSITION_FOLLOWING;
+    if (list.contains(relatedTarget)) view(el);
+    else if (back) keys(viewed).at(-1)?.focus({ preventScroll: true });  // backwards, to its end
+    if (el !== viewed && document.activeElement === el) viewed.focus({ preventScroll: true });
+    list.scrollTop = 0;  // the browser has scrolled to this one
+    settle();
+  };
   el.dataset.seat = color(r.seat);
+  layout.observe(el);
   return el;
 }
 
@@ -730,7 +921,7 @@ function updateCard(el, r) {
   const { what, by, why } = said(r), outcome = el.querySelector(".outcome");
   el.dataset.outcome = r.status;
   el.decided = performance.now();
-  for (const part of el.querySelectorAll(".choice, .note")) part.inert = true;  // they keep their place, so nothing moves
+  for (const part of el.querySelectorAll(".choice, .note input")) part.inert = true;  // they keep their place, so nothing moves
   outcome.append(h("span", {}, h("b", {}, what), ` ${by}${why ? `: ${why}` : ""}`));
   if (el.mine && [document.body, null].includes(document.activeElement)) outcome.focus({ preventScroll: true });  // where the pressed button was
 }
@@ -741,7 +932,7 @@ function renderRecord() {
   $("no-decisions").hidden = state.decisions.length > 0;
   sync($("decisions"), state.decisions, (r) => {
     const { what, by, why } = said(r), code = h("code");
-    code.append(visible(r.input.find(([name]) => name === r.main)?.[1] || r.tool));
+    code.append(visible(r.what || r.tool));
     return h("li", {}, h("details", {}, h("summary", {}, icon("more"), h("span", {}, code, `${what} ${by}, ${r.agent}, `, tool(r)), time(r.decided_at)),
       fields(r.input, r.main, r.kind), why ? h("p", { className: "why" }, why) : ""));
   });

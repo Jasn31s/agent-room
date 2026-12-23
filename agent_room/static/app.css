@@ -70,7 +70,7 @@ input:not([type=radio], [type=checkbox]), select { width: 100%; height: 40px; pa
 .who { color: var(--name, var(--ink)); }
 
 #offline { position: fixed; inset: 12px 16px auto; z-index: 1; width: fit-content; max-width: 720px; margin: 0 auto; padding: 10px 16px; border-radius: 12px; background: var(--bad); color: var(--onbtn); font-weight: 500; }
-#live { display: flex; flex-wrap: wrap; height: 100vh; overflow-y: auto; }
+#live { position: relative; display: flex; flex-wrap: wrap; height: 100vh; overflow-y: auto; }
 #live:disabled > :is(aside, main) { opacity: .55; }
 
 /* the sidebar */
@@ -109,7 +109,8 @@ aside .small { margin: 0 10px; }
 main { flex: 999 1 560px; min-width: 0; height: 100vh; display: flex; flex-direction: column; }
 header { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-height: 56px; padding: 12px 16px 6px 24px; }
 #path { flex: 1; min-width: 0; font-size: 13px; color: var(--faint); }
-#log { flex: 1 1 0; min-height: 150px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; display: flex; flex-direction: column; mask-image: linear-gradient(transparent, #000 20px, #000 calc(100% - 20px), transparent); }
+#log { position: relative; flex: 1 1 0; min-height: 150px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; display: flex; flex-direction: column; mask-image: linear-gradient(transparent, #000 20px, #000 calc(100% - 20px), transparent); }
+main:has(#queue:not([hidden])) #log { min-height: 112px; }  /* that line takes its room from here, and never from the request below it */
 #log:focus-visible, #strips:focus-visible { outline-offset: -3px; }
 .column { flex: none; width: 100%; max-width: 768px; margin: auto auto 0; padding: 22px 24px 26px; font-size: 15px; line-height: 23px; }
 #older { display: block; margin: 0 auto 22px; }
@@ -129,12 +130,16 @@ header { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 2
 .follows > .face, .follows > .head { display: none; }
 .from-hub { padding-left: 44px; font-size: 13px; line-height: 18px; color: var(--dim); }
 .from-hub .body { display: inline; }
-.entry { display: flex; align-items: center; gap: 8px; min-height: 28px; padding-left: 44px; font-size: 13px; line-height: 18px; color: var(--dim); white-space: nowrap; }
+/* One line, whatever is in it. If there is no room, the reason is cut first, then what was asked, then the tool and the name; never who decided. */
+.entry { display: flex; align-items: center; gap: 8px; min-height: 28px; padding-left: 44px; overflow: hidden; font-size: 13px; line-height: 18px; color: var(--dim); white-space: nowrap; }
 .entry .icon { width: 14px; height: 14px; stroke-width: 2; }
-.entry > span { flex: none; }
-.entry > :is(code, .by) { flex: 0 1 auto; min-width: 3em; overflow: hidden; text-overflow: ellipsis; }
-.entry > code { flex-shrink: 4; color: var(--ink); }
-.entry .by { min-width: 9em; }
+.entry > * { flex: none; }
+.entry > :is(.who, code, q, .why) { overflow: hidden; text-overflow: ellipsis; }
+.entry > :is(.who, .tool) { flex: 0 1 auto; min-width: 1em; }
+.entry > :is(code, q) { color: var(--ink); }
+.entry > :is(code, q):not(.tool) { flex: 0 10000 auto; min-width: 4ch; }
+.entry > .why { flex: 0 100000000 auto; }
+@media (max-width: 640px) { .entry { flex-wrap: wrap; gap: 0 8px; padding-block: 5px; } }  /* no room for who decided on the same line */
 summary { display: flex; align-items: center; gap: 6px; width: fit-content; min-height: 28px; padding: 4px 8px; border-radius: 8px; font-size: 13px; line-height: 18px; color: var(--dim); cursor: pointer; }
 summary::-webkit-details-marker { display: none; }
 summary:hover { background: var(--hover); }
@@ -164,9 +169,15 @@ summary .icon { width: 12px; height: 12px; stroke-width: 2.4; }
 #dock > * { flex: none; }
 #queue { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 30px; margin-bottom: 8px; padding: 0 0 0 16px; font-size: 13px; line-height: 18px; color: var(--dim); }
 #queue .plain { height: 30px; padding: 0 10px; font-size: 13px; }
-#dock > #strips { position: relative; flex: 0 1 auto; min-height: 120px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; margin: 0 -24px; padding: 0 24px 10px; }
-.strip { padding: 14px 16px 16px; border: 1px solid var(--waitline); border-radius: 20px; background: var(--up); box-shadow: var(--shadow); }
+/* The request in view fills the area, but for 10px under it (9, so that a fraction of one never makes it scroll). The others are below, in a
+   list of no height, where nothing shows or scrolls them. */
+#dock > #strips { position: relative; flex: 0 1 auto; min-height: 120px; overflow: hidden; margin: 0 -24px; display: flex; flex-direction: column; justify-content: flex-end; }
+#cards { flex: none; height: 0; margin: 0 24px; overflow: hidden; }
+.strip { position: relative; overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; padding: 14px 16px 16px; border: 1px solid var(--waitline); border-radius: 20px; background: var(--up); box-shadow: var(--shadow); }
 .strip + .strip { margin-top: 12px; }
+.strip.viewed { position: absolute; inset: 0 24px auto; max-height: calc(100% - 9px); margin: 0; }
+.strip:focus-visible { outline-offset: -2px; }
+.coming :is(.allow, .deny) { pointer-events: none; }
 .strip[data-outcome] { border-color: var(--line2); }
 .strip-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .strip-head .face { --size: 30px; }
@@ -186,6 +197,7 @@ summary .icon { width: 12px; height: 12px; stroke-width: 2.4; }
 .note { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; font-size: 13px; line-height: 18px; color: var(--dim); }
 .note input:not([type=radio]) { height: 38px; border-radius: 10px; font-size: 14px; }
 .strip .error:not(:empty) { margin-top: 10px; }
+.strip[data-outcome] .error { display: none; }
 .strip-foot { position: relative; margin-top: 14px; }
 .choice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .choice label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); }
@@ -193,6 +205,8 @@ summary .icon { width: 12px; height: 12px; stroke-width: 2.4; }
 .choice .plain { padding: 0 10px; font-size: 13px; }
 .choice .deny { margin-left: auto; }
 .choice .allow { padding: 0 22px; }
+.left .choice > label { margin-left: auto; }
+.left .choice > :is(.deny, .allow) { order: -1; margin-left: 0; }
 .strip[data-outcome] .choice { visibility: hidden; }
 .outcome { position: absolute; inset: 0; display: flex; align-items: center; overflow-y: auto; border-radius: 10px; color: var(--dim); }
 .outcome:empty { display: none; }
@@ -215,7 +229,7 @@ mark { padding: 0 2px; border-radius: 3px; background: var(--bad); color: var(--
 .chip .face { --size: 20px; }
 .chip:not(:has(:checked)) .face { opacity: .4; }
 .chip:has(:checked) .face { opacity: 1; }
-:is(.chip, #programs label, #modes label) input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+:is(.chip, #programs label, #modes label) input { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 :is(.chip, #programs label, #modes label):has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 #send { margin-left: auto; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 50%; }
 #send .icon { width: 17px; height: 17px; stroke-width: 2.4; }
@@ -279,6 +293,7 @@ dialog form > .tick { flex-direction: row; align-items: center; margin-top: -8px
 #rules b.allow { color: var(--ok); }
 #rules b.deny { color: var(--bad); }
 #rules .subject { flex: 1; min-width: 0; }
+#rules .input { max-height: 9em; overflow-y: auto; }
 #rules button { flex: none; }
 #record .input { color: var(--ink); gap: 0 12px; }
 #decisions details { padding: 6px 0; }

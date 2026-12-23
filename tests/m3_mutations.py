@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import audit_mutations, remediation_mutations as catalogue
 
-SUITE_TIMEOUT = 900  # seconds; unmutated, m3_ui takes about 200 alone
+SUITE_TIMEOUT = 1800  # seconds; unmutated, m3_ui takes about 500 alone
 CASES = [
     # --- who may ask (web.py)
     ("W1", "web", "if not self._signed_in(request):", "if False:"),
