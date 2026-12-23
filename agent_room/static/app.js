@@ -639,7 +639,7 @@ let pressing = false;  // a button of the mouse is down, or a finger: nothing ma
 let written = null;    // the note that the keyboard was on when its request went out of view, until it goes elsewhere
 let mouse = null;      // where the browser last said that it is, on the page and on the screen, when, and where the window was then:
                        // { x, y, at, since, left, foot, high, on }. `on` is the button that the human brought it to
-let gone = !document.hasFocus();  // it may have been over something else than the page since: a list, a menu, another program's window
+let gone = false;      // it may have been over something else than the page since: a list, a menu, another program's window
 
 const PLACE = "agent-room-mouse";  // a page that is loaded, or shown again, is not told: it goes by the last one, in this tab or another
 const recall = () => {
