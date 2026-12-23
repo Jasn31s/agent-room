@@ -460,13 +460,14 @@ CASES = [
     return text"""),
     ("A9af", "verify", "else (raw + bytes(tail.kept), cut)", "else (raw + bytes(tail.kept), False)"),
     ("A9ag", "hub", "async with self._turn:", 'async with self.__dict__.setdefault("_turns", {}).setdefault(project, asyncio.Lock()):'),
-    ("A9ah", "hub", "async with self._turn:", """if not hasattr(git, "at_once"):
-            git.at_once, turn = git._execute, self._turn
+    ("A9ah", "hub", "async with self._turn:", """git.turn = self._turn
+        if not hasattr(git, "at_once"):
+            git.at_once = git._execute
 
             async def in_turn(argv, env, cwd, limit=None):
                 if argv[0] != "/bin/sh":
                     return await git.at_once(argv, env, cwd, limit)
-                async with turn:
+                async with git.turn:
                     return await git.at_once(argv, env, cwd, limit)
             git._execute = in_turn
         async with asyncio.Lock():"""),
