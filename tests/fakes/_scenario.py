@@ -145,7 +145,7 @@ class Fake:
         """Start a program, as the real ones start what some file names: unasked."""
         subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
 
-    def mcp(self, server, tool, args, limit=None):
+    def mcp(self, server, tool, args):
         sys.path.insert(0, str(ROOT))  # the simulated CLI reaches the hub the way a real one would: MCP over HTTP
         from agent_room.fake import mcp_call
         if server not in self.servers:
@@ -153,7 +153,7 @@ class Fake:
         url, token = self.servers[server]
         base, endpoint = url.rsplit("/mcp/", 1)
         try:
-            return asyncio.run(asyncio.wait_for(mcp_call(base, token, tool, args, endpoint), limit))
+            return asyncio.run(mcp_call(base, token, tool, args, endpoint))
         except RuntimeError as e:
             return {"error": str(e)}
 

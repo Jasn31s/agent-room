@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 from _scenario import Fake, pairs
@@ -165,13 +166,15 @@ class Claude(Fake):
         return "asks"
 
     def asks(self, tool, given):
-        """Ask the gate. Returns "allow", or why not."""
-        limit = self.gate.get("timeout", PATIENCE) / 1000 / self.clock
-        try:
-            answer = self.mcp("gate", "permission_prompt", {"tool_name": tool, "input": given, "tool_use_id": "toolu_900"}, limit)
-        except TimeoutError:
+        """Ask the gate. Returns "allow", or why not. If it gives up, it does not tell the hub: the request stays open there."""
+        answers = []
+        asking = threading.Thread(daemon=True, target=lambda: answers.append(
+            self.mcp("gate", "permission_prompt", {"tool_name": tool, "input": given, "tool_use_id": "toolu_900"})))
+        asking.start()
+        asking.join(self.gate.get("timeout", PATIENCE) / 1000 / self.clock)
+        if not answers:
             return "no answer in time"
-        return "an answer that is too long" if len(json.dumps(answer)) > LONGEST else answer.get("behavior")
+        return "an answer that is too long" if len(json.dumps(answers[0])) > LONGEST else answers[0].get("behavior")
 
     def use(self, tool, given):
         self.tells(type="assistant", parent_tool_use_id=None, message={"id": "msg_900", "type": "message", "role": "assistant", "content": [

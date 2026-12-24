@@ -121,6 +121,7 @@ class Codex(Fake):
                 with suppress(ProcessLookupError):
                     os.killpg(command.pid, signal.SIGKILL)
             self.report["cleaned"] += 1
+            self.save()
             self.write(json.dumps({"id": message["id"], "result": {}}).encode())
             return True
 
@@ -131,6 +132,11 @@ class Codex(Fake):
             "message": f"Allow the {server} MCP server to run tool \"{tool}\"?"}}).encode())
         answer = self.wait(10, lambda m: m.get("id") == 900 and "method" not in m)
         return ((answer or {}).get("result") or {}).get("action") == "accept"
+
+    def mcp(self, server, tool, args):
+        if self.setting("mcp_servers", server, "default_tools_approval_mode") != "approve" and not self.asks(server, tool):
+            return {"error": "user rejected MCP tool call"}
+        return super().mcp(server, tool, args)
 
     def goes_on(self, command):
         return subprocess.Popen(["/bin/sh", "-c", command], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

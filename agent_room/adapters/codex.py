@@ -19,7 +19,8 @@ SANDBOX = {"read-only": "read-only", "strict": "read-only", "workspace": "worksp
 REPORTED = {"read-only": {"type": "readOnly", "networkAccess": False},
             "workspace-write": {"type": "workspaceWrite", "networkAccess": False, "writableRoots": [],
                                 "excludeTmpdirEnvVar": False, "excludeSlashTmp": False}}
-IDS = ("threadId", "turnId", "itemId", "approvalId", "reason")  # labels of a request, not what it asks to do
+# Labels of a request, not what it asks to do. The last three differ between two requests for the same command.
+IDS = ("threadId", "turnId", "itemId", "approvalId", "reason", "startedAtMs", "proposedExecpolicyAmendment", "availableDecisions")
 TOOLS = {"commandExecution": "command", "fileChange": "file_change", "mcpToolCall": "mcp_tool", "webSearch": "network"}
 
 
@@ -61,16 +62,18 @@ class CodexAdapter:
                            child_env("codex", self.run, self.config_dir, token), self.cwd, self._message, self._exited)
         self.rpc = JsonRpc(self.child.send, self._request, self._notification)
         await self.child.start()
-        hello = await self._call("initialize", {"clientInfo": {"name": "agent-room", "version": "0.1.0"}})
+        hello = await self._call("initialize", {"clientInfo": {"name": "agent-room", "version": "0.1.0"},
+                                               "capabilities": {"experimentalApi": True}})  # interrupt() needs it
         await self.rpc.notify("initialized")
         policy = {"cwd": self.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode],
                   "developerInstructions": ROOM_INSTRUCTIONS,
-                  "config": {"features": {"apps": False},  # the connectors of the user's ChatGPT account
+                  "config": {"features": {"apps": False, "goals": False},  # no connectors of the user's ChatGPT account, and no
+                             "agents": {"enabled": False},  # turns that nobody asked for; no helpers, which go on after an interrupt
                              "web_search": "cached",  # OpenAI's own copy of the web; "live" opens any address, unasked
                              "sandbox_workspace_write": {"network_access": False, "writable_roots": [],
                                                          "exclude_tmpdir_env_var": False, "exclude_slash_tmp": False},
                              "mcp_servers": {"room": {"url": f"{base_url}/mcp/room", "bearer_token_env_var": "AGENT_ROOM_TOKEN",
-                                                      "default_tools_approval_mode": "auto"}}}}
+                                                      "default_tools_approval_mode": "approve"}}}}  # the hub judges each call (§9)
         try:
             thread = await (self._call("thread/resume", {"threadId": resume_id, "excludeTurns": True, **policy}) if resume_id
                             else self._call("thread/start", policy))
@@ -127,6 +130,8 @@ class CodexAdapter:
             raise RuntimeError("no turn to interrupt: Codex has not named a running turn")
         await asyncio.wait_for(self.rpc.call("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id}),
                                self.ACK_TIMEOUT)
+        await asyncio.wait_for(self.rpc.call("thread/backgroundTerminals/clean", {"threadId": self.thread_id}),
+                               self.ACK_TIMEOUT)  # the turn is over, and what it had started would go on
 
     async def stop(self):
         if self.child:
@@ -165,6 +170,9 @@ class CodexAdapter:
         if method == "turn/completed":
             done = params["turn"].get("id") if isinstance(params.get("turn"), dict) else None
             if self.turn_id and done == self.turn_id:
+                error = params["turn"].get("error")
+                if isinstance(error, dict) and isinstance(error.get("message"), str):  # an expired login, a used-up plan
+                    self.reply = "\n\n".join(filter(None, [self.reply, f"(Codex could not finish this turn: {error['message']})"]))
                 await self._end(done)
         elif self.turn_id and params.get("turnId") == self.turn_id:
             await self._completed(params["item"] if isinstance(params.get("item"), dict) else {})
@@ -197,7 +205,9 @@ class CodexAdapter:
     async def _completed(self, item):
         """A turn's own output, once the item is tied to the turn this launch runs."""
         kind = item.get("type")
-        if kind == "agentMessage" and isinstance(item.get("text"), str):
+        if kind == "agentMessage" and item.get("delivery") == "async":  # for the human, while the turn goes on
+            await self.emit({"type": "text", "text": item.get("text")})
+        elif kind == "agentMessage" and isinstance(item.get("text"), str):
             self.reply = item["text"]  # the turn's answer is its last message, recorded when the turn ends
         elif kind == "reasoning":
             summary = item.get("summary")

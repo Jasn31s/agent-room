@@ -21,6 +21,9 @@
    },
    "sandbox": {
     "autoAllowBashIfSandboxed": false
+   },
+   "env": {
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"
    }
   },
   "tools": "Bash,Read,WebFetch,WebSearch,Task,TaskStop,Skill,ToolSearch"
@@ -47,6 +50,9 @@
    },
    "sandbox": {
     "autoAllowBashIfSandboxed": false
+   },
+   "env": {
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"
    }
   },
   "tools": "Bash,Read,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,TaskStop,Skill,ToolSearch"
@@ -81,6 +87,9 @@
       }
      ]
     }
+   },
+   "env": {
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"
    }
   },
   "tools": "Bash,Read,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,TaskStop,Skill,ToolSearch"

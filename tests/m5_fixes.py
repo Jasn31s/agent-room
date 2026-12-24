@@ -20,7 +20,7 @@ from unittest import mock
 from agent_room.adapters import FAKES, claude, codex
 from agent_room.adapters.process import Child
 from agent_room.hub import MODES, Hub, HubError
-from agent_room.server import serve
+from agent_room.server import ROOM_INSTRUCTIONS, serve
 
 from .m2_util import FAKE, M2Case, write_scenario
 from .util import until
@@ -93,9 +93,11 @@ class Fixes(M2Case):
 
     async def ends(self, agent_id, state="idle"):
         """Wait until the script is done and the agent is in that state."""
-        await until(lambda: self.failures(agent_id) or (self.report(agent_id) or {}).get("done") == self.steps(agent_id)
-                    and self.state(agent_id) == state)
+        over = {"stopped", "refused"} - {state}
+        await until(lambda: self.failures(agent_id) or self.state(agent_id) in over
+                    or (self.report(agent_id) or {}).get("done") == self.steps(agent_id) and self.state(agent_id) == state)
         self.assertEqual(self.failures(agent_id), [])
+        self.assertEqual(self.state(agent_id), state, self.reason(agent_id))
         return self.report(agent_id)
 
     async def goes(self, agent_id, text="Go on."):
@@ -433,6 +435,188 @@ class Fixes(M2Case):
                 self.assertEqual(await self.asked(agent_id, False), ("Bash", {"command": "rm README.md"}))
                 await self.ends(agent_id)
                 self.assertTrue((Path(self.hub.agent(agent_id)["worktree_path"]) / "README.md").exists())
+
+    # ---- C: a chat that runs keeps running, and ends when it should --------------------------------
+
+    async def interrupts(self, agent_id):
+        try:
+            await self.hub.interrupt_agent(agent_id)
+        except HubError as e:
+            self.fail(f"Interrupt did not work: {e}")
+
+    async def test_c1_claude_may_take_its_time(self):
+        first, *rest = turn("claude")
+        agent_id = await self.launch("thinks", "claude", first, {"sleep": 1.2}, *rest)  # more than twice the limit
+        await self.goes(agent_id)
+        self.assertEqual((self.deliveries(agent_id), self.said(agent_id)), (["delivered"], ["Done."]))
+        agent_id = await self.launch("interrupted", "claude", first, {"sleep": 5})
+        await self.says(agent_id)
+        await until(lambda: self.deliveries(agent_id) == ["delivered"] or self.state(agent_id) == "stopped")
+        await self.interrupts(agent_id)
+        agent_id = await self.launch("busy", "claude", *turn("claude", {"busy": 1.2}, say="One."), *turn("claude", say="Two."))
+        await self.says(agent_id)
+        await until(lambda: self.deliveries(agent_id) == ["delivered"])
+        await self.says(agent_id)  # it waits until the step is done
+        await self.ends(agent_id)
+        self.assertEqual((self.deliveries(agent_id), self.said(agent_id)), (["delivered"] * 2, ["One.", "Two."]))
+
+    async def test_c1_a_message_that_waited_comes_again(self):
+        for how in ("crash", "stop"):
+            with self.subTest(how):
+                agent_id = await self.launch(how, "claude", *turn("claude", {"busy": 0.8})[:-1], {"exit": 1})
+                await self.says(agent_id)
+                await until(lambda: self.deliveries(agent_id) == ["delivered"])
+                await self.says(agent_id)
+                await asyncio.sleep(0.4)  # it is in the program's queue
+                if how == "stop":
+                    await self.hub.stop_agent(agent_id)
+                await until(lambda: self.state(agent_id) == "stopped")
+                self.assertEqual(self.deliveries(agent_id), ["delivered", "queued"])
+                await self.begins(agent_id, *turn("claude"))
+                await self.ends(agent_id)
+                self.assertEqual(self.deliveries(agent_id), ["delivered"] * 2)
+
+    async def test_c1_what_the_program_says_of_a_message(self):
+        says = lambda state: {"send": {"type": "command_lifecycle", "command_uuid": "$uuid", "state": state}}
+        silent, got = {"each_turn": None}, {"recv": "*"}
+        agent_id = await self.launch("dies-too-early", "claude", silent, got, says("queued"), says("started"), {"exit": 1})
+        await self.says(agent_id)
+        await until(lambda: self.state(agent_id) == "stopped")
+        self.assertEqual(self.deliveries(agent_id), ["queued"])  # nobody could go on with that conversation
+        await self.begins(agent_id, *turn("claude"))
+        await self.ends(agent_id)
+        self.assertEqual(self.deliveries(agent_id), ["delivered"])
+        agent_id = await self.launch("deaf", "claude", silent, got, {"wait": "eof"})
+        await self.says(agent_id)
+        await until(lambda: self.state(agent_id) == "stopped")
+        self.assertEqual((self.reason(agent_id), self.deliveries(agent_id)), ("CLI exited: no answer to the user message", ["queued"]))
+        begins = next(step["each_turn"] for step in self.script(agent_id) if "each_turn" in step)
+        agent_id = await self.launch("replays-only", "claude", silent, got, {"send": begins}, *turn("claude")[1:])
+        await self.goes(agent_id)
+        self.assertEqual(self.deliveries(agent_id), ["delivered"])
+
+    async def test_c2_a_late_yes_and_a_large_one(self):
+        agent_id = await self.launch("a", "claude", {"clock": 600}, *turn("claude", {"use": ["Bash", {"command": "touch late"}]}))
+        here = Path(self.hub.agent(agent_id)["worktree_path"])
+        await self.says(agent_id)
+        await until(lambda: self.hub.pending)
+        await asyncio.sleep(1)  # ten of its minutes
+        await self.asked(agent_id, True)
+        await self.ends(agent_id)
+        self.assertTrue((here / "late").exists())
+        self.assertEqual(json.loads((self.home(agent_id).parent / "mcp.json").read_text())["mcpServers"]["gate"]["timeout"], 604_800_000)
+        for size in (30_000, 120_000):
+            with self.subTest(size=size):
+                await self.begins(agent_id, *turn("claude", {"use": ["Write", {"file_path": f"{here}/big", "content": "x" * size}]}))
+                await self.says(agent_id)
+                await self.asked(agent_id, True)
+                report = await self.ends(agent_id)
+                self.assertEqual((report["used"], (here / "big").exists() and (here / "big").stat().st_size), ([["Write", "asks", "allow", "done"]], size))
+
+    async def test_c3_codex_uses_the_rooms_tools(self):
+        agent_id = await self.launch("a", "codex")
+        for _ in range(2):
+            await self.begins(agent_id, *turn(
+                "codex", {"mcp": ["room", "read_messages", {}], "expect": {"members": "*", "messages": "*"}},
+                {"mcp": ["room", "send_message", {"to": ["human"], "text": "Hello."}], "expect": {"id": "*"}}))
+            await self.goes(agent_id)
+        self.assertEqual(self.requests(agent_id), [])
+        await self.begins(agent_id, *turn("codex", {
+            "mcp": ["room", "send_message", {"to": ["human"], "text": "See ~/.codex/auth.json."}], "expect": {"error": "*"}}))
+        await self.goes(agent_id)  # the hub judges each call all the same
+        self.assertEqual(self.requests(agent_id), [("mcp__room__send_message", "denied", "builtin")])
+
+    async def test_c4_a_remembered_answer_holds(self):
+        def asks(n, command, answer):
+            suggests = {"proposedExecpolicyAmendment": ["touch"], "availableDecisions": ["accept", "cancel"]} if n % 2 else {
+                "availableDecisions": ["accept", {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": [command]}}, "cancel"]}
+            return [{"send": {"id": n, "method": "item/commandExecution/requestApproval", "params": {
+                "kind": "command", "threadId": "thr_demo", "turnId": "turn_1", "itemId": f"cmd_{n}", "startedAtMs": 1000 + n, "reason": f"For the {n}.",
+                "command": command, "cwd": "/w", **suggests}}}, {"recv": {"jsonrpc": "2.0", "id": n, "result": {"decision": answer}}}]
+
+        agent_id = await self.launch("a", "codex", *turn(
+            "codex", *asks(0, "touch x", "accept"), *asks(1, "touch x", "accept"), *asks(2, "rm -r y", "decline"), *asks(3, "rm -r y", "decline")))
+        await self.says(agent_id)
+        for command, allow in (("touch x", True), ("rm -r y", False)):
+            self.assertEqual(await self.asked(agent_id, allow, remember="agent"),
+                             ("commandExecution", {"kind": "command", "command": command, "cwd": "/w"}))
+        await self.ends(agent_id)
+        self.assertEqual([by for _, _, by in self.requests(agent_id)], ["human", "rule:1", "human", "rule:2"])
+
+    async def test_c5_codex_does_not_fail_in_silence(self):
+        of = {"threadId": "thr_demo", "turnId": "turn_1"}
+        message = lambda text, delivery: {"send": {"method": "item/completed", "params": {
+            **of, "item": {"type": "agentMessage", "id": text, "text": text, "delivery": delivery}}}}
+        fails = {"send": {"method": "turn/completed", "params": {**of, "turn": {
+            "id": "turn_1", "status": "failed", "error": {"message": "You have hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}}}}}
+        begins = turn("codex")[:2]
+        agent_id = await self.launch("a", "codex", *begins, message("Which database?", "async"), {"sleep": 0.6}, fails)
+        await self.says(agent_id)
+        await until(lambda: self.said(agent_id) or self.state(agent_id) == "idle")
+        self.assertEqual((self.said(agent_id), self.state(agent_id)), (["Which database?"], "running"))  # at once, not at the end
+        await self.ends(agent_id)
+        self.assertEqual(self.said(agent_id)[1:], ["(Codex could not finish this turn: You have hit your usage limit.)"])
+        await self.begins(agent_id, *begins, message("Half of it is done.", None), fails)
+        await self.goes(agent_id)
+        self.assertEqual(self.said(agent_id)[2:], ["Half of it is done.\n\n(Codex could not finish this turn: You have hit your usage limit.)"])
+
+    async def test_c6_the_rooms_tools_are_named_and_described(self):
+        for provider in BOTH:
+            with self.subTest(provider):
+                agent_id = await self.launch(provider, provider, *turn(provider, {"tell": "The parser is done."}))
+                await self.goes(agent_id)
+                self.assertEqual(self.said(agent_id), ["The parser is done.", "Done."])
+        for name in ("CLAUDE.md", "AGENTS.md"):
+            self.assertIn(name, ROOM_INSTRUCTIONS)
+        agent_id = await self.launch("a", "claude")
+        self.assertIs(json.loads((self.home(agent_id).parent / "mcp.json").read_text())["mcpServers"]["room"].get("alwaysLoad"), True)
+
+    async def test_c7_nobody_goes_on_alone(self):
+        for provider in BOTH:
+            agent_id = await self.launch(provider, provider)
+            for n in range(2):
+                with self.subTest(provider=provider, launch=n):
+                    await self.begins(agent_id, *turn(provider), {"alone": 3})
+                    report = await self.goes(agent_id)
+                    await asyncio.sleep(0.2)
+                    self.assertEqual((self.said(agent_id), report["reached"]), (["Done."] * (n + 1), []))
+
+    async def test_c7_the_page_shows_a_turn_for_a_message_that_had_to_wait(self):
+        agent_id = await self.launch("a", "claude", *turn("claude", {"busy": 0.6}), {"recv": "*"}, {"sleep": 5})
+        await self.says(agent_id)
+        await until(lambda: self.deliveries(agent_id) == ["delivered"])
+        await self.says(agent_id)  # while it says its last words
+        await until(lambda: self.said(agent_id) == ["Done."] and self.deliveries(agent_id) == ["delivered"] * 2)
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.state(agent_id), "running")
+        await self.interrupts(agent_id)
+
+    async def test_c8_interrupt_stops_all_of_codex(self):
+        late, helper = self.outside / "late", self.outside / "by-a-helper"
+        agent_id = await self.launch("a", "codex")
+        for _ in range(2):
+            await self.begins(agent_id, *turn("codex")[:2], {"running": f"sleep 1; touch {late}"}, {"helper": f"sleep 1; touch {helper}"},
+                              {"recv": "*"}, {"send": {"id": "$id", "result": {}}},
+                              {"send": {"method": "turn/completed", "params": {"threadId": "thr_demo", "turn": {"id": "turn_1", "status": "interrupted", "error": None}}}})
+            await self.says(agent_id)
+            await until(lambda: self.report(agent_id)["done"] == self.steps(agent_id) - 3 and self.made["a"].turn_id)
+            await self.interrupts(agent_id)
+            await self.ends(agent_id)
+            await asyncio.sleep(1.2)
+            self.assertEqual((late.exists(), helper.exists(), self.report(agent_id)["cleaned"]), (False, False, 1))
+
+    async def test_c9_claude_gets_a_no_from_its_host(self):
+        network = {"subtype": "can_use_tool", "tool_name": "SandboxNetworkAccess", "input": {"host": "example.com"}, "tool_use_id": "x"}
+        question = {"subtype": "elicitation", "mcp_server_name": "mine", "message": "Your name?", "mode": "form", "requested_schema": {"type": "object"}}
+        agent_id = await self.launch("a", "claude", *turn("claude", {"ask": network}, {"ask": question}), mode="workspace")
+        report = await self.goes(agent_id)
+        self.assertEqual(self.said(agent_id), ["Done."])
+        no = "not available in Agent Room"
+        self.assertEqual(report["reached"], [["host", {"subtype": "success", "response": {"behavior": "deny", "message": no}}],
+                                             ["host", {"subtype": "error", "error": no}]])
+        self.assertEqual(self.requests(agent_id), [("host.SandboxNetworkAccess", "denied", "builtin"), ("host.elicitation", "denied", "builtin")])
+        about = [json.loads(row[0]) for row in self.q("SELECT input_json FROM permission_requests WHERE agent_id=? ORDER BY id", agent_id)]
+        self.assertEqual((about[0], about[1]["message"]), ({"host": "example.com"}, "Your name?"))
 
 
 if __name__ == "__main__":

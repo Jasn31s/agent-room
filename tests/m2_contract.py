@@ -67,24 +67,26 @@ class Fakes(unittest.TestCase):
                    "--mcp-config", "@mcp@", "--permission-prompt-tool", "mcp__gate__permission_prompt",
                    "--permission-mode", "manual", "--settings", json.dumps({
                        "showThinkingSummaries": True, "crossSessionInbound": "refuse", "sandbox": {"autoAllowBashIfSandboxed": False},
-                       "permissions": {"deny": ["Edit(//h/**)", "Edit(//c/**)", "Agent(isolation:*)"], "ask": ["WebFetch"]}}),
+                       "permissions": {"deny": ["Edit(//h/**)", "Edit(//c/**)", "Agent(isolation:*)"], "ask": ["WebFetch"]},
+                       "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}),
                    "--setting-sources", "user", "--tools", "Bash,Read,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,TaskStop,Skill,ToolSearch",
                    "--append-system-prompt", "Agent Room connects you"]
     CLAUDE = [{"type": "control_request", "request_id": "1", "request": {"subtype": "initialize"}},
               {"type": "control_request", "request_id": "2", "request": {"subtype": "set_permission_mode", "mode": "default"}},
               {"type": "control_request", "request_id": "3", "request": {"subtype": "mcp_reconnect", "serverName": "gate"}}]
     APP_SERVER = ["app-server", "-c", 'projects={"/w"={trust_level="untrusted"},"/"={trust_level="untrusted"}}']
-    CODEX = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "agent-room", "version": "0.1.0"}}},
+    CODEX = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                 "clientInfo": {"name": "agent-room", "version": "0.1.0"}, "capabilities": {"experimentalApi": True}}},
              {"jsonrpc": "2.0", "method": "initialized"},
              {"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {
                  "cwd": "/w", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "read-only",
                  "developerInstructions": "Agent Room connects you", "config": {
-                     "features": {"apps": False}, "web_search": "cached",
+                     "features": {"apps": False, "goals": False}, "agents": {"enabled": False}, "web_search": "cached",
                      "sandbox_workspace_write": {"network_access": False, "writable_roots": [], "exclude_tmpdir_env_var": False,
                                                  "exclude_slash_tmp": False},
                      "mcp_servers": {"room": {
                          "url": "http://127.0.0.1:9/mcp/room", "bearer_token_env_var": "AGENT_ROOM_TOKEN",
-                         "default_tools_approval_mode": "auto"}}}}}]
+                         "default_tools_approval_mode": "approve"}}}}}]
     ACP = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {}}},
            {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/w", "mcpServers": [{
                "type": "http", "name": "room", "url": "http://127.0.0.1:9/mcp/room",
@@ -233,7 +235,8 @@ class Contract(M2Case):
     async def test_send_returns_raises_or_ends_the_launch(self):
         for provider in PROVIDERS:
             with self.subTest(provider=provider, outcome="no answer"):  # sent, unanswered: the launch is ended
-                agent_id = await self.launch(self.name(provider), provider, ("turn", 0, 1))
+                deaf = [{"each_turn": None}] if provider == "claude" else []  # it does not even say that it has the message
+                agent_id = await self.launch(self.name(provider), provider, *deaf, ("turn", 0, 1))
                 await self.turn(agent_id)
                 await until(lambda: self.state(agent_id) == "stopped")
                 self.assertEqual(self.queued(agent_id), ["queued"])  # offered again at the next start
