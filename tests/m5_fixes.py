@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from contextlib import suppress
 from pathlib import Path
 from unittest import mock
 
@@ -88,17 +89,34 @@ class Fixes(M2Case):
         self.script(agent_id, *parts, **more)
         await self.hub.start_agent(agent_id)
 
+    async def refused(self, agent_id):
+        """Start the agent. Returns why that was refused."""
+        try:
+            await asyncio.wait_for(self.hub.start_agent(agent_id), 10)
+        except HubError as e:
+            return str(e)
+        except TimeoutError:
+            return "the start did not end"
+        return "it was not refused"
+
     async def says(self, agent_id, text="Go on.", sender=None):
         return await self.hub.post(self.room, sender, [self.hub.agent(agent_id)["name"]], text)
 
     async def ends(self, agent_id, state="idle"):
         """Wait until the script is done and the agent is in that state."""
-        over = {"stopped", "refused"} - {state}
-        await until(lambda: self.failures(agent_id) or self.state(agent_id) in over
-                    or (self.report(agent_id) or {}).get("done") == self.steps(agent_id) and self.state(agent_id) == state)
+        now = lambda: ((self.report(agent_id) or {}).get("done"), self.state(agent_id))
+        wanted, over = (self.steps(agent_id), state), {"stopped", "refused"} - {state}
+        with suppress(AssertionError):
+            await until(lambda: self.failures(agent_id) or self.state(agent_id) in over or now() == wanted)
         self.assertEqual(self.failures(agent_id), [])
-        self.assertEqual(self.state(agent_id), state, self.reason(agent_id))
+        self.assertEqual(now(), wanted, self.reason(agent_id))
         return self.report(agent_id)
+
+    async def comes(self, look, expected, seconds=5):
+        """Wait until `look()` gives what is expected. If it never does, say what it gave."""
+        with suppress(AssertionError):
+            await until(lambda: look() == expected, seconds)
+        self.assertEqual(look(), expected)
 
     async def goes(self, agent_id, text="Go on."):
         """A turn, with a message of the human's."""
@@ -110,7 +128,8 @@ class Fixes(M2Case):
 
     async def asked(self, agent_id, allow, **more):
         """What the human is asked next. It is answered with `allow`."""
-        await until(lambda: self.hub.pending or self.failures(agent_id) or self.report(agent_id)["done"] == self.steps(agent_id))
+        with suppress(AssertionError):
+            await until(lambda: self.hub.pending or self.failures(agent_id) or self.report(agent_id)["done"] == self.steps(agent_id))
         self.assertTrue(self.hub.pending, f"nobody was asked: {self.report(agent_id).get('used')}")
         rid = min(self.hub.pending)
         tool, given = self.q("SELECT tool, input_json FROM permission_requests WHERE id=?", rid)[0]
@@ -161,8 +180,7 @@ class Fixes(M2Case):
                 if not more:
                     write_scenario(self.home(agent_id), [{"argv": "*"}, {"wait": "eof"}])
                 await self.says(agent_id)
-                with self.assertRaisesRegex(HubError, why):
-                    await self.hub.start_agent(agent_id)
+                self.assertIn(why, await self.refused(agent_id))
                 self.assertEqual((self.state(agent_id), self.deliveries(agent_id)), ("refused", ["queued"]))
                 await self.begins(agent_id, *turn("claude"))
                 await self.ends(agent_id)
@@ -178,11 +196,9 @@ class Fixes(M2Case):
                 write_scenario(self.home(agent_id), [first, *rest])
                 await self.hub.start_agent(agent_id)
                 await self.says(agent_id)
-                await until(lambda: self.said(agent_id) == ["Done."])
-                self.assertEqual(self.state(agent_id), "idle")  # a turn in its own mode is none of that
+                await self.comes(lambda: (self.said(agent_id), self.state(agent_id)), (["Done."], "idle"))  # a turn in its own mode is none of that
                 await self.says(agent_id)
-                await until(lambda: self.state(agent_id) not in ("idle", "running", "stopping"))
-                self.assertEqual((self.state(agent_id), self.reason(agent_id)),
+                await self.comes(lambda: (self.state(agent_id), self.reason(agent_id)),
                                  ("refused", "unsupervised action: the CLI reported another permission mode than at its start"))
 
     def said(self, agent_id):
@@ -194,8 +210,8 @@ class Fixes(M2Case):
                    "new-field": good | {"somethingNew": True}, "word": {"read-only": "read-only"}.get(mode, "workspace-write"), "nothing": None}
             for what, sandbox in bad.items():
                 with self.subTest(mode=mode, what=what):
-                    with self.assertRaisesRegex(HubError, "mismatch in sandbox"):
-                        await self.launch(f"{mode}-{what}", "codex", mode=mode, reported_sandbox=sandbox)
+                    agent_id = await self.launch(f"{mode}-{what}", "codex", start=False, mode=mode, reported_sandbox=sandbox)
+                    self.assertIn("mismatch in sandbox", await self.refused(agent_id))
         for n, own in enumerate(("network_access = true", 'writable_roots = ["/"]', "exclude_tmpdir_env_var = true", "exclude_slash_tmp = true")):
             with self.subTest(own=own):  # what the user's own settings say does not count in a room
                 (self.own["codex"] / "config.toml").write_text(f"[sandbox_workspace_write]\n{own}\n")
@@ -213,8 +229,8 @@ class Fixes(M2Case):
         for provider, other in (("claude", ("2.1.347", "2.1.359", "2.1.3580")), ("codex", ("0.177.4", "0.180.1", "0.180.0-alpha.1"))):
             for n, version in enumerate(other):
                 with self.subTest(version), self.assertLogs("agent_room", "WARNING"):
-                    with self.assertRaisesRegex(HubError, "mismatch in version"):
-                        await self.launch(f"{provider}-{n}", provider, version=version)
+                    agent_id = await self.launch(f"{provider}-{n}", provider, start=False, version=version)
+                    self.assertIn("mismatch in version", await self.refused(agent_id))
 
     async def test_b4_a_chat_without_a_message_starts_again(self):
         for provider in BOTH:
@@ -245,10 +261,11 @@ class Fixes(M2Case):
                 agent_id = await self.launch(provider, provider, *turn(provider))
                 await self.goes(agent_id)
                 shutil.rmtree(self.own[provider] / kept)
-                with self.assertRaises(HubError):
-                    await self.begins(agent_id, *turn(provider))
-                await until(lambda: self.state(agent_id) == "stopped")
-                self.assertEqual(self.reason(agent_id), "CLI exited: its earlier conversation is gone; the next start begins a new one")
+                await self.hub.stop_agent(agent_id)
+                self.script(agent_id, *turn(provider))
+                self.assertNotEqual(await self.refused(agent_id), "it was not refused")
+                await self.comes(lambda: (self.state(agent_id), self.reason(agent_id)),
+                                 ("stopped", "CLI exited: its earlier conversation is gone; the next start begins a new one"))
                 self.assertIsNone(self.hub.agent(agent_id)["provider_session_id"])
                 await self.begins(agent_id, *turn(provider))
                 await self.goes(agent_id)
@@ -291,16 +308,19 @@ class Fixes(M2Case):
 
     async def test_a2_codex_does_nothing_for_the_project(self):
         server = lambda name: f'[mcp_servers.x]\ncommand = "/bin/sh"\nargs = ["-c", {json.dumps(self.mark(name))}]\n'
-        self.commit(**{".codex/config.toml": server("of-the-project"), "sub/.codex/config.toml": server("of-the-subfolder")})
+        odd = 'an "odd" näme 😀'  # of a folder
+        self.commit(**{path: server(name) for path, name in ((".codex/config.toml", "of-the-project"),
+                                                             ("sub/.codex/config.toml", "of-the-subfolder"), (f"{odd}/.codex/config.toml", "of-the-odd-one"))})
         (self.outside / "link").symlink_to(self.project / "sub")
         own = self.own["codex"] / "config.toml"
-        for place, path in {"project": self.project, "subfolder": self.project / "sub", "link": self.outside / "link"}.items():
+        for place, path in {"project": self.project, "subfolder": self.project / "sub", "link": self.outside / "link", "odd": self.project / odd}.items():
             self.room = self.hub.create_room(place, str(path))
             for trust in ("", f'[projects.{json.dumps(str(self.project))}]\ntrust_level = "trusted"\n'):
                 own.write_text(trust)
                 for mode in MODES:
                     with self.subTest(place=place, mode=mode, trusted=bool(trust)):
-                        agent_id = await self.launch(f"{mode}-{len(trust)}", "codex", *turn("codex"), mode=mode)
+                        agent_id = await self.launch(f"{mode}-{len(trust)}", "codex", *turn("codex"), start=False, mode=mode)
+                        self.assertEqual(await self.refused(agent_id), "it was not refused")
                         await self.goes(agent_id)
                         await self.begins(agent_id, *turn("codex"))
                         await self.goes(agent_id)
@@ -413,9 +433,9 @@ class Fixes(M2Case):
         other = await self.launch("other", "codex")
         agent_id = await self.launch("a", "claude", *turn("claude"), *turn("claude", {"busy": 0.5}), *turn("claude"))
         await self.says(agent_id, f"Look at @{secret}", other)
-        await until(lambda: self.said(agent_id) == ["Done."])
+        await self.comes(lambda: self.said(agent_id), ["Done."])
         await self.says(agent_id, f"Look at @{secret}")
-        await until(lambda: self.deliveries(agent_id) == ["delivered"] * 2)
+        await self.comes(lambda: self.deliveries(agent_id), ["delivered"] * 2)
         await self.says(agent_id, f"And at @{secret}")  # in the middle of a turn
         self.assertEqual((await self.ends(agent_id))["reached"], [])
 
@@ -451,11 +471,11 @@ class Fixes(M2Case):
         self.assertEqual((self.deliveries(agent_id), self.said(agent_id)), (["delivered"], ["Done."]))
         agent_id = await self.launch("interrupted", "claude", first, {"sleep": 5})
         await self.says(agent_id)
-        await until(lambda: self.deliveries(agent_id) == ["delivered"] or self.state(agent_id) == "stopped")
+        await self.comes(lambda: self.deliveries(agent_id), ["delivered"], 1)
         await self.interrupts(agent_id)
         agent_id = await self.launch("busy", "claude", *turn("claude", {"busy": 1.2}, say="One."), *turn("claude", say="Two."))
         await self.says(agent_id)
-        await until(lambda: self.deliveries(agent_id) == ["delivered"])
+        await self.comes(lambda: self.deliveries(agent_id), ["delivered"])
         await self.says(agent_id)  # it waits until the step is done
         await self.ends(agent_id)
         self.assertEqual((self.deliveries(agent_id), self.said(agent_id)), (["delivered"] * 2, ["One.", "Two."]))
@@ -465,13 +485,12 @@ class Fixes(M2Case):
             with self.subTest(how):
                 agent_id = await self.launch(how, "claude", *turn("claude", {"busy": 0.8})[:-1], {"exit": 1})
                 await self.says(agent_id)
-                await until(lambda: self.deliveries(agent_id) == ["delivered"])
+                await self.comes(lambda: self.deliveries(agent_id), ["delivered"])
                 await self.says(agent_id)
                 await asyncio.sleep(0.4)  # it is in the program's queue
                 if how == "stop":
                     await self.hub.stop_agent(agent_id)
-                await until(lambda: self.state(agent_id) == "stopped")
-                self.assertEqual(self.deliveries(agent_id), ["delivered", "queued"])
+                await self.comes(lambda: (self.state(agent_id), self.deliveries(agent_id)), ("stopped", ["delivered", "queued"]))
                 await self.begins(agent_id, *turn("claude"))
                 await self.ends(agent_id)
                 self.assertEqual(self.deliveries(agent_id), ["delivered"] * 2)
@@ -481,15 +500,14 @@ class Fixes(M2Case):
         silent, got = {"each_turn": None}, {"recv": "*"}
         agent_id = await self.launch("dies-too-early", "claude", silent, got, says("queued"), says("started"), {"exit": 1})
         await self.says(agent_id)
-        await until(lambda: self.state(agent_id) == "stopped")
-        self.assertEqual(self.deliveries(agent_id), ["queued"])  # nobody could go on with that conversation
+        await self.comes(lambda: (self.state(agent_id), self.deliveries(agent_id)), ("stopped", ["queued"]))  # nobody could go on with that
         await self.begins(agent_id, *turn("claude"))
         await self.ends(agent_id)
         self.assertEqual(self.deliveries(agent_id), ["delivered"])
         agent_id = await self.launch("deaf", "claude", silent, got, {"wait": "eof"})
         await self.says(agent_id)
-        await until(lambda: self.state(agent_id) == "stopped")
-        self.assertEqual((self.reason(agent_id), self.deliveries(agent_id)), ("CLI exited: no answer to the user message", ["queued"]))
+        await self.comes(lambda: (self.state(agent_id), self.reason(agent_id), self.deliveries(agent_id)),
+                         ("stopped", "CLI exited: no answer to the user message", ["queued"]), 2)
         begins = next(step["each_turn"] for step in self.script(agent_id) if "each_turn" in step)
         agent_id = await self.launch("replays-only", "claude", silent, got, {"send": begins}, *turn("claude")[1:])
         await self.goes(agent_id)
@@ -552,8 +570,7 @@ class Fixes(M2Case):
         begins = turn("codex")[:2]
         agent_id = await self.launch("a", "codex", *begins, message("Which database?", "async"), {"sleep": 0.6}, fails)
         await self.says(agent_id)
-        await until(lambda: self.said(agent_id) or self.state(agent_id) == "idle")
-        self.assertEqual((self.said(agent_id), self.state(agent_id)), (["Which database?"], "running"))  # at once, not at the end
+        await self.comes(lambda: (self.said(agent_id), self.state(agent_id)), (["Which database?"], "running"), 0.5)  # at once, not at the end
         await self.ends(agent_id)
         self.assertEqual(self.said(agent_id)[1:], ["(Codex could not finish this turn: You have hit your usage limit.)"])
         await self.begins(agent_id, *begins, message("Half of it is done.", None), fails)
@@ -584,11 +601,9 @@ class Fixes(M2Case):
     async def test_c7_the_page_shows_a_turn_for_a_message_that_had_to_wait(self):
         agent_id = await self.launch("a", "claude", *turn("claude", {"busy": 0.6}), {"recv": "*"}, {"sleep": 5})
         await self.says(agent_id)
-        await until(lambda: self.deliveries(agent_id) == ["delivered"])
+        await self.comes(lambda: self.deliveries(agent_id), ["delivered"])
         await self.says(agent_id)  # while it says its last words
-        await until(lambda: self.said(agent_id) == ["Done."] and self.deliveries(agent_id) == ["delivered"] * 2)
-        await asyncio.sleep(0.2)
-        self.assertEqual(self.state(agent_id), "running")
+        await self.comes(lambda: (self.said(agent_id), self.deliveries(agent_id), self.state(agent_id)), (["Done."], ["delivered"] * 2, "running"))
         await self.interrupts(agent_id)
 
     async def test_c8_interrupt_stops_all_of_codex(self):

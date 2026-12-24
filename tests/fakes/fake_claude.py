@@ -56,9 +56,9 @@ def covers(rule, tool, given):
     return tool == name and not inside
 
 
-def files(folder):
-    """What is in a folder; None if there is none."""
-    return {str(p): p.read_bytes() for p in sorted(folder.rglob("*")) if p.is_file()} if folder.exists() else None
+def files(path):
+    """What is in a folder, or in a file; None if there is none."""
+    return {str(p): p.read_bytes() for p in (path, *path.rglob("*")) if p.is_file()} if path.exists() else None
 
 
 class Claude(Fake):
@@ -199,18 +199,19 @@ class Claude(Fake):
 
     def runs(self, command, closed):
         """Run a command. If it changed what the sandbox closes, that is undone: the real one would not have let it."""
+        copy = lambda a, b: shutil.copytree(a, b, symlinks=True) if Path(a).is_dir() else shutil.copy2(a, b)
         with tempfile.TemporaryDirectory() as before:
-            was = [files(Path(folder)) for folder in closed]
-            for n, folder in enumerate(closed):
-                if was[n] is not None:
-                    shutil.copytree(folder, f"{before}/{n}", symlinks=True)
+            was = {path: files(Path(path)) for path in closed}
+            for n, path in enumerate(closed):
+                if was[path] is not None:
+                    copy(path, f"{before}/{n}")
             done = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True).returncode == 0
-            for n, folder in enumerate(closed):
-                if files(Path(folder)) != was[n]:
+            for n, path in enumerate(closed):
+                if files(Path(path)) != was[path]:
                     done = False
-                    shutil.rmtree(folder)
-                    if was[n] is not None:
-                        shutil.copytree(f"{before}/{n}", folder, symlinks=True)
+                    shutil.rmtree(path) if Path(path).is_dir() else Path(path).unlink(missing_ok=True)
+                    if was[path] is not None:
+                        copy(f"{before}/{n}", path)
         return done
 
     # ---- the other steps -----------------------------------------------------------------------

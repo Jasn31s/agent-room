@@ -132,7 +132,7 @@ class ClaudeAdapter:
             await self.noted.wait()  # after a crash before that, nobody could go on with the conversation: the message comes again
         except NotRunning:
             raise  # nothing was written
-        except Exception as e:  # written, and not even queued: cannot tell
+        except Exception as e:  # written, and never replayed: cannot tell
             await self.emit({"type": "exit", "detail": "no answer to the user message"})
             raise Uncertain("not queued") from e
         finally:
