@@ -42,9 +42,8 @@ built. If that fails, Turbo and the other AIs wait, and you still get the lead i
 **Order:** trial on your Mac → fence for the hub's test runs → shared branch and review → limits → the lead → Turbo → other AIs →
 later the Mac app and your own cloud computer.
 
-**What I need from you next:** may Codex use your ChatGPT plan in Turbo, instead of the API key that you accepted on 24 December?
-I think it may, as long as its program can't see your project there. It costs nothing extra, unless you own Codex credits (section
-7, decision 1). Claude's login and the free tool are decided.
+**Decided on 24 December:** in Turbo Claude uses the login that it offers for scripts, Codex uses your ChatGPT plan, and the fences
+come from the free tool. The other decisions can wait (section 7).
 
 **Before M5, please read section 8.** With today's design, a project that you open can start programs on your Mac unasked.
 
@@ -260,7 +259,7 @@ hub: it sets up both fences and passes the requests across.
   file on another disk.
 - A command finds no login and reaches no account at the AI's maker, not even with a key of its own. And with a stand-in for its model
   that does whatever it is told, no AI gets its login out or changes its settings.
-- A ChatGPT login for Turbo, if Codex uses one, has renewed itself once before a start. All logins still work, your everyday ones too.
+- Codex's login for Turbo has renewed itself once before a start. All logins still work, your everyday ones too.
 - The report names every host and every service of macOS that the AIs needed, and what each AI says about usage.
 - **If neither settings nor changed rules work, stop here and take decision 2 again.**
 
@@ -404,17 +403,17 @@ In a Normal room commands run as today, so there your own answers stop the first
 
 ## 7. What you need to decide
 
-You took decisions 1 and 2 on 24 December. Only the login for Codex is open again. The others can wait: 3 and 8 for V2-2, 6 for V2-6,
-5 for V2-7, 4 for V2-8, 7 for V2-10, 9 for V2-11, 10 for the Mac app.
+You took decisions 1 and 2 on 24 December. The others can wait: 3 and 8 for V2-2, 6 for V2-6, 5 for V2-7, 4 for V2-8, 7 for V2-10,
+9 for V2-11, 10 for the Mac app.
 
 | # | Question | My advice | If you decide otherwise |
 |---|---|---|---|
-| 1 | **Which logins may Turbo use?** Whether Claude may work for hours on a subscription without you is not clear: Anthropic offers `claude -p` for scripts and, for now, counts it in your plan. But its terms speak of "ordinary, individual usage" and forbid automated use except where it is allowed. It may act against your account without warning. OpenAI lets local open-source tools go on like this, and recommends an API key for automation. | **Decided for Claude:** the login from `claude setup-token`. It is made for scripts, lasts a year, counts in your plan, opens no connectors and no cloud work, and you can end it by itself. Ask Anthropic's support before the first run at night. **Open for Codex:** you accepted an API key, because I had one fence in mind, where a command can use the login. As long as Codex can't see the project, no command gets it. So I would now use your ChatGPT account, with a login of its own for Turbo, and the key only if Codex needs the looser way of section 4. It costs nothing extra, unless you own Codex credits. But it shares its allowance with Codex's checks of your milestones. And if it ever got out, it would open more than a key, GitHub included. Make no key before V2-1. | The API key: every call costs money, so let Codex only review at first. At OpenAI give the key a project of its own, only the permission "Responses", a hard monthly limit, no hosted tools and no automatic reload. Claude with an API key: every call costs money, and the key opens more, even computers at Anthropic. A Max plan has included $100 of that a month since October, and when it is used up the calls stop. Your everyday logins: I advise against it. |
+| 1 | **Which logins may Turbo use?** Whether Claude may work for hours on a subscription without you is not clear: Anthropic offers `claude -p` for scripts and, for now, counts it in your plan. But its terms speak of "ordinary, individual usage" and forbid automated use except where it is allowed. It may act against your account without warning. OpenAI lets local open-source tools go on like this, and recommends an API key for automation. | **Decided for Claude:** the login from `claude setup-token`. It is made for scripts, lasts a year, counts in your plan, opens no connectors and no cloud work, and you can end it by itself. Ask Anthropic's support before the first run at night. **Decided for Codex:** your ChatGPT account, with a login of its own for Turbo. As long as Codex can't see the project, no command gets it. It costs nothing extra, unless you own Codex credits. But it shares its allowance with Codex's checks of your milestones, and if it ever got out, it would open more than a key, GitHub included. | If Codex needs the looser way of section 4, take an API key instead. Every call costs money then, so let Codex only review at first. At OpenAI give the key a project of its own, only the permission "Responses", a hard monthly limit, no hosted tools and no automatic reload. Claude with an API key: every call costs money, and the key opens more, even computers at Anthropic. A Max plan has included $100 of that a month since October, and when it is used up the calls stop. Your everyday logins: I advise against it. |
 | 2 | **Which fence?** | **Decided:** `sandbox-runtime`, on one fixed version. New since then: two fences for each Turbo chat. It is free. It needs Node 22 or newer on your Mac, and a small program of ours around it. Anthropic calls it a preview. | A second macOS account hides your files better (your admin password once), but does not limit the network by itself, so it comes on top. A small Linux computer inside your Mac holds best, but Mac and iPhone software cannot be built there. |
 | 3 | **What may commands reach?** | In Turbo nothing at first. Add a package store such as npm, or local test servers, for a room that needs them. | Every host that you add is also a way out. |
 | 4 | **Shall GitHub lock `main`, and may it run anything when the shared branch arrives?** On a free private repository it cannot lock anything. Asked for this one, it answered: "Upgrade to GitHub Pro or make this repository public". Turbo does not push to a public one. | Lock it before Turbo works on something that you cannot afford to lose: GitHub Pro, and the rule that `main` changes only through a pull request, for you too. The hub pushes with your login, so an exception for you is one for the hub. Let workflows run only on `main`, there and in every other service that builds your branches. | Without the lock, one mistake in the hub could change `main`. With workflows on every branch, the hub does not push. |
 | 5 | **Is it fine that Turbo is a room of its own?** | Yes. | A switch would need the same two fences in Normal rooms, from the room's first day. The hub would then ask you itself before each command. |
-| 6 | **Who leads, who reviews?** | Claude leads. Claude and Codex write (with an API key for Codex at first only Claude), and a new chat of the other one reviews. Two chats that write, four at most: in one study, eight did worse than four. | You can choose any AI but a local one. |
+| 6 | **Who leads, who reviews?** | Claude leads. Claude and Codex write, and a new chat of the other one reviews. Two chats that write, four at most: in one study, eight did worse than four. | You can choose any AI but a local one. |
 | 7 | **The limits of the first Turbo runs?** A task takes about four turns if nothing goes wrong. | 2 hours, 40 turns, and 70% of what your plan allows in five hours or in a week. | Any number, but never none. |
 | 8 | **Your rooms after M5?** V1 converts no database. | Go on working in them with the accepted version. Try each new step from a folder of its own, which the hub can do today. When Turbo is accepted, start there with empty rooms. The old ones open only in the old version. | Converting has to be built and tested each time. M1 had it, and an audit found five faults in it. |
 | 9 | **Which other AIs do you already pay for?** | Only those, after OpenCode. | |
