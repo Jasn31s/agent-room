@@ -1,8 +1,10 @@
 # Redesign report: the page in the look of `design/mockup/`
 
 Status: built on `claude/serene-ramanujan-f97d00` from `d3d0186`, following [REDESIGN_PLAN.md](REDESIGN_PLAN.md).
-Codex put `1b0e920` on HOLD (`REDESIGN_VERIFICATION.md` on `audit/redesign-independent`). Its points are fixed. The results
-under "Acceptance criteria" are from `2c111fa`; the commit after it changes only this report. Live providers stay disabled.
+Codex put `1b0e920` on HOLD (`REDESIGN_VERIFICATION.md` on `audit/redesign-independent`), and then `d2c5855`, for one check of
+R-1 that was still too loose (`REDESIGN_REVERIFICATION.md`, same branch). Both are fixed. The results under "Acceptance
+criteria" are from `2c111fa`. Since then only the AC-9 rule test and this report have changed, and the nine `Decisions` tests
+passed again on their own, with Inter and with Noto Sans. Live providers stay disabled.
 
 ## What changed after the HOLD
 
@@ -141,7 +143,7 @@ real window for the approval rules.
 | Test | At `1b0e920` | Now |
 |---|---|---|
 | AC-6 (pause) | The sentence about the turns left is contained | It is the whole sentence, also the one when paused, and the title says `1 of 1 left` and `0 of 1 left`, so a wrong total is noticed |
-| AC-9 (rules) | Four texts, each somewhere in the row, so `make 10` passed for `make 1` | The answer, the scope with the tool, the field's name and the command, each the whole text of its place |
+| AC-9 (rules) | Four texts, each somewhere in the row, so `make 10` passed for `make 1` | The answer, the scope with the tool, the field's name and the command, each the whole text of its place. The command is compared as raw text, because Playwright's own comparison ignores whitespace: a line break, a tab or a space at the end makes it another command. As a control, the test shows that a rule for `make\n1` is not taken for `make 1` |
 | AC-10 (the helper that starts a turn) | `Working` or `Needs you` somewhere in the row, which an idle agent with a request has too | Interrupt is on, the hub has the agent as `running`, and the word is one of the two and nothing else |
 | R-2 (the width of Allow) | 81 px ± 1.5, which only Inter gives | The width of the mockup's own button in the same font ± 0.1, with its right edge where it is in the picture |
 | R-3 (the watch on the pointer) | No Allow would be hit by a click | No Allow or Deny would be hit, and none is drawn there either |

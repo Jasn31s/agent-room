@@ -700,6 +700,13 @@ class Decisions(UiCase):
 
     async def test_ac9_rules_are_listed_and_can_be_revoked(self):
         agent_id = await self.launch("c", "codex")
+
+        async def says(rule, answer, scope, command):  # each is all there is in its place; the command as raw text, because to_have_text ignores whitespace
+            await expect(rule.locator("b")).to_have_text(answer)
+            await expect(rule.locator(".subject > p")).to_have_text(f"{scope}, commandExecution")
+            await expect(rule.locator("dt")).to_have_text(["command"])
+            self.assertEqual(await rule.locator("dd").all_text_contents(), [command])
+
         for n, (answer, scope, shown) in enumerate((("Allow", "every time c asks", "For c in demo"), ("Deny", "every time, everywhere", "Everywhere"),
                                                     ("Allow", "every time in demo", "In demo")), 1):
             with self.subTest(answer=answer, scope=scope):
@@ -710,10 +717,7 @@ class Decisions(UiCase):
                 self.assertIs((await self.answer(agent_id, "commandExecution", {"command": f"make {n}"}))[0], answer == "Allow")
                 dialog = await self.open("Decisions and rules")
                 rule = self.page.get_by_role("listitem", name=f"Rule {n}")
-                await expect(rule.locator("b")).to_have_text(answer)  # each of these is all there is in its place, to the letter
-                await expect(rule.locator(".subject > p")).to_have_text(f"{shown}, commandExecution")
-                await expect(rule.locator("dt")).to_have_text(["command"])
-                await expect(rule.locator("dd")).to_have_text([f"make {n}"])
+                await says(rule, answer, shown, f"make {n}")
                 await self.press(rule, "Remove")
                 await expect(rule).to_have_count(0)
                 await self.press(dialog, "Done")
@@ -721,6 +725,14 @@ class Decisions(UiCase):
                 await self.press(card, "Deny")
                 self.assertIs((await asyncio.wait_for(waiting, 5))[0], False)
         self.assertEqual(self.q("SELECT COUNT(*) FROM permission_rules")[0][0], 3)  # the history still has them
+
+        # The control: a rule that differs from the first one by a line break only. The same check takes it for what it is, and not for `make 1`.
+        self.hub.add_rule("agent", agent_id, "commandExecution", "make\n1", "allow")
+        await self.open("Decisions and rules")
+        rule = self.page.get_by_role("listitem", name="Rule 4")
+        await says(rule, "Allow", "For c in demo", "make\n1")
+        with self.assertRaisesRegex(AssertionError, re.escape(r"['make\n1'] != ['make 1']")):
+            await says(rule, "Allow", "For c in demo", "make 1")
 
 
 class Controls(UiCase):
