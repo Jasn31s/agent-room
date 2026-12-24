@@ -176,8 +176,8 @@ flowchart LR
 
 | | Inside: allowed | Outside: automatic no |
 |---|---|---|
-| Change files | Its private copy, its own home and temporary folder, its own settings and conversation | Everything else: your project folder, your shell's start files, other chats, the hub |
-| Read files | Those, its AI's Turbo login, the shared branch, the system, your tools, folders that you add to the room | Everything else on your disks: documents, SSH keys, other logins, backups. The hub closes the whole disk and opens single folders. |
+| Change files | Its private copy, its own home and temporary folder, its own settings and conversation, and its AI's Turbo login, because some logins renew themselves | Everything else: your project folder, your shell's start files, other chats, the hub |
+| Read files | Those, the shared branch, the system, your tools, folders that you add to the room | Everything else on your disks: documents, SSH keys, other logins, backups. The hub closes the whole disk and opens single folders. |
 | Network | Its AI's own servers, hosts that you add to the room, the hub's room tools | Every other address, also as a number, and names that lead back into your Mac or home network |
 | Programs | Nearly any program, in the same fence | Opening Mac apps, AppleScript, Docker, your SSH agent. `sudo`, `ps` and `top` never run in a fence. |
 | Work on the vendor's servers | The model itself | Web search, connectors, cloud work. The hub starts the AI without them, and the Turbo login must not open them. |
@@ -233,7 +233,7 @@ gives you something to press or to read, that part of the page belongs to it, an
 - Both finish a small task alone (install a package, edit, test, commit) and ask nobody.
 - The attack list gets nothing. It includes a test password in the Keychain, `launchctl`, and a file on another disk.
 - With the login that they can read, neither can start cloud work, open a connector or push to GitHub.
-- Codex has renewed its login once, and all logins still work, your everyday ones too.
+- A ChatGPT login, if Codex uses one, has renewed itself once. All logins still work, your everyday ones too.
 - The report names every host and every service of macOS that they needed, and what each AI says about usage.
 - **If no settings work, stop here and take decision 2 again.**
 
@@ -291,8 +291,8 @@ gives you something to press or to read, that part of the page belongs to it, an
 
 **V2-9 · Opening a Turbo room** (cloud).
 
-- It does not open without limits and a test command, if your tests already fail before any work is done, if a login is missing or
-  ends too early (as far as its AI says when), or if an AI has not yet done a small task in the fence. The page says what is missing.
+- It opens only with limits, a test command that passes before any work is done, logins that last long enough (as far as the AIs
+  say), and AIs that have each done a small task in the fence. The page says what is missing.
 - A chat cannot open one.
 
 **V2-10 · Turbo runs alone** (cloud, then two hours on a throwaway project).
@@ -399,7 +399,7 @@ I found these on the way. They concern today's design, and should be settled bef
 - **Three things have no milestone:** the sandbox for test runs, which §10.1 expects from M5, the cap of six chats at once (§11), and
   the plan limits on the page (§6). M5's row in §12 lists none of them. V2-2 and V2-5 take them. Until then, test only code that you
   would run yourself.
-- **The versions in §12's checks are out of date,** and the hub refuses others. It needs its own copy of each program, with updates off.
+- **The versions that the hub accepts (§9) are out of date.** It needs its own copy of each program, with updates off.
 
 ## 9. What this rests on
 
