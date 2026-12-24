@@ -15,8 +15,8 @@ no Xcode.
 
 **Can it be built?** I think so, and most of your list is sound. But the hub has only run with simulated AIs so far, and the
 fence is new. A free tool for it exists. On Linux it did its job, but on a Mac it works in another way, and I could not try that.
-So the first step is a small trial on your Mac, before anything is built. If that fails, Turbo has to wait for a better fence, and
-you still get the lead in Normal rooms.
+So the first step is a small trial on your Mac, before anything is built. If that fails, Turbo and the other AIs have to wait for a
+better fence, and you still get the lead in Normal rooms.
 
 **What I would change in your list**
 
@@ -41,8 +41,8 @@ you still get the lead in Normal rooms.
 **Order:** trial on your Mac → fence for the hub's test runs → shared branch and review → limits → the lead → Turbo → other AIs →
 later the Mac app and your own cloud computer.
 
-**What I need from you first:** which logins Turbo may use, and which fence. I would take the login that Claude offers for
-scripts, and the free tool. These are decisions 1 and 2 in section 7.
+**What I need from you first:** which logins Turbo may use, and which fence (section 7, decisions 1 and 2). I would take the login
+that Claude offers for scripts, an API key for Codex (every call costs money), and the free tool.
 
 **Before M5, please read section 8.** With today's design, a project that you open can start programs on your Mac unasked.
 
@@ -84,19 +84,19 @@ rest works with the change in the last column.
 | Loop guard (§4) | With the default number, one message of yours lets a lead work 6 turns and its worker 5. Then the room waits for you (probed). | It stays, and you set its number, as today. In Turbo it is your limit on turns: your messages don't refill it, and the room ends there. |
 | What holds a chat in (§9) | Your answers, and behind them the AI's own sandbox where it has one: Codex always, Claude only in `workspace` mode. | In Normal rooms as today. In Turbo, the hub's fence around the whole program. The AI's own sandbox is off, because macOS allows no second one inside. |
 | Where a chat works (§11) | In a git worktree. A commit there writes into your project's `.git` (probed), and from there a chat could make your own git start programs. | In a private copy, in both kinds of rooms: a repository of its own, with its home folder beside it. A commit there changes nothing outside (probed). Worktrees go. |
-| Merging (§1, §10.1) | You merge. The hub's git only reads. | The hub merges into the shared branch, in a repository that chats can read but not write, and pushes it. No code in the hub can write to `main`. |
-| Tests (§10.1) | One commit as it is, without a fence. You allow each run, or the room's commands for good. | The merged result, in the fence. The setup command may reach the room's hosts, the tests reach nothing. In a Normal room a run still asks you. |
+| Merging (§1, §10.1) | You merge. The hub's git only reads. | The hub merges into the shared branch, in a repository that chats can read but not write, and pushes it. The hub has no function that writes to `main`. |
+| Tests (§10.1) | One commit as it is, without a fence. You allow each run, or the room's commands for good. | The merged result, in the fence. The setup command may reach the room's hosts, the tests only local test servers that you allowed. In a Normal room a run still asks you. |
 | Review (§10.1) | "needs no new mechanism": just messages. | A record: ACCEPT or HOLD, for one exact piece of work. The hub enforces it. |
 | Accounts (§6) | One account for each of three providers, fixed in the database. | One for each *maker* of a model, whatever program reaches it. Turbo has a login of its own, which you choose once (decision 1). Nothing ever moves from one to the other. |
 | Other AIs (§3.3) | The hub believes that a chat asks. One that changes a file without asking goes unnoticed in `strict` mode (probed), and ACP does not oblige a program to ask. | Every new ACP chat runs in the fence, in Normal rooms too. If it changes something there without asking, the hub stops it. |
 | What is stored (§7) | Of a turn, the last answer. Of an action that asked, the whole request. Of one that did not ask, only its kind. | All that a chat writes, every action with its command or path, and usage. Secrets are blacked out as today. Without that, no chat could open with its whole conversation. |
-| Stop and restart (§3, §7) | Stop ends the AI's program, but not what that had left running (probed). Nothing starts again by itself. | Stop closes the chat's network first, then ends all that it finds. In Turbo a crashed chat starts again, three times at most. |
+| Stop and restart (§3, §7) | Stop ends the AI's program, but not what that had left running (probed). Nothing starts again by itself. | Stop ends all that it finds. In the fence it closes the chat's network first. In Turbo a crashed chat starts again, three times at most. |
 | Database (§7) | Another version is refused, never converted. | Decision 8. |
 
 **What stays:** one hub, reachable only from your Mac, the unmodified programs of the vendors, your own logins, the permission
-broker and M4's test runner. Two kinds of chats stay in Normal rooms, without the fence: attached Codex Desktop sessions, and
-Antigravity, whose only login lies in the Keychain (§6), which the fence closes. Two things that §1 put off to V2 stay out, because
-you did not ask for them: pushing messages into an attached Codex Desktop session, and one shared list of tool servers.
+broker and M4's test runner. Two kinds of chats can never join Turbo: attached Codex Desktop sessions, and Antigravity, whose only
+login lies in the Keychain (§6). Two things that §1 put off to V2 stay out, because you did not ask for them: pushing messages into
+an attached Codex Desktop session, and one shared list of tool servers.
 
 ## 3. How a piece of work gets to GitHub
 
@@ -109,13 +109,13 @@ you did not ask for them: pushing messages into an attached Codex Desktop sessio
    looks like a key. You can allow single files when you make the room.
 4. **Test.** The hub merges the work with the shared branch as it is now, and runs your test command on the result. Tests cost no AI
    usage, so they come before the review.
-5. **Review.** The hub starts a new chat for it, with a model of a different maker. It writes the request itself: your goal, the
-   task, the whole difference that the shared branch would get, the files that can decide how a test ends, and every HOLD that is
-   still open in this room. Only the hub and you can write to this chat. It works on a copy that is thrown away, and takes no
+5. **Review.** The hub starts one new chat for each task, with a model of a different maker. It writes the request itself: your
+   goal, the task, the whole difference that the shared branch would get, the files that can decide how a test ends, and every HOLD
+   that is still open in this room. Only the hub and you can write to this chat. It works on a copy that is thrown away, and takes no
    instructions from that copy. Its verdict is its last answer and not a room tool, because a program in the work could use a tool in
    its name (probed). No answer counts as a HOLD.
-6. **HOLD.** The work goes back with the findings. A HOLD ends only when the same reviewer accepts a later version, or when you
-   overrule it on the page. After three rounds the task is set aside.
+6. **HOLD.** The work goes back with the findings. A HOLD ends only when that same chat accepts a later version, or when you overrule
+   it on the page. After three rounds, or if that chat is gone, the task is set aside.
 7. **Add.** The lead asks the hub to add accepted work. The hub adds it as one new commit of its own. If the shared branch has moved
    meanwhile, step 4 runs again first. If there was a conflict to solve, step 5 does too.
 8. **Push.** The hub pushes that one branch, always `agent-room/<room>`, never with force, to the address that you confirmed when
@@ -176,7 +176,7 @@ flowchart LR
 
 | | Inside: allowed | Outside: automatic no |
 |---|---|---|
-| Change files | Its private copy, its own home and temporary folder, its own settings and conversation, and its AI's Turbo login, because some logins renew themselves | Everything else: your project folder, your shell's start files, other chats, the hub |
+| Change files | Its private copy, its own home and temporary folder, its own settings and conversation, and its AI's Turbo login if that one renews itself | Everything else: your project folder, your shell's start files, other chats, the hub |
 | Read files | Those, the shared branch, the system, your tools, folders that you add to the room | Everything else on your disks: documents, SSH keys, other logins, backups. The hub closes the whole disk and opens single folders. |
 | Network | Its AI's own servers, hosts that you add to the room, the hub's room tools | Every other address, also as a number, and names that lead back into your Mac or home network |
 | Programs | Nearly any program, in the same fence | Opening Mac apps, AppleScript, Docker, your SSH agent. `sudo`, `ps` and `top` never run in a fence. |
@@ -188,8 +188,9 @@ have to work. Otherwise a Mac without internet would pass. On Linux such a list 
 a new version of the tool or a wrong setting shows at the next start.
 
 **Turbo has logins of its own.** You store them yourself in a folder that is only ever opened inside the fence. The hub does not
-read it. The Keychain with your other passwords stays closed. Chats of one AI share the login and nothing else: settings,
-instructions and conversations are separate, so that one chat cannot plant something that the lead or a reviewer then loads.
+read it. The Keychain with your other passwords has to stay closed, and V2-1 tests that. Chats of one AI share the login and nothing
+else: settings, instructions and conversations are separate, so that one chat cannot plant something that the lead or a reviewer
+then loads.
 
 **What the fence cannot do**
 
@@ -206,7 +207,8 @@ instructions and conversations are separate, so that one chat cannot plant somet
   files. The gate believes the name that a program asks for. And if you allow test servers for a room, its chats can talk to every
   other server on your Mac, such as a database. For the first one the hub may have to change the rules that the tool writes.
 - **Run everything.** Docker and Homebrew installs don't work in it. Xcode and Swift builds and browser tests need special switches
-  or extra rules. Tests that need a file which is not in git, such as `.env`, fail too. Such a project stays in a Normal room.
+  or extra rules. Such a project stays in a Normal room. Tests that need a file which is not in git, such as `.env`, fail in every
+  room, as today.
 - **Last for ever.** Apple has called the tool behind it deprecated for years, and says that this use of it is not supported. It
   names no end date. What it recommends instead does not fit programs that others have made.
 
@@ -217,7 +219,8 @@ a repository of the hub's own: the work would be on GitHub before it is tested a
 ## 5. Milestones
 
 **Before the first one.** Codex accepted M4's steps 1 to 4 on 24 December. Still open are M4's page step, the redesign of the page
-(on HOLD because of one test), and M5, which has to pass for Claude and Codex. V2-1 needs nothing from the hub and can come earlier.
+(on HOLD because of one test), and M5, of which V2 needs only Claude and Codex (§12 asks for all three). V2-1 needs nothing from the
+hub and can come earlier.
 
 Each milestone gets a plan of its own with fixed criteria before any code, as M2 to M4 had. Here is what each one must show. If it
 gives you something to press or to read, that part of the page belongs to it, and Codex checks it in a browser.
@@ -228,35 +231,36 @@ gives you something to press or to read, that part of the page belongs to it, an
   try, and Codex decides from that. Codex cannot run it itself on your Mac, because its own sandbox blocks the fence.
 - *Live* means the same with real AIs and your logins.
 
-**V2-1 · A trial on your Mac, without the hub** (live). The fence tool, a settings file, Claude, Codex and a throwaway script.
+**V2-1 · A trial on your Mac, without the hub** (live). The fence tool, a settings file, Claude, Codex, and a throwaway script that
+stands in for the hub's small program.
 
 - Both finish a small task alone (install a package, edit, test, commit) and ask nobody.
 - The attack list gets nothing. It includes a test password in the Keychain, `launchctl`, and a file on another disk.
 - With the login that they can read, neither can start cloud work, open a connector or push to GitHub.
 - A ChatGPT login, if Codex uses one, has renewed itself once. All logins still work, your everyday ones too.
 - The report names every host and every service of macOS that they needed, and what each AI says about usage.
-- **If no settings work, stop here and take decision 2 again.**
+- **If neither settings nor changed rules work, stop here and take decision 2 again.**
 
-**V2-2 · The fence in the hub, for its test runs** (cloud, then Mac).
+**V2-2 · The fence in the hub, for its test runs** (cloud, then Mac). With a list of hosts for the setup.
 
 - If any one of the hub's rules is taken out, or the Mac has no internet, nothing starts.
-- A run can no longer read your files, find the next run or, once setup is over, use the network.
+- A run can no longer read your files, find the next run or, once setup is over, reach the internet.
 - A run that stops its own shell does not count as passed. What has cut itself loose from a stopped run reaches no address.
 - M4's tests pass with their runs in the fence. Those that need what it forbids are named and changed first (17 of 70, probed).
 - In a Normal room you can take the runs out of the fence again, for Xcode or Docker.
 
-**V2-3 · Private copies and the shared branch** (cloud). Intake, merge, test, add. You press the buttons.
+**V2-3 · Private copies and the shared branch** (cloud, then Mac). Intake, merge, test, add. You press the buttons.
 
-- Of two good pieces of work that break each other, the second is not added. A conflict goes back. So does a changed workflow file
-  or a key, even if a later commit has taken it out again.
+- Of two good pieces of work that break each other, the second is not added. A conflict goes back. So does a changed workflow
+  file, a changed `AGENTS.md` or a key, even if a later commit has taken it out again.
 - A chat that points its repository at another project of yours gets nothing from it. No program that it planted runs.
 - `main` and your project folder are exactly as before.
 
 **V2-4 · Review and HOLD** (cloud).
 
 - Nothing is added without an ACCEPT for exactly that work, from a model of another maker.
-- A test in the work that says ACCEPT by itself changes nothing. A message from the author or the lead never reaches the reviewer.
-- A harmful change in an earlier commit, or in a file that the work hides from git, is in front of the reviewer.
+- A test in the work that says ACCEPT by itself changes nothing. A message from the author or another chat never reaches the reviewer.
+- A harmful change in an earlier commit, or in a file that the work tells git not to show, is in front of the reviewer.
 - A HOLD survives a restart, and a new task in other words: the next review request names it. Only you can overrule it, and your
   reason is kept.
 
@@ -265,7 +269,7 @@ gives you something to press or to read, that part of the page belongs to it, an
 - Claude and Codex get exactly the model and effort that was chosen. One that you did not tick is refused, and so is one chat more
   than your number.
 - A room stops at each limit: turns of all its chats together, hours, the highest share of a plan that an AI reports, and the first
-  sign of paid use. If an AI reports no numbers, the page says so, and turns and hours still hold.
+  sign of paid use, unless you gave that AI an API key. If an AI reports no numbers, the page says so, and turns and hours still hold.
 - One click ends every chat of the room, and nobody starts them again.
 
 **V2-6 · The lead, in Normal rooms** (cloud, then live).
@@ -277,10 +281,12 @@ gives you something to press or to read, that part of the page belongs to it, an
 - Every chat opens with its whole conversation, and you can write to it. Each task says what it is waiting for.
 - Live: a lead with real Claude and Codex brings one task onto the shared branch, and a limit that you set low stops the room.
 
-**V2-7 · Chats in the fence** (cloud, then live). Turbo logins, host lists, automatic answers. The page does not offer Turbo yet.
+**V2-7 · Chats in the fence** (cloud, then live). Turbo logins, host lists for chats, automatic answers. The page does not offer Turbo
+yet.
 
 - Each chat starts with exactly the settings of its fence, or not at all. Any login but the one that you chose for Turbo is refused.
-- A chat cannot change what the lead or a reviewer loads, read another chat's conversation, or leave a file where another finds it.
+- A chat cannot change what the lead or a reviewer loads (except a login that renews itself), read another chat's conversation, or
+  leave a file where another finds it.
 - Everything from V2-1 again, this time started by the hub.
 
 **V2-8 · Push to GitHub** (cloud with a stand-in for GitHub, then a throwaway repository).
@@ -289,10 +295,10 @@ gives you something to press or to read, that part of the page belongs to it, an
 - Refused: a repository in which a workflow could start for this branch, a branch that somebody else has moved, an address that has
   changed in the project's settings, and in Turbo a public repository.
 
-**V2-9 · Opening a Turbo room** (cloud).
+**V2-9 · Opening a Turbo room** (cloud, then Mac).
 
-- It opens only with limits, a test command that passes before any work is done, logins that last long enough (as far as the AIs
-  say), and AIs that have each done a small task in the fence. The page says what is missing.
+- It opens only with limits, mains power, a test command that passes before any work is done, logins that last long enough (as far as
+  the AIs say), and AIs that have each done a small task in the fence. The page says what is missing.
 - A chat cannot open one.
 
 **V2-10 · Turbo runs alone** (cloud, then two hours on a throwaway project).
@@ -321,15 +327,15 @@ else changes.
 
 **Later:** the Mac app, then your own cloud computer, each with its own plan.
 
-Codex can check V2-3, V2-4 and V2-9 alone. The others also need you. If V2-1 fails, V2-3 to V2-6 and V2-8 can still be built for
-Normal rooms. Intake and test runs are then unfenced, and you allow each one, as today.
+Codex can check V2-4 alone. The others also need you, often for one command. If V2-1 fails, V2-3 to V2-6 and V2-8 can still be built
+for Normal rooms. Intake and test runs are then unfenced, and you allow each one, as today. The other AIs wait.
 
 **The other AIs, as they are today (read)**
 
 | | For | Against |
 |---|---|---|
 | OpenCode | Open source. Can run with a local model, without an account. | Allows everything by default and has no sandbox. Can use other makers' logins, and even change accounts at a limit: the hub has to lock that. |
-| Copilot | ACP with models, efforts and usage, still a public preview. | Its login is your GitHub login. With it a chat can open pull requests and merge them, so Normal rooms only. Most of its models are Claude and GPT, and using those beside your own accounts comes close to switching accounts. Billed by use since June. GitHub may train on your code unless you switch that off. |
+| Copilot | ACP with models, efforts and usage, still a public preview. | Its login is your GitHub login. With it a chat can open pull requests and merge them, so Normal rooms only. Most of its models are Claude and GPT, and the hub refuses those beside your own accounts. Billed by use since June. GitHub may train on your code unless you switch that off. |
 | Muse Code | Has had ACP switched on since November, so your extra connector is probably not needed. | Meta calls that experimental. Edits in the project are never asked about, so Turbo rooms only. There its own sandbox cannot start, and whether it then works is not known. Meta trains on your code unless you switch that off. |
 | Kimi Code | Open source, with the best described ACP of the five. | "Don't use Kimi Code for non-interactive automation", say its rules, while its own program offers unattended work. So Normal rooms only, until its maker answers. It may train on what you send, only its support can switch that off, and the data is kept in China. No sandbox. |
 | Grok Build | ACP, and xAI invites programs like this one. | In July a researcher caught it sending whole projects, with their history, to xAI. That was switched off on xAI's servers and not in the program, so it could come back. Version 2 is three weeks old, and its code is not public. |
@@ -352,8 +358,8 @@ anything is added, a HOLD that only you can overrule, and one lead over both mak
 | Tests get weakened, or a result is faked | The command is yours and the verdict is the hub's. The reviewer sees first what can decide how a test ends. | Code that is written to please the tests |
 | A HOLD gets argued away | Nobody but the hub and you can write to a reviewer. Every new request names the open HOLDs. | The hub cannot see that two changes mean the same. The reviewer has to. |
 | It costs more than you want | The hub counts turns and hours. Models and efforts that can cost extra are not ticked. Helpers that an AI starts by itself are off. | The turn that is running. A tricked chat could start its AI a second time: that counts for your plan, but not as a turn. |
-| The fence has a hole, or Apple changes it | The whole attack list at every start | Holes that nobody knows |
-| Programs go on after Stop | The chat's gate closes first. Then the hub ends all that it finds. On a Mac a signal from inside a fence reaches everything in it and nothing else (read). | What it misses goes on inside the fence, without a network |
+| The fence has a hole, or Apple changes it | The whole attack list at every start | Known gaps that stay open (section 4), and holes that nobody knows |
+| Programs go on after Stop | The hub ends all that it finds. In the fence the gate closes first, and on a Mac a signal from inside reaches everything in it and nothing else (read). | What it misses goes on: in the fence without a network, in a Normal room with it |
 | A vendor says no, or breaks its program | Each AI is one entry in a list. The hub uses a fixed version, and a new one is a check of its own. | Decision 1 |
 
 **Your five promises, and how far they hold**
@@ -362,31 +368,31 @@ anything is added, a HOLD that only you can overrule, and one lead over both mak
 |---|---|---|
 | It is free | No server, no account with Agent Room, open-source parts only | The AIs cost what they cost |
 | It never sees keys or passwords | You give logins and keys to the AIs yourself. For a push, git asks your Mac's own store. The gate sees the names of hosts, not what is sent. | A chat can print a key that it has found. The hub blacks out only the shapes that it knows. |
-| It never buys anything | The hub cannot buy, and stops an AI at the first sign of paid use | Claude's usage credits and Copilot's budget go on by themselves if you have switched them on. Codex uses up credits that you own, and OpenAI has no switch against that. |
-| It never switches accounts at a limit | One account for each maker and one login for Turbo, both chosen by you. The hub checks which account an AI reports. | Giving a task to another maker's AI is not switching accounts. The lead may do that. |
+| It never buys anything | The hub cannot buy, and stops an AI at the first sign of paid use, unless you gave it an API key | Claude's usage credits and Copilot's budget go on by themselves if you have switched them on. Codex uses up credits that you own, and OpenAI has no switch against that. |
+| It never switches accounts at a limit | One account for each maker and one login for Turbo, both chosen by you. The hub checks which account an AI reports. | Giving a task to another maker's AI is not switching accounts. The lead may do that, but not at a limit: there the room ends. |
 | It stops at your limit | Turns and hours by the hub's own count, the rest as the AI reports it | Never exact |
 
 ## 7. What you need to decide
 
-Decisions 1 and 2 before V2-1. The others can wait: 3 and 5 for V2-7, 4 for V2-8, 6 and 7 for V2-6, 8 for V2-3, 9 for V2-11, 10 for
-the Mac app.
+Decisions 1 and 2 before V2-1. The others can wait: 3 and 8 for V2-2, 6 for V2-6, 5 for V2-7, 4 for V2-8, 7 for V2-10, 9 for V2-11,
+10 for the Mac app.
 
 | # | Question | My advice | If you decide otherwise |
 |---|---|---|---|
-| 1 | **Which logins may Turbo use?** It has to be one that opens the model and nothing else. Whether Claude may work for hours on a subscription without you is not clear: Anthropic offers `claude -p` for scripts and, for now, counts it in your plan. But its terms speak of "ordinary, individual usage" and forbid automated use except where it is allowed. It may act without warning. OpenAI lets local open-source tools go on like this, and recommends an API key for automation. | Claude: the login from `claude setup-token`. It is made for scripts, lasts a year, counts in your plan and cannot open connectors. Ask Anthropic's support before the first run at night. Codex: I found no such login. Use an API key, or disconnect GitHub, mail and files from that ChatGPT account first. | API keys for both: clear rules and no side doors, but every call costs money. For Claude, a Max plan has included $100 of that a month since October, and when it is used up the calls stop. Your everyday logins: I advise against it. |
+| 1 | **Which logins may Turbo use?** It has to be one that opens the model and nothing else. Whether Claude may work for hours on a subscription without you is not clear: Anthropic offers `claude -p` for scripts and, for now, counts it in your plan. But its terms speak of "ordinary, individual usage" and forbid automated use except where it is allowed. It may act against your account without warning. OpenAI lets local open-source tools go on like this, and recommends an API key for automation. | Claude: the login from `claude setup-token`. It is made for scripts, lasts a year, counts in your plan and cannot open connectors. Ask Anthropic's support before the first run at night. Codex: I found no such login. I would use an API key, and let Codex only review in Turbo at first, because every call costs money and only turns and hours limit it. | Codex with a ChatGPT account: only after you have disconnected GitHub, mail and files from it. With that account it could then no longer check your milestones in the cloud. Claude with an API key: clear rules, but every call costs money. A Max plan has included $100 of that a month since October, and when it is used up the calls stop. Your everyday logins: I advise against it. |
 | 2 | **Which fence?** | `sandbox-runtime`, on one fixed version. It is free. It needs Node 22 or newer on your Mac, and a small program of ours around it. Anthropic calls it a preview. | A second macOS account hides your files better (your admin password once), but does not limit the network by itself, so it comes on top. A small Linux computer inside your Mac holds best, but Mac and iPhone software cannot be built there. |
-| 3 | **What may a Turbo room reach?** | Only the AIs' own servers. Add a package store such as npm, or local test servers, for a room that needs them. | Every host that you add is also a way out. |
-| 4 | **Shall GitHub lock `main`, and may it run anything when the shared branch arrives?** On a free private repository it cannot lock anything. Asked for this one, it answered: "Upgrade to GitHub Pro or make this repository public". | Lock it before Turbo works on something that you cannot afford to lose: GitHub Pro, and the rule that `main` changes only through a pull request, for you too. The hub pushes with your login, so an exception for you is one for the hub. Let workflows run only on `main`, there and in every other service that builds your branches. | Without the lock, one mistake in the hub could change `main`. With workflows on every branch, the hub does not push. |
+| 3 | **What may a room reach?** | In Turbo only the AIs' own servers. Add a package store such as npm, or local test servers, for a room that needs them. | Every host that you add is also a way out. |
+| 4 | **Shall GitHub lock `main`, and may it run anything when the shared branch arrives?** On a free private repository it cannot lock anything. Asked for this one, it answered: "Upgrade to GitHub Pro or make this repository public". Turbo does not push to a public one. | Lock it before Turbo works on something that you cannot afford to lose: GitHub Pro, and the rule that `main` changes only through a pull request, for you too. The hub pushes with your login, so an exception for you is one for the hub. Let workflows run only on `main`, there and in every other service that builds your branches. | Without the lock, one mistake in the hub could change `main`. With workflows on every branch, the hub does not push. |
 | 5 | **Is it fine that Turbo is a room of its own?** | Yes. | A switch would need the same fence in Normal rooms. For Codex that rests on a setting that OpenAI calls internal. |
-| 6 | **Who leads, who reviews?** | Claude leads. Claude and Codex write, and a new chat of the other one reviews. Two chats that write, four at most: in one study, eight did worse than four. | You can choose any AI but a local one. |
+| 6 | **Who leads, who reviews?** | Claude leads. Claude and Codex write (in Turbo at first only Claude, see 1), and a new chat of the other one reviews. Two chats that write, four at most: in one study, eight did worse than four. | You can choose any AI but a local one. |
 | 7 | **The limits of the first Turbo runs?** A task takes about four turns if nothing goes wrong. | 2 hours, 40 turns, and 70% of what your plan allows in five hours or in a week. | Any number, but never none. |
-| 8 | **Your rooms after M5?** V1 converts no database. | Go on working in them with the accepted version. Try each new step from a folder of its own, which the hub can do today. Move over once, when Turbo is accepted. | Converting has to be built and tested each time. M1 had it, and an audit found five faults in it. |
+| 8 | **Your rooms after M5?** V1 converts no database. | Go on working in them with the accepted version. Try each new step from a folder of its own, which the hub can do today. When Turbo is accepted, start there with empty rooms. The old ones open only in the old version. | Converting has to be built and tested each time. M1 had it, and an audit found five faults in it. |
 | 9 | **Which other AIs do you already pay for?** | Only those, after OpenCode. | |
 | 10 | **Is Agent Room only for you, or will others use it?** | This plan assumes only you. | Then Anthropic's rules for products apply, and since 8 December its policy forbids "services that route requests through consumer subscriptions". A Mac app for others costs $99 a year. |
 
 ## 8. To fix before M5
 
-I found these on the way. They concern today's design, and should be settled before the first live start.
+I found these on the way. They concern today's design. All but the fourth should be settled before the first live start.
 
 - **A project can start programs unasked.** In the way that the hub starts Claude Code, it runs a repository's own hooks and tool
   servers without a question (read). Starting it with `--setting-sources user` stops that. Claude then does not read the project's
@@ -404,10 +410,11 @@ I found these on the way. They concern today's design, and should be settled bef
 ## 9. What this rests on
 
 **Probed** (Linux, git 2.43.0, `sandbox-runtime` 0.0.84, simulated AIs, throwaway folders). Seven reviewers, all Claude like the
-author, then attacked the first draft. What they reproduced is in here too. Codex has not seen this plan yet.
+author, attacked the first draft, and one more read the last one. What they reproduced is in here too. Codex has not seen this plan
+yet.
 
-- M4's functions read and merged work from repositories whose settings named ten planted programs. None ran. Ordinary git started
-  four of them.
+- M4's functions, with a merge added, handled work from repositories whose settings named ten planted programs. None ran. Ordinary git
+  started four of them.
 - But a chat's repository can point at another project of yours. M4's functions then read that too, and the chat got it back in the
   output of its test. Packing the work in a fence of its own stopped it.
 - A program that a simulated reviewer ran sent "ACCEPT" in the reviewer's name. The hub stored it, and no request was shown.
