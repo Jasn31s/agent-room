@@ -19,10 +19,11 @@ import re
 import secrets
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import NamedTuple
 
@@ -36,6 +37,7 @@ LOOK = 4  # seconds for a git call that takes none: an agent can put a named pip
 WRITE = 300  # seconds for writing the files of a new worktree
 SHA = re.compile("[0-9a-f]{40}")
 FOLDERS = ("verify", "new")  # in the home: the one for runs, and the one where worktrees are made. Whatever is in them is deleted
+DEEP = 20  # levels of folders that are open at a time while they are emptied
 # A view: its files, and its links into the project. An agent can make a view the common directory of its own worktree: a
 # `git config` there would then write this config, if git did not find it locked. Without replaceRefs an agent could have
 # git take one commit for another, and with the project's `shallow` it could hide a commit's history.
@@ -311,13 +313,55 @@ def _entry(branch):
 
 
 def _delete(path):
-    """Delete a folder in the home, whatever is in it, or what stands in its place. A symbolic link is removed, not followed."""
-    # A folder must be writable to be emptied, and Go's module cache is made of read-only ones. Only the folders are changed: a
-    # file can have another name elsewhere, and its mode is that one's too.
-    subprocess.run(["find", str(path), "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"], stderr=subprocess.DEVNULL)
-    subprocess.run(["rm", "-rf", "--", str(path)], stderr=subprocess.DEVNULL)
+    """Delete a folder in the home, whatever is in it, or what stands in its place. A symbolic link is removed, not followed.
+
+    Each folder is opened in the one above it, and what lies deeper than DEEP is moved to the top. So however deep a run has gone,
+    no path is long (a Mac allows 1,024 characters), nothing is done at a great depth, and few folders are open (a Mac allows 256
+    files). What cannot be deleted does not keep the rest, and the error says at which step it was.
+    """
+    moved, failed = [], []
+
+    @contextmanager
+    def trying(step):
+        try:
+            yield
+        except FileNotFoundError:
+            pass  # it is gone: a process that outlived the run may be tidying up as well
+        except OSError as e:
+            failed.append(f"{step} failed: {e.strerror}")
+
+    def delete(name, above=None, top=None, level=0):
+        with trying("looking at what is there"):
+            mode = os.stat(name, dir_fd=above, follow_symlinks=False).st_mode
+            if not stat.S_ISDIR(mode):
+                with trying("removing a file"):
+                    os.unlink(name, dir_fd=above)
+                return
+            # A folder must be writable to be emptied, and Go's module cache is made of read-only ones. Only the folders are
+            # changed: a file can have another name elsewhere, and its mode is that one's too.
+            if mode & 0o700 != 0o700:
+                with trying("making a folder writable"):
+                    os.chmod(name, 0o700, dir_fd=above)
+            if level > DEEP:  # not the others: only one's own folder can be moved, and that can take room on the disk
+                with trying("moving a folder to the top"):
+                    os.rename(name, up := secrets.token_hex(8), src_dir_fd=above, dst_dir_fd=top)
+                    moved.append(up)
+                return
+            with trying("reading a folder"):
+                here = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)
+                try:
+                    for inside in os.listdir(here):
+                        delete(inside, here, here if top is None else top, level + 1)
+                    while level == 0 and moved:
+                        delete(moved.pop(), here, here, 1)
+                finally:
+                    os.close(here)
+            with trying("removing a folder"):
+                os.rmdir(name, dir_fd=above)
+
+    delete(path)
     if os.path.lexists(path):
-        raise OSError(f"{path} could not be deleted")
+        raise OSError(f"{path} could not be deleted: {failed[0] if failed else 'it is there again'}")
 
 
 def _try_delete(path):
@@ -471,7 +515,8 @@ def _shown(tails, where):
     for tail in tails:  # what stands before a cut is dropped: the cut may be in the middle of a secret
         raw, cut = (bytes(tail.kept), True) if tail.cut else (raw + bytes(tail.kept), cut)
     text = raw.decode(errors="replace")
-    for here in {str(where), os.path.realpath(where)}:
+    # The longer one first: it can end in the other one, as /private/var/... does on a Mac, which is also called /var/... there.
+    for here in sorted({str(where), os.path.realpath(where)}, key=len, reverse=True):
         text = text.replace(f"{here}/repo", ".").replace(here, "<run>")
     text = scrub(text)
     return text[EDGE if cut else 0:][-OUTPUT:]  # the rest of a secret at the edge is not recognized, so it goes too

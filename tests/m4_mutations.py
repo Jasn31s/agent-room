@@ -48,6 +48,9 @@ STALE = 'if stale:\n                    return "denied", stale'
 COMMANDS = 'call["setup_command"], call["test_command"]'
 RUN = f'return await git.run(self.home, project, call["commit"], {COMMANDS}, VERIFY_TIMEOUT)'
 CANCELS = "            run.stopped = CANCELLED\n            run.task.cancel()"
+DELETES = "\n    delete(path)\n"
+WRITABLE = "if mode & 0o700 != 0o700:"
+PATHS = "sorted({str(where), os.path.realpath(where)}, key=len, reverse=True)"
 EMPTY, EMPTIED = "await _whole(asyncio.to_thread(_delete, top))", "await _whole(asyncio.to_thread(_try_delete, top))"  # before and after a run
 IN_THE_WAY = 'raise HubError(f"{home} is not an Agent Room directory, and {name} in it is in the way")\n'
 LAUNCH_ENDS = 'self._withdraw(launch, f"agent {final}")'
@@ -416,8 +419,8 @@ CASES = [
     ("A8c", "hub", 'if tool == "verify":  # else', "if False:  # else"),
     # AC-9 and AC-10: results
     ("A9a", "verify", "await _whole(asyncio.to_thread(_try_delete, top))", "pass"),
-    ("A9b", "verify", """["rm", "-rf", "--", str(path)]""", """["rm", "-rf", "--", f"{path}/"]"""),
-    ("A9c", "verify", """subprocess.run(["find", str(path), "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"], stderr=subprocess.DEVNULL)""", "pass"),
+    ("A9b", "verify", DELETES, "\n    os.path.islink(path) or delete(path)\n"),
+    ("A9c", "verify", WRITABLE, "if False:"),
     ("A9d", "hub", "async with self._turn:", "async with asyncio.Lock():"),
     ("A9e", "hub", """*("| " + line for line in output.splitlines()),""", """*output.splitlines(),"""),
     ("A9f", "hub", """"End of what it printed.", verdict])""", """"End of what it printed."])"""),
@@ -435,27 +438,27 @@ CASES = [
     ("A9o", "verify", 'LINKS = ("objects", "refs", "packed-refs")', 'LINKS = ("objects", "refs", "packed-refs", "shallow")'),
     ("A9p", "verify", 'if (_git_dirs(project)[1] / "shallow").exists():', "if False:"),
     ("A9q", "verify", '"--no-auto-gc", "--no-tags",', '"--no-auto-gc", "--tags",'),
-    ("A9r", "verify", '"-type", "d", "!",', '"!",'),
+    ("A9r", "verify", "os.unlink(name, dir_fd=above)", "stat.S_ISREG(mode) and os.chmod(name, stat.S_IMODE(mode) | 0o700, dir_fd=above); os.unlink(name, dir_fd=above)"),
     ("A9s", "verify", CHECKOUT, CHECKOUT + '; os.makedirs(f"{home}/cache", exist_ok=True); os.symlink(f"{home}/cache", repo / "build")'),
     ("A9t", "verify", CHECKOUT, CHECKOUT + '; os.makedirs(f"{home}/cache", exist_ok=True); os.symlink(f"{home}/cache", where / "node_modules")'),
-    ("A9u", "verify", """["rm", "-rf", "--", str(path)]""", """["rm", "-rf", "--", os.path.realpath(path), str(path)]"""),
+    ("A9u", "verify", DELETES, "\n    os.path.islink(path) and os.path.exists(path) and _delete(os.path.realpath(path))" + DELETES),
     ("A9v", "hub", """*("| " + line for line in output.splitlines()),""", """*("| " + line if line.strip() else line for line in output.splitlines()),"""),
     ("A9w", "hub", """body = "\\n".join([verdict, "The tested code printed:",""", """body = "\\n".join([verdict.partition(":")[0], "The tested code printed:","""),
     ("A9x", "verify", "return text[EDGE if cut else 0:][-OUTPUT:]", "return text[EDGE if cut else 0:]"),
-    ("A9y", "verify", "for here in {str(where), os.path.realpath(where)}:", "for here in {str(where)}:"),
+    ("A9y", "verify", PATHS, "{str(where)}"),
     ("A9z", "verify", "                if code != 0:", """                if code != 0 and (b": passed" not in tail.kept or (code := 0)):"""),
-    ("A9aa", "verify", """["find", str(path), "-type\"""", """["find", "-H", str(path), "-type\""""),
+    ("A9aa", "verify", DELETES, "\n    os.path.exists(path) and os.chmod(path, 0o700)" + DELETES),
     ("A9ab", "hub", """*("| " + line for line in output.splitlines()),""", """*("| " + line for line in output.split("\\n")),"""),
     ("A9ac", "verify", "text[EDGE if cut else 0:][-OUTPUT:]", "text[EDGE if cut else 0:][:OUTPUT]"),
     ("A9ad", "verify", """for folder in (top, where, where / "home", where / "tmp"):
             folder.mkdir(mode=0o700)""", """where.mkdir(mode=0o700, parents=True)
         for name in ("home", "tmp"):
             os.makedirs(f"{home}/cache/{name}", exist_ok=True); os.symlink(f"{home}/cache/{name}", where / name)"""),
-    ("A9ae", "verify", """    for here in {str(where), os.path.realpath(where)}:
+    ("A9ae", "verify", f"    for here in {PATHS}:" + """
         text = text.replace(f"{here}/repo", ".").replace(here, "<run>")
     text = scrub(text)
-    return text[EDGE if cut else 0:][-OUTPUT:]""", """    text = scrub(text)[EDGE if cut else 0:][-OUTPUT:]
-    for here in {str(where), os.path.realpath(where)}:
+    return text[EDGE if cut else 0:][-OUTPUT:]""", f"""    text = scrub(text)[EDGE if cut else 0:][-OUTPUT:]
+    for here in {PATHS}:""" + """
         text = text.replace(f"{here}/repo", ".").replace(here, "<run>")
     return text"""),
     ("A9af", "verify", "else (raw + bytes(tail.kept), cut)", "else (raw + bytes(tail.kept), False)"),
@@ -472,9 +475,9 @@ CASES = [
             git._execute = in_turn
         async with asyncio.Lock():"""),
     ("A9ai", "verify", CHECKOUT, CHECKOUT + '; os.makedirs(f"{home}/cache/{sha}", exist_ok=True); os.symlink(f"{home}/cache/{sha}", repo / "build")'),
-    ("A9aj", "verify", "    # A folder must be writable to be emptied", "    if not os.path.exists(path):\n        return\n    # A folder must be writable to be emptied"),
+    ("A9aj", "verify", DELETES, "\n    if not os.path.exists(path):\n        return" + DELETES),
     ("A9ak", "verify", "_try_delete(Path(home) / name)", "_try_delete((Path(home) / name).resolve())"),
-    ("A9al", "verify", """["find", str(path), "-type", "d", "!",""", """["find", str(path), "-path", f"{path}/*/repo", "-prune", "-o", "-type", "d", "!","""),
+    ("A9al", "verify", WRITABLE, 'if mode & 0o700 != 0o700 and name != "repo":'),
     ("A9am", "verify", "_shown(tails, where))", '"".join(_shown([tail], where) for tail in tails))'),
     ("A9an", "verify", 'code, tail = await _execute(["/bin/sh", "-c", line]', 'globals().update(RAW=1 << 30 if step == "setup" else 1 << 16)\n                '
      'code, tail = await _execute(["/bin/sh", "-c", line]'),
@@ -499,8 +502,8 @@ CASES = [
     ("A9au", "verify", "1 << 16, 1 << 14", "1 << 16, 1 << 12"),
     ("A9av", "hub", RUN, RUN.replace("await git.run(", "await asyncio.shield(git.run(") + ")"),
     ("A9aw", "verify", 'text = text.replace(f"{here}/repo", ".").replace(here, "<run>")', 'text = re.sub(here, "<run>", re.sub(f"{here}/repo", ".", text))'),
-    ("A9ax", "verify", "secrets.token_hex(8)", '"run"'),
-    ("A9ay", "verify", "secrets.token_hex(8)", 'format(int(loop.time() * 1e9), "x")'),
+    ("A9ax", "verify", "top / secrets.token_hex(8)", 'top / "run"'),
+    ("A9ay", "verify", "top / secrets.token_hex(8)", 'top / format(int(loop.time() * 1e9), "x")'),
     ("A9az", "hub", CANCELS, CANCELS + "\n            git.tidy(self.home)"),
     ("A9ba", "verify", 'code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())', """code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())
                 if code:
@@ -549,15 +552,13 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A9bp", "verify", '.replace(here, "<run>")', '.replace(f"{here}/", "<run>/")'),
     ("A9bq", "hub", IN_THE_WAY, IN_THE_WAY + "        if (home / name).is_symlink():\n            raise HubError(f\"{home / name} is a link\")\n"),
     ("A9br", "verify", "    " + EMPTY + "\n", "    if top.exists():\n        " + EMPTY + "\n"),
-    ("A9bs", "verify", """subprocess.run(["find", str(path), "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"], stderr=subprocess.DEVNULL)""",
-     """for folder, names, _ in os.walk(path):
-        for name in names:
-            with suppress(OSError):
-                os.chmod(os.path.join(folder, name), 0o700)"""),
+    ("A9bs", "verify", DELETES, """
+    for name in os.listdir(path) if os.path.islink(path) and os.path.isdir(path) else ():
+        os.chmod(os.path.join(path, name), 0o700)""" + DELETES),
     ("A9bt", "hub", IN_THE_WAY, IN_THE_WAY + "        if (home / name).exists():\n            (home / name).chmod(0o700)\n"),
-    ("A9bu", "verify", """["find", str(path), "-type",""", """["find", str(path), "-mindepth", "1", "-type","""),
-    ("A9bv", "verify", """["find", str(path), "-type",""", """["find", str(path), "-maxdepth", "4", "-type","""),
-    ("A9bw", "verify", '"!", "-perm", "-700",', '"!", "-perm", "-200",'),
+    ("A9bu", "verify", WRITABLE, "if mode & 0o700 != 0o700 and level:"),
+    ("A9bv", "verify", WRITABLE, "if mode & 0o700 != 0o700 and level < 5:"),
+    ("A9bw", "verify", WRITABLE, "if mode & 0o200 != 0o200:"),
     ("A9bx", "verify", "        os.close(held)\n", ""),
     ("A9by", "verify", """await _git("init", "--quiet", str(repo), cwd=where, limit=left())
             await _git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(_view(home, project)), sha, cwd=repo, limit=left())
@@ -584,6 +585,23 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
      'at = len(text) - len(tails[-1].kept) if tails else 0; text = text[:at] + text[at:].replace(f"{here}/repo", ".").replace(here, "<run>")'),
     ("A9cg", "verify", '.replace(here, "<run>")', '; text = re.sub("(?m)^" + re.escape(here), "<run>", text)'),
     ("A9ch", "hub", OPENED, "            self._settle_runs()\n            asyncio.get_running_loop().call_later(0.5, git.tidy, self.home)"),
+    ("A9ci", "verify", PATHS, "{str(where), os.path.realpath(where)}"),
+    ("A9cj", "verify", "if level > DEEP:", "if False:"),
+    ("A9ck", "verify", "{failed[0] if failed else 'it is there again'}", "Operation not permitted"),
+    ("A9cl", "verify", "os.close(here)", "pass"),
+    ("A9cm", "verify", "        except FileNotFoundError:\n            pass  # it is gone", "        except ZeroDivisionError:\n            pass  # it is gone"),
+    ("A9cn", "verify", "if not stat.S_ISDIR(mode):", "if stat.S_ISLNK(mode) or level and not stat.S_ISDIR(mode):"),
+    ("A9co", "verify", """        with trying("looking at what is there"):""", """        if failed:
+            return
+        with trying("looking at what is there"):"""),
+    ("A9cp", "verify", "            if not stat.S_ISDIR(mode):\n", """            if level and stat.S_ISLNK(mode) and os.path.isdir(os.readlink(name, dir_fd=above)):
+                here = os.open(name, os.O_RDONLY, dir_fd=above)
+                for inside in os.listdir(here):
+                    delete(inside, here, top, level + 1)
+                os.close(here)
+            if not stat.S_ISDIR(mode):
+"""),
+    ("A9cq", "verify", "os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above", "os.O_RDONLY | os.O_DIRECTORY, dir_fd=above"),
     ("A10", "hub", 'return r["sender_kind"] == "agent" or r["kind"] == "test"', 'return r["sender_kind"] == "agent"'),
     # AC-11 to AC-19: how a run ends
     ("A11a", "verify", "code = await process.wait()  #",  # it waits for the output to end; the hub lets go of its own end first
