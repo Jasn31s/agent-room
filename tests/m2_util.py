@@ -10,7 +10,7 @@ from .util import ServerCase
 FIXTURES = Path(__file__).parent / "fixtures"
 DIRS = {"claude": "claude", "codex": "codex", "antigravity": "acp"}
 FAKE = {"claude": "fake_claude.py", "codex": "fake_codex.py", "antigravity": "fake_acp.py"}
-VERSIONS = {"claude": "2.1.347", "codex": "0.177.4", "antigravity": 1}
+VERSIONS = {"claude": "2.1.358", "codex": "0.180.0", "antigravity": 1}
 UUID = {"$re": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"}
 ENVELOPE = {"$re": '(?s)<room-message id="m_[0-9]+" from="[^"]+" role="[^"]+" at="[^"]+">\n.*\n</room-message>'}
 PLACEHOLDER = re.compile(r"@([a-z_]+)@")
@@ -23,10 +23,10 @@ def substitutions(provider, mode, resume=None, **overrides):
     if provider == "claude":
         subs = {"session_flag": "--resume" if resume else "--session-id", "session_arg": resume or UUID,
                 "permission_mode": m["permission_mode"], "settings": {"$json": m["settings"]}, "extra": m["extra"],
-                "reported_mode": m["permission_mode"], "gate_status": "connected"}
+                "reported": m["reported"], "reported_mode": m["reported"], "gate_answer": "success"}
     elif provider == "codex":
         subs = {"sandbox": m["sandbox"], "reported_policy": "on-request", "reported_reviewer": "user",
-                "reported_sandbox": m["sandbox"], "thread_id": resume or "thr_demo"}
+                "reported_sandbox": m["reported"], "thread_id": resume or "thr_demo"}
     else:
         subs = {"mode_id": m["mode_id"], "reported_mode": m["mode_id"], "session_id": resume or "sess_demo"}
     return subs | {"version": VERSIONS[provider], "protocol": VERSIONS[provider], "text": ENVELOPE} | overrides

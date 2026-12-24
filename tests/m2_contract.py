@@ -67,13 +67,19 @@ class Fakes(unittest.TestCase):
                    "--mcp-config", "@mcp@", "--permission-prompt-tool", "mcp__gate__permission_prompt",
                    "--permission-mode", "manual", "--settings", '{"showThinkingSummaries": true}',
                    "--append-system-prompt", "Agent Room connects you"]
+    CLAUDE = [{"type": "control_request", "request_id": "1", "request": {"subtype": "initialize"}},
+              {"type": "control_request", "request_id": "2", "request": {"subtype": "set_permission_mode", "mode": "default"}},
+              {"type": "control_request", "request_id": "3", "request": {"subtype": "mcp_reconnect", "serverName": "gate"}}]
     CODEX = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "agent-room", "version": "0.1.0"}}},
              {"jsonrpc": "2.0", "method": "initialized"},
              {"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {
                  "cwd": "/w", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "read-only",
-                 "developerInstructions": "Agent Room connects you", "config": {"mcp_servers": {"room": {
-                     "url": "http://127.0.0.1:9/mcp/room", "bearer_token_env_var": "AGENT_ROOM_TOKEN",
-                     "default_tools_approval_mode": "auto"}}}}}]
+                 "developerInstructions": "Agent Room connects you", "config": {
+                     "sandbox_workspace_write": {"network_access": False, "writable_roots": [], "exclude_tmpdir_env_var": False,
+                                                 "exclude_slash_tmp": False},
+                     "mcp_servers": {"room": {
+                         "url": "http://127.0.0.1:9/mcp/room", "bearer_token_env_var": "AGENT_ROOM_TOKEN",
+                         "default_tools_approval_mode": "auto"}}}}}]
     ACP = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {}}},
            {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/w", "mcpServers": [{
                "type": "http", "name": "room", "url": "http://127.0.0.1:9/mcp/room",
@@ -81,7 +87,7 @@ class Fakes(unittest.TestCase):
            {"jsonrpc": "2.0", "id": 3, "method": "session/set_mode", "params": {"sessionId": "sess_demo", "modeId": "default"}}]
 
     def test_each_fake_accepts_the_documented_handshake(self):
-        for provider, lines, argv in (("claude", [], self.CLAUDE_ARGV), ("codex", self.CODEX, ["app-server"]),
+        for provider, lines, argv in (("claude", self.CLAUDE, self.CLAUDE_ARGV), ("codex", self.CODEX, ["app-server"]),
                                       ("antigravity", self.ACP, ["acp", "--sandbox"])):
             code, report, out = self.drive(provider, lines, argv)
             self.assertEqual((code, report["failures"]), (0, []), provider)
@@ -96,12 +102,15 @@ class Fakes(unittest.TestCase):
             ("claude", [], [a.replace("manual", "bypassPermissions") for a in self.CLAUDE_ARGV], "forbidden"),
             ("claude", [], self.CLAUDE_ARGV + ["--bare"], "forbidden"),
             ("claude", [], self.CLAUDE_ARGV[:-2], "argv"),
+            ("claude", [self.CLAUDE[0], self.CLAUDE[0]], self.CLAUDE_ARGV, "a line received"),
+            *(("claude", [{**self.CLAUDE[0], "request": {"subtype": secret}}], self.CLAUDE_ARGV, "forbidden")
+              for secret in ("mcp_status", "get_settings")),  # each would bring the user's keys into the hub
             ("codex", [self.CODEX[0], self.CODEX[1], json.loads(json.dumps(self.CODEX[2]).replace('"on-request"', '"never"'))],
              ["app-server"], "forbidden"),
             ("codex", [*self.CODEX[:2], json.loads(json.dumps(self.CODEX[2]).replace('"read-only"', '"danger-full-access"'))],
              ["app-server"], "forbidden"),
-            ("codex", [*self.CODEX[:2], {"jsonrpc": "2.0", "id": 2, "method": "thread/shellCommand", "params": {}}],
-             ["app-server"], "forbidden"),
+            *(("codex", [*self.CODEX[:2], {"jsonrpc": "2.0", "id": 2, "method": method, "params": {}}], ["app-server"], "forbidden")
+              for method in ("thread/shellCommand", "config/read")),
             ("codex", [*self.CODEX[:2], json.loads(json.dumps(self.CODEX[2]).replace('"user"', '"auto_review"'))],
              ["app-server"], "a line received"),
             ("codex", [*self.CODEX, {"jsonrpc": "2.0", "id": 3, "method": "turn/start", "params": {}}],
@@ -271,8 +280,8 @@ class Contract(M2Case):
 
     async def test_a_launch_that_reports_no_or_other_settings_is_refused(self):
         cases = {"claude": [({"reported_mode": "acceptEdits"}, "mismatch in permissionMode"),
-                            ({"gate_status": "failed"}, "mismatch in gate"),
-                            ({"first": ("start", 0, 1)}, "the CLI reported no settings")],
+                            ({"gate_answer": "error"}, "mismatch in gate"),
+                            ({"first": ("start", 0, 2)}, "the CLI reported no settings")],
                  "codex": [({"reported_sandbox": "workspace-write"}, "mismatch in sandbox"),
                            ({"reported_reviewer": "auto_review"}, "mismatch in approvalsReviewer"),
                            ({"reported_policy": None, "reported_sandbox": None, "reported_reviewer": None},

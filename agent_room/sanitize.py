@@ -241,7 +241,9 @@ def persistable(event):
         return None
     kind = event.get("type")
     if kind == "session":
-        session_id = event.get("session_id")
+        session_id = event.get("session_id", "")
+        if session_id is None:  # the CLI has no such conversation any more
+            return {"type": kind, "session_id": None}
         ok = isinstance(session_id, str) and 0 < len(session_id) <= SESSION_ID_LIMIT and scrub(session_id) == session_id
         return {"type": kind, "session_id": session_id} if ok else None
     if kind == "state":

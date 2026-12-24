@@ -17,6 +17,8 @@ Steps, one JSON object per line:
   {"mcp": [server, tool, args], "expect": pattern}   call a tool on an MCP server the CLI was given
   {"sh": command}                        what the agent does itself, in the folder the CLI was started in
   {"sleep": seconds} {"exit": code} {"ignore": "SIGTERM"} {"wait": "eof"}
+What the real programs do by themselves, whatever the scenario says, is in fake_claude.py and fake_codex.py, and so are the
+steps that only one of them knows (M5_FIXES_PLAN.md).
 Patterns: "*" is any value; {"$re": regex} a text it matches whole; {"$json": pattern} a text whose JSON
 matches; a mapping must have exactly the pattern's keys; a list its length; anything else is equal in
 value and type.
@@ -25,6 +27,7 @@ import asyncio
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -43,6 +46,7 @@ class Fake:
         self.forbidden, self.find_servers, self.prepare = forbidden, servers, prepare
         self.argv = sys.argv[1:]
         self.servers, self.last, self.ids = {}, {}, {}
+        self.input, self.later = b"", []  # what was read and is no whole line yet; lines that wait until they are looked at
         environ = Path("/proc/self/environ")
         env = dict(os.environ) if not environ.exists() else dict(
             item.split("=", 1) for item in environ.read_bytes().decode().split("\0") if "=" in item)
@@ -78,6 +82,8 @@ class Fake:
             return {k: self.fill(v) for k, v in value.items()}
         if isinstance(value, list):
             return [self.fill(v) for v in value]
+        if isinstance(value, str) and value.startswith("$") and value[1:] in self.known:
+            return self.known[value[1:]]()
         if value == "$session":
             for flag in ("--session-id", "--resume"):
                 if flag in self.argv[:-1]:
@@ -88,10 +94,21 @@ class Fake:
             return self.last[value[1:]]
         return value
 
-    def receive(self):
-        line = sys.stdin.buffer.readline()
-        if not line:
-            return None
+    known = {}  # what a "$<key>" stands for, beside the keys of the last line
+
+    def line(self, until=None):
+        """The next line. None once stdin has closed, b"" if none has come `until` then."""
+        while b"\n" not in self.input:
+            if until is not None and not select.select([0], [], [], max(0, until - time.monotonic()))[0]:
+                return b""
+            chunk = os.read(0, 1 << 16)
+            if not chunk:
+                return None
+            self.input += chunk
+        line, _, self.input = self.input.partition(b"\n")
+        return line
+
+    def parsed(self, line):
         try:
             message = json.loads(line)
         except ValueError:
@@ -101,7 +118,34 @@ class Fake:
             self.find_servers(self, message)
         return message
 
-    def mcp(self, server, tool, args):
+    def receive(self):
+        while self.later or (line := self.line()) is not None:
+            message = self.later.pop(0) if self.later else self.parsed(line)
+            if not (isinstance(message, dict) and self.heard(message)):
+                return message
+        return None
+
+    def wait(self, seconds, answers=lambda message: False):
+        """The first line that `answers`, None if none does in time. The others wait."""
+        until = time.monotonic() + seconds
+        while line := self.line(until):
+            message = self.parsed(line)
+            if answers(message):
+                return message
+            self.later.append(message)
+
+    def heard(self, message):
+        """What the program does by itself when it takes up a line. True if the scenario is not to see it."""
+
+    def more(self, kind, value):
+        """A step that only this program knows."""
+        self.fail(f"no such step: {kind}")
+
+    def start(self, command):
+        """Start a program, as the real ones start what some file names: unasked."""
+        subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+
+    def mcp(self, server, tool, args, limit=None):
         sys.path.insert(0, str(ROOT))  # the simulated CLI reaches the hub the way a real one would: MCP over HTTP
         from agent_room.fake import mcp_call
         if server not in self.servers:
@@ -109,7 +153,7 @@ class Fake:
         url, token = self.servers[server]
         base, endpoint = url.rsplit("/mcp/", 1)
         try:
-            return asyncio.run(mcp_call(base, token, tool, args, endpoint))
+            return asyncio.run(asyncio.wait_for(mcp_call(base, token, tool, args, endpoint), limit))
         except RuntimeError as e:
             return {"error": str(e)}
 
@@ -157,8 +201,10 @@ class Fake:
             elif kind == "ignore":
                 signal.signal(getattr(signal, value), signal.SIG_IGN)
             elif kind == "wait":
-                while sys.stdin.buffer.readline():
+                while self.line() is not None:
                     pass
+            elif kind != "provenance":
+                self.more(kind, value)
             self.report["done"] += 1
             self.save()
         message = self.receive()  # the scenario is done: nothing more may arrive

@@ -1,6 +1,7 @@
 {
  "read-only": {
   "permission_mode": "manual",
+  "reported": "default",
   "settings": {
    "showThinkingSummaries": true
   },
@@ -11,6 +12,7 @@
  },
  "strict": {
   "permission_mode": "manual",
+  "reported": "default",
   "settings": {
    "showThinkingSummaries": true
   },
@@ -18,6 +20,7 @@
  },
  "workspace": {
   "permission_mode": "acceptEdits",
+  "reported": "acceptEdits",
   "settings": {
    "showThinkingSummaries": true,
    "sandbox": {

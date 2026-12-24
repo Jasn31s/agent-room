@@ -14,6 +14,7 @@ from .process import Exact
 FAKES = Path(__file__).resolve().parents[2] / "tests" / "fakes"  # the only place a CLI may be launched from
 CLASSES = {"claude": ("claude", "ClaudeAdapter"), "codex": ("codex", "CodexAdapter"), "antigravity": ("acp", "AcpAdapter")}
 CONFIG_VARS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "antigravity": None}  # Antigravity has none (§6)
+GONE = "its earlier conversation is gone; the next start begins a new one"
 LOOPBACK = re.compile(r"http://127\.0\.0\.1:[0-9]{1,5}")
 
 

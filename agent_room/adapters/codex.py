@@ -7,13 +7,17 @@ import re
 import sys
 
 from ..server import ROOM_INSTRUCTIONS
-from . import child_env, loopback
+from . import GONE, child_env, loopback
 from .jsonrpc import JsonRpc, RpcError
 from .process import Child, NotRunning
 
 log = logging.getLogger("agent_room")
-VERSION = "0.177.4"  # the CLI version this adapter was verified against (pinned)
+VERSION = "0.180.0"  # the CLI version this adapter was verified against (pinned)
 SANDBOX = {"read-only": "read-only", "strict": "read-only", "workspace": "workspace-write"}  # §9
+# What the CLI says of that sandbox. All of it is compared: a field that is looser, or new, is a mismatch.
+REPORTED = {"read-only": {"type": "readOnly", "networkAccess": False},
+            "workspace-write": {"type": "workspaceWrite", "networkAccess": False, "writableRoots": [],
+                                "excludeTmpdirEnvVar": False, "excludeSlashTmp": False}}
 IDS = ("threadId", "turnId", "itemId", "approvalId", "reason")  # labels of a request, not what it asks to do
 TOOLS = {"commandExecution": "command", "fileChange": "file_change", "mcpToolCall": "mcp_tool", "webSearch": "network"}
 
@@ -39,7 +43,8 @@ class CodexAdapter:
         self.held = None  # while a turn/start is unanswered: the turn frames read meanwhile, else None
 
     def expected_config(self, mode):
-        return {"version": VERSION, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode]}
+        return {"version": VERSION, "approvalPolicy": "on-request", "approvalsReviewer": "user",
+                "sandbox": json.dumps(REPORTED[SANDBOX[mode]], sort_keys=True)}
 
     async def start(self, *, mode, resume_id, token, base_url, emit, ask):
         loopback(base_url)
@@ -52,18 +57,25 @@ class CodexAdapter:
         await self.rpc.notify("initialized")
         policy = {"cwd": self.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode],
                   "developerInstructions": ROOM_INSTRUCTIONS,
-                  "config": {"mcp_servers": {"room": {"url": f"{base_url}/mcp/room", "bearer_token_env_var": "AGENT_ROOM_TOKEN",
+                  "config": {"sandbox_workspace_write": {"network_access": False, "writable_roots": [],
+                                                         "exclude_tmpdir_env_var": False, "exclude_slash_tmp": False},
+                             "mcp_servers": {"room": {"url": f"{base_url}/mcp/room", "bearer_token_env_var": "AGENT_ROOM_TOKEN",
                                                       "default_tools_approval_mode": "auto"}}}}
-        thread = await (self._call("thread/resume", {"threadId": resume_id, **policy}) if resume_id
-                        else self._call("thread/start", policy))
+        try:
+            thread = await (self._call("thread/resume", {"threadId": resume_id, "excludeTurns": True, **policy}) if resume_id
+                            else self._call("thread/start", policy))
+        except RpcError as e:
+            if "no rollout found" in e.message:
+                await emit({"type": "session", "session_id": None})
+                await emit({"type": "exit", "detail": GONE})
+            raise
         self.thread_id = thread["thread"]["id"]
-        await emit({"type": "session", "session_id": self.thread_id})
         agent = hello.get("userAgent")
         version = re.match(r"[^/\s]+/(\S+)", agent) if isinstance(agent, str) else None  # unconfirmed format: tier 3
         if version and version[1] != VERSION:
             log.warning("codex %s is not the pinned %s", version[1], VERSION)
         return {"version": version and version[1], "approvalPolicy": thread.get("approvalPolicy"),
-                "approvalsReviewer": thread.get("approvalsReviewer"), "sandbox": thread.get("sandbox")}
+                "approvalsReviewer": thread.get("approvalsReviewer"), "sandbox": json.dumps(thread.get("sandbox"), sort_keys=True)}
 
     async def _call(self, method, params):
         return await asyncio.wait_for(self.rpc.call(method, params), self.START_TIMEOUT)
@@ -96,6 +108,7 @@ class CodexAdapter:
         # this turn, in the order it came; a completion among them means the turn ran to completion already (R6, R9).
         if not steer:
             self.turn_id = turn["id"]
+            await self.emit({"type": "session", "session_id": self.thread_id})  # kept from now on: it can be resumed
             for frame in held:
                 await self._owned(*frame)
 

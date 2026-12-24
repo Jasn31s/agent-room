@@ -11,12 +11,13 @@ import uuid
 
 from ..hub import ACTIONS
 from ..server import ROOM_INSTRUCTIONS
-from . import child_env, loopback
+from . import GONE, child_env, loopback
 from .process import Child, NotRunning
 
 log = logging.getLogger("agent_room")
-VERSION = "2.1.347"  # the CLI version this adapter was verified against (pinned)
+VERSION = "2.1.358"  # the CLI version this adapter was verified against (pinned)
 PERMISSION_MODE = {"read-only": "manual", "strict": "manual", "workspace": "acceptEdits"}  # §9
+REPORTED = {"manual": "default", "acceptEdits": "acceptEdits"}  # what the CLI calls that mode
 EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")  # removed in read-only mode
 
 
@@ -38,17 +39,21 @@ class Uncertain(Exception):
     """A turn was written and never replayed: the launch has been ended (§3)."""
 
 
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
 class ClaudeAdapter:
-    START_TIMEOUT = 30.0  # seconds for the system/init message
+    START_TIMEOUT = 60.0  # seconds for the answers to the start check: with some logins the first took 33 without a network
     ACK_TIMEOUT = 30.0    # seconds for the replay of a user message
 
     def __init__(self, binary, run, config_dir, cwd):
         self.binary, self.run, self.config_dir, self.cwd = binary, run, config_dir, cwd
-        self.child = self.init = None
-        self.replays, self.tool_uses = {}, {}
+        self.child = None
+        self.asked, self.replays, self.tool_uses = {}, {}, {}
 
     def expected_config(self, mode):
-        return {"version": VERSION, "permissionMode": PERMISSION_MODE[mode], "gate": "connected"}
+        return {"version": VERSION, "permissionMode": REPORTED[PERMISSION_MODE[mode]], "gate": "connected"}
 
     async def start(self, *, mode, resume_id, token, base_url, emit, ask):
         loopback(base_url)
@@ -65,24 +70,34 @@ class ClaudeAdapter:
                 "--append-system-prompt", ROOM_INSTRUCTIONS]
         if mode == "read-only":
             argv += ["--disallowedTools", ",".join(EDIT_TOOLS)]
-        self.init = asyncio.get_running_loop().create_future()
         self.child = Child(argv, child_env("claude", self.run, self.config_dir, token), self.cwd, self._message, self._exited)
         await self.child.start()
-        try:
-            init = await asyncio.wait_for(asyncio.shield(self.init), self.START_TIMEOUT)
+        version = now = gate = None
+        try:  # asked, because the CLI reports nothing by itself before its first message
+            async with asyncio.timeout(self.START_TIMEOUT):
+                version = _dict(await self._ask_cli("initialize")).get("claude_code_version")
+                now = _dict(await self._ask_cli("set_permission_mode", mode=REPORTED[PERMISSION_MODE[mode]])).get("mode")
+                # About the gate alone: the status of all servers (mcp_status) would bring the user's keys into the hub.
+                gate = "failed" if await self._ask_cli("mcp_reconnect", serverName="gate") is None else "connected"
         except TimeoutError:
-            init = None
-        if not isinstance(init, dict):
+            pass
+        if version is None and now is None:
             return None  # the CLI reported nothing: the hub refuses the launch (§9)
-        sid = init.get("session_id")
-        await emit({"type": "session", "session_id": sid if isinstance(sid, str) else session})
-        servers = init.get("mcp_servers")
-        gate = next((s.get("status") for s in servers if isinstance(s, dict) and s.get("name") == "gate"), None) \
-            if isinstance(servers, list) else None
-        version = init.get("claude_code_version")
         if version != VERSION:
             log.warning("claude %s is not the pinned %s", version, VERSION)
-        return {"version": version, "permissionMode": init.get("permissionMode"), "gate": gate}
+        return {"version": version, "permissionMode": now, "gate": gate}
+
+    async def _ask_cli(self, subtype, **more):
+        """The CLI's answer to a control request; None if it refused it, or is gone."""
+        request_id = str(uuid.uuid4())
+        answer = self.asked[request_id] = asyncio.get_running_loop().create_future()
+        try:
+            await self.child.send({"type": "control_request", "request_id": request_id, "request": {"subtype": subtype, **more}})
+            return await answer
+        except NotRunning:
+            return None
+        finally:
+            del self.asked[request_id]
 
     async def send(self, text, steer=False):
         """Returns once the CLI replays the message; raises if it could not be written; ends the launch if no replay comes."""
@@ -111,23 +126,34 @@ class ClaudeAdapter:
             await self.child.stop()
 
     async def _exited(self, code):
-        if self.init and not self.init.done():
-            self.init.set_result(None)  # it exited before reporting anything
+        for answer in self.asked.values():
+            if not answer.done():
+                answer.set_result(None)  # it exited before it answered
         await self.emit({"type": "exit", "detail": f"exit status {code}"})
 
     async def _message(self, message):
         kind = message.get("type") if message else None
-        if kind == "user" and message.get("uuid") in self.replays:
+        if kind == "control_response":
+            answer = _dict(message.get("response"))
+            asked = self.asked.get(answer.get("request_id"))
+            if asked and not asked.done():
+                asked.set_result(_dict(answer.get("response")) if answer.get("subtype") == "success" else None)
+        elif kind == "user" and message.get("uuid") in self.replays:
             if not self.replays[message["uuid"]].done():
                 self.replays[message["uuid"]].set_result(None)
         elif kind == "user":
             await self._results(message)
-        elif kind == "system" and message.get("subtype") == "init":
-            if not self.init.done():
-                self.init.set_result(message)
+        elif kind == "system" and message.get("subtype") == "init":  # each turn begins with it
+            if message.get("permissionMode") != REPORTED[PERMISSION_MODE[self.mode]]:
+                await self.emit({"type": "violation", "detail": "the CLI reported another permission mode than at its start"})
+            if isinstance(message.get("session_id"), str):
+                await self.emit({"type": "session", "session_id": message["session_id"]})  # kept from now on: it can be resumed
         elif kind == "system" and message.get("subtype") == "session_state_changed":
             if message.get("state") == "idle":
                 await self.emit({"type": "state", "state": "idle"})
+        elif kind == "result" and message.get("startup_failure_reason") == "resume_target_not_found":  # and it exits
+            await self.emit({"type": "session", "session_id": None})
+            await self.emit({"type": "exit", "detail": GONE})
         elif kind == "result":
             await self.emit({"type": "raw", "event": message})  # its usage
             if isinstance(message.get("result"), str):
