@@ -1,9 +1,8 @@
 # Redesign report: the page in the look of `design/mockup/`
 
 Status: built on `claude/serene-ramanujan-f97d00` from `d3d0186`, following [REDESIGN_PLAN.md](REDESIGN_PLAN.md).
-Codex put `1b0e920` on HOLD (`REDESIGN_VERIFICATION.md` on `audit/redesign-independent`). **Work in progress, 2026-12-23:** the
-last review round and the final checks are still to come, and every `@@…@@` below is a result that does not exist yet. Live
-providers stay disabled.
+Codex put `1b0e920` on HOLD (`REDESIGN_VERIFICATION.md` on `audit/redesign-independent`). Its points are fixed. The results
+under "Acceptance criteria" are from `2c111fa`; the commit after it changes only this report. Live providers stay disabled.
 
 ## What changed after the HOLD
 
@@ -76,7 +75,8 @@ by hand to match the mockup's scene.
 | `agent_room/static/` | The new page. Plain HTML, CSS and JavaScript; nothing was copied from the mockup's script. Signing in, the tab's secret, the change stream and the action calls are as they were |
 | `agent_room/web.py` | Reading only: each room's last message, number of agents and whether one is on its turn; an agent's place in its room (its color); what a request or rule is about; the conversation as the newest lines of messages and decisions together, and whether there are older ones |
 | `tests/m3_ui.py` | 65 new tests, 51 of them after the HOLD, and the changes to existing ones listed below |
-| `tests/m3_demo.py`, `tests/m3_mutations.py` | The demo's printed steps name the new controls. The time limit per suite went from 400 to 1800 seconds, because the UI suite now takes about nine minutes; a hang still counts as no detection |
+| `tests/m3_demo.py`, `tests/m3_mutations.py` | The demo's printed steps name the new controls. The time limit per suite went from 400 to 1800 seconds, because the UI suite now takes about eight minutes; a hang still counts as no detection |
+| `README.md` | One line that links to the plan, this report and the screenshots |
 
 The hub, the adapters, the schema, the 14 actions, the access checks and the content policy have no diff.
 
@@ -93,7 +93,7 @@ The hub, the adapters, the schema, the 14 actions, the access checks and the con
 | R-7 Other rooms | Thirteen `test_r7_…`, with the start screen, separate drafts, a click on a room while an older read is on its way, the newest line in view whatever stands below it, a reasoning that is opened, each rule in full and removed by its own button, a short cut of the connection, and which buttons are off | pass |
 | R-8 Fit and contrast | `test_ac13_nothing_scrolls_sideways`, with the four dialogs. Five `test_r8_…`: 42 decision lines with three names, two of 32 characters, and a server's of 32, at eight widths and with wider letters; the page as high as its window; a ring around whatever the keyboard is on; every visible text has at least 4.5:1 | pass |
 | R-9 Boundaries | `test_r9_…`; `git diff d3d0186 -- agent_room` touches only `static/` and `web.py` | pass |
-| R-10 Checks | @@CHECKS@@ | pass |
+| R-10 Checks | The UI suite passes 96 of 96, with Inter and with each of the three default Linux fonts (DejaVu, Noto, Liberation), and once more in one process, as in the README, in 8 minutes. The 45 tests of `1b0e920`, as they were then, pass too. Baseline: 313 tests, no failure, and only the 10 errors that `tests/superseded.py` explains. Mutations: 16 of 16 noticed, in 52 runs | pass |
 
 **The R-3 tests** use real keys, wheel and pointer, and read from SQLite exactly which request was decided:
 
@@ -111,7 +111,7 @@ The hub, the adapters, the schema, the 14 actions, the access checks and the con
   from two rooms, and for each kind of request.
 - Every line of a long request and then its buttons, by Page Down, Space, Arrow Down and the wheel, with another one waiting.
 
-**Tried against broken pages.** I made 149 versions of the page and of `web.py`, each with one protection taken out or
+**Tried against broken pages.** I made 150 versions of the page and of `web.py`, each with one protection taken out or
 one mistake put in, among them the 30 with which a reviewer showed that the tests missed something. Each is noticed by the
 test that is meant for it. Apart from the tests, random keys, clicks, wheel turns, arrivals and window changes ran against the
 page for 18 minutes, with a judge that knows only what each frame showed.
@@ -125,6 +125,11 @@ new ones, and a second agent tried to refute whatever they reported.
   resting mouse, and a click that was meant for the conversation allowed it. And an Enter counted although the button had only
   just scrolled in.
 - All 14 are fixed and have tests, and the reviewers' own scripts no longer show them. Nobody has reviewed those last fixes.
+
+**The final checks** then found two more ways to lose a first click: when only the empty lower edge of the request was below the
+window, and when the browser was slow to give the page the focus. Both are fixed, and nobody has reviewed that either. The
+checks also showed that a new test read a dialog while it was still fading in. It failed when the tests ran one after another,
+and not when several ran at a time, which is how I had run them until then.
 
 Runtime: Linux x86-64, CPython 3.12.13, SQLite 3.53.1, Playwright 1.63.0, headless Chromium 159, and the same Chromium in a
 real window for the approval rules.
