@@ -801,7 +801,7 @@ for line in sys.stdin:
         over = await w.until(lambda: w.state(name) == "idle", 5)
         asked = [line["request"].get("tool_name", line["request"]["subtype"]) for line in w.lines if line.get("type") == "control_request"]
         record = w.column("SELECT status FROM permission_requests WHERE tool LIKE 'host.%' AND agent_id=?", w.ids[name])
-        seen.append(f"{' '.join(asked) or w.told()}: {' '.join(record) or 'not on record'}, {'goes on' if over else 'waits'}")
+        seen.append(f"{' '.join(asked) or w.told()[-200:]}: {' '.join(record) or 'not on record'}, {'goes on' if over else 'waits'}")
         w.steps.clear()
         w.lines.clear()
         await w.stop(name)
@@ -844,19 +844,26 @@ def close(programs):
         (MADE / name).touch()
         mount("--bind", path, MADE / name)
         (MADE / f"{name}.py").write_text(f"import os, sys\nos.execv('{MADE / name}', ['{MADE / name}', *sys.argv[1:]])\n")  # the hub starts a Python file
-    (MADE / "tmp").mkdir()
-    mount("--bind", "/tmp", MADE / "tmp")
-    mount("-t", "tmpfs", "none", "/tmp")  # programs find each other there, also those of this computer
+    empty_tmp()
+
+
+def empty_tmp():
+    """The programs find each other in /tmp, by their process numbers. So this computer's is hidden, and each play has one of its own.
+    What this test itself has there stays."""
+    (MADE / "tmp").mkdir(exist_ok=True)
+    mount("--rbind", "/tmp", MADE / "tmp")
+    mount("-t", "tmpfs", "none", "/tmp")
     for path in map(Path, (ROOT, sys.prefix, sys.base_prefix)):
         if path.is_relative_to("/tmp"):
             path.mkdir(parents=True, exist_ok=True)
-            mount("--bind", MADE / "tmp" / path.relative_to("/tmp"), path)
-    subprocess.run(["umount", MADE / "tmp"], check=True)
+            mount("--bind", MADE / path.relative_to("/"), path)
+    subprocess.run(["umount", "--recursive", MADE / "tmp"], check=True)
     os.chdir(ROOT)
 
 
 def play(name):
     """Play a row in this process, and say what was seen."""
+    empty_tmp()
     [function] = [function for function, _, _ in PLAYS if function.__name__ == name]
 
     async def run():
@@ -901,7 +908,7 @@ def inside(programs, rows):
             results.append(fine)
             print(line, flush=True)
     played = {function.__name__.split("_")[0] for function, _, _ in plays}
-    print(f"{len(played)} rows, {len(jobs)} plays, {results.count(False)} of them not as wanted")
+    print(f"rows: {len(played)}, plays: {len(jobs)}, not as wanted: {results.count(False)}")
     sys.exit(0 if played and all(results) else 1)
 
 
