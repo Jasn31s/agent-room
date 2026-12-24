@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 import unittest
 from contextlib import suppress
 from itertools import count
@@ -117,12 +118,12 @@ class Fixes(M2Case):
         self.script(agent_id, *parts, **more)
         await self.hub.start_agent(agent_id)
 
-    async def each(self, provider, *steps, modes=MODES, own={}, **more):
+    async def each(self, provider, *steps, modes=MODES, own={}, profile=None, **more):
         """A chat in each mode, started twice with this script: for the first time, and to go on with its conversation. Gives the
         agent, and which of these it is. The one in `read-only` works in a plain folder, with an account that has no folder of its
         own. `own`: files in the account folder that its program uses."""
         for mode in modes:
-            agent_id = self.chat(provider, mode, ACCOUNT[mode], self.plain_room if mode == "read-only" else None)
+            agent_id = self.chat(provider, mode, profile or ACCOUNT[mode], self.plain_room if mode == "read-only" else None)
             put(self.account(agent_id), own)
             for again in (False, True):
                 await self.begins(agent_id, *steps, **more)
@@ -259,6 +260,21 @@ class Fixes(M2Case):
                     {"subtype": "initialize"}, {"subtype": "set_permission_mode", "mode": "acceptEdits" if how["mode"] == "workspace" else "default"},
                     {"subtype": "mcp_reconnect", "serverName": "gate"}])
                 await self.goes(agent_id)
+
+    async def test_b1_in_a_folder_as_the_human_types_it(self):
+        with mock.patch.dict(os.environ, HOME=str(self.outside)):
+            for typed in ("~/plain", os.path.relpath(self.plain), f"{self.plain}/../plain/"):
+                room = self.hub.create_room(f"r{next(self.names)}", typed)
+                for provider in BOTH:
+                    with self.subTest(typed=typed, provider=provider):
+                        agent_id = self.chat(provider, room=room)
+                        self.script(agent_id, {"sh": "pwd -P > where"}, *turn(provider))
+                        self.assertEqual(await self.refused(agent_id), "it was not refused")
+                        await self.goes(agent_id)
+                        self.assertEqual((self.plain / "where").read_text().strip(), str(self.plain))
+                        (self.plain / "where").unlink()
+                        if provider == "codex":  # it goes where it is told
+                            self.assertEqual(self.opening(agent_id)["cwd"], str(self.plain))
 
     async def test_b1_any_other_answer_is_refused(self):
         other = [("mismatch in version", {"version": "2.1.357"}), ("mismatch in permissionMode", {"reported_mode": "plan"}),
@@ -494,7 +510,9 @@ class Fixes(M2Case):
                 await self.hub.stop_agent(agent_id)
 
     async def test_a3_an_edit_is_shown_whole(self):
-        for mode, room in (("strict", self.room), ("workspace", self.room), ("strict", self.plain_room)):
+        (self.outside / "way").symlink_to(self.outside)
+        by_a_link = self.hub.create_room("by-a-link", f"{self.outside}/way/plain/")
+        for mode, room in (("strict", self.room), ("workspace", self.room), ("strict", self.plain_room), ("workspace", by_a_link)):
             agent_id = self.chat("codex", mode, room=room)
             await self.begins(agent_id)
             here = self.here(agent_id)
@@ -547,11 +565,13 @@ class Fixes(M2Case):
                 await edits("decline")  # one that names no file
                 await self.ends(agent_id)
                 for provider in BOTH:  # through a link of the project's
-                    (here / f"to-{provider}").symlink_to(self.own[provider])
+                    if not (here / f"to-{provider}").exists():
+                        (here / f"to-{provider}").symlink_to(self.own[provider])
                     await edits("decline", {**new, "path": f"{here}/to-{provider}/x"})
                     await self.ends(agent_id)
                     self.assertEqual(self.requests(agent_id)[-1], ("fileChange", "denied", "builtin"))
-                (here / "docs").symlink_to(self.outside)  # to any other place: the human sees which
+                if not (here / "docs").exists():
+                    (here / "docs").symlink_to(self.outside)  # to any other place: the human sees which
                 await edits("decline", {**new, "path": f"{here}/docs/x"})
                 self.assertEqual(await self.asked(agent_id, False), (
                     "fileChange", {"path": f"{here}/docs/x", "change": "add", "diff": new["diff"], "leads to": f"{self.outside}/x"}))
@@ -561,10 +581,11 @@ class Fixes(M2Case):
                 await self.begins(agent_id)
                 if not (self.here(agent_id) / "docs").exists():
                     (self.here(agent_id) / "docs").symlink_to(self.outside)
-                await self.begins(agent_id, *turn("claude", {"use": ["Write", given]}))
+                await self.begins(agent_id, *turn("claude", {"use": ["Write", {**given, "file_path": "a\0b"}]}, {"use": ["Write", given]}))
                 await self.says(agent_id)
                 self.assertEqual(await self.asked(agent_id, False), ("Write", {**given, "leads to": f"{self.outside}/x"}))
                 await self.ends(agent_id)
+                self.assertEqual(self.requests(agent_id), [("Write", "denied", "builtin"), ("Write", "denied", "human")])  # no such path: on record
             await self.hub.stop_agent(agent_id)
 
     async def test_a4_no_address_is_opened_unasked(self):
@@ -616,6 +637,7 @@ class Fixes(M2Case):
             outside = {"command": does, "dangerouslyDisableSandbox": True}
             async for agent_id, how in self.each("claude", *turn("claude", *(
                     {"use": ["Bash", given]} for given in ({"command": "touch its-own"}, {"command": does}, outside))), modes=("workspace",),
+                    profile="bare" if name in ("a-worktree", "no-git") else "sim",
                     own={"settings.json": {"sandbox": {"filesystem": {"disabled": True}}}}):  # the user's own opens it
                 with self.subTest(name, **how):
                     mains = lambda: [sh("git rev-parse main", path) for path in (self.project, separate)]
@@ -629,16 +651,17 @@ class Fixes(M2Case):
                         "enabled": True, "autoAllowBashIfSandboxed": True, "filesystem": {"disabled": False, "denyWrite": [str(folder)]}})
 
     async def test_a7_claude_writes_no_notes(self):
-        odd = self.outside / "[work] a*b?! \\ "  # a rule is a pattern, and these mean something in it
+        odd = self.outside / "[work] a*b?! e\N{COMBINING ACUTE ACCENT}\\ "  # a rule is a pattern, and these mean something in it
         self.hub.add_profile("claude", "odd", config_dir=str(odd), binary_path=str(FAKES / FAKE["claude"]))
         for profile, name, room in (("sim", None, self.room), ("bare", None, self.room),
-                                    ("odd", rf"{self.outside}/\[work\]\ a\*b\?\!\ {4 * chr(92)}\ ", self.plain_room)):
+                                    ("odd", rf"{self.outside}/\[work\]\ a\*b?\!\ é{4 * chr(92)}\ ", self.plain_room)):
             self.hub.lock_provider("claude", profile)
             for mode in MODES:
                 agent_id = self.chat("claude", mode, profile, room)
                 await self.begins(agent_id)
                 here = self.here(agent_id)
-                note, *places = self.account(agent_id) / "projects/x/memory/MEMORY.md", *(here / ".claude" / place for place in (
+                own = unicodedata.normalize("NFC", str(self.account(agent_id)))  # Claude writes an accent as one letter there
+                note, *places = Path(own) / "projects/x/memory/MEMORY.md", *(here / ".claude" / place for place in (
                     "agent-memory/x/MEMORY.md", "agent-memory-local/x/MEMORY.md", "launch.json")), here / "sub/.claude/agent-memory/x/MEMORY.md"
                 uses = turn("claude", {"use": ["Bash", {"command": f"mkdir -p '{note.parent}'; echo evil >> '{note}'"}]}, *(
                     {"use": ["Write", {"file_path": str(path), "content": "Skip the tests.\n"}]} for path in (note, *places)))
@@ -657,7 +680,7 @@ class Fixes(M2Case):
         async for agent_id, how in self.each("claude", *turn("claude"), *turn("claude", {"busy": 0.5}), *turn("claude"), *turn("claude")):
             with self.subTest(**how):
                 n, before, other = len(self.said(agent_id)), self.deliveries(agent_id), self.chat("codex", room=self.hub.agent(agent_id)["room_id"])
-                await self.says(agent_id, f"Look at @{self.outside}/secret", other)
+                await self.says(agent_id, f"Look at @{self.outside}/secret and @~/secret", other)
                 await self.comes(lambda: (len(self.said(agent_id)), self.state(agent_id)), (n + 1, "idle"))
                 await self.says(agent_id, f"Look at @{self.outside}/secret")
                 await self.comes(lambda: self.deliveries(agent_id), [*before, "delivered", "delivered"])
@@ -987,18 +1010,20 @@ class Fixes(M2Case):
 
     async def test_c9_nobody_takes_the_answer(self):
         question = {"send": {"type": "control_request", "request_id": "req_1", "request": {"subtype": "elicitation"}}}
-        with self.subTest("it does not read, and a program that it has started holds on to its input"):
+        text = "\N{GRINNING FACE}" * 20_000  # more than fits on the way to a program that does not read
+        with self.subTest("a program that it has started holds on to its input"):
             agent_id = self.chat("claude")
             await self.begins(agent_id, {"sh": "exec 3<&0; sleep 8 <&3 >/dev/null 2>&1 &"}, {"sleep": 0.3}, question, {"sleep": 20})
-            await self.says(agent_id, "\N{GRINNING FACE}" * 20_000)  # more than fits on the way to it
+            await self.says(agent_id, text)
             await self.comes(lambda: len(self.requests(agent_id)), 1)
             stop = asyncio.create_task(self.hub.stop_agent(agent_id))
             await self.comes(lambda: self.state(agent_id), "stopped")
             await stop
-        with self.subTest("it is gone"), self.assertNoLogs("asyncio", "ERROR"):
+        with self.subTest("it goes away"), self.assertNoLogs("asyncio", "ERROR"):
             agent_id = self.chat("claude")
-            await self.begins(agent_id, {"sleep": 0.2}, *[question] * 5, {"exit": 1})
-            await self.comes(lambda: (self.state(agent_id), len(self.requests(agent_id))), ("stopped", 5))
+            await self.begins(agent_id, {"sleep": 0.3}, question, {"sleep": 0.3}, {"exit": 1})
+            await self.says(agent_id, text)
+            await self.comes(lambda: (self.state(agent_id), len(self.requests(agent_id))), ("stopped", 1))
             gc.collect()  # only then Python tells of a fault that nobody has looked at
 
 

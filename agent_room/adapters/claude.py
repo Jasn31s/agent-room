@@ -8,6 +8,7 @@ import logging
 import re
 import signal
 import sys
+import unicodedata
 import uuid
 from contextlib import suppress
 from pathlib import Path
@@ -39,13 +40,15 @@ def tools(mode):
 
 
 def _literal(folder):
-    """A folder in a permission rule. That is a pattern, and a folder may be called [work]. A backslash is read twice there."""
-    return re.sub(r"([][*?! ])", r"\\\1", str(folder).replace("\\", "\\" * 4))
+    """A folder in a permission rule. That is a pattern, and a folder may be called [work]. A backslash is read twice there, and one
+    before a ? is not understood: that stays, and stands for any letter."""
+    return re.sub(r"([][*! ])", r"\\\1", str(folder).replace("\\", "\\" * 4))
 
 
 def settings(mode, closed, here, git):
     """What counts before the user's own settings. `closed`: the folders where Claude would write notes for later chats, unasked.
     `here`: the folder that it works in. `git`: the project's git folder, which its sandbox leaves open."""
+    closed = [unicodedata.normalize("NFC", str(folder)) for folder in closed]  # an accent is one letter in what Claude calls its own folder
     s = {"showThinkingSummaries": True, "crossSessionInbound": "refuse",  # nothing from the user's other chats
          "permissions": {"deny": [*(f"Edit(/{_literal(folder)}/**)" for folder in closed),
                                   *(f"Edit(/{_literal(here)}/**/.claude/{name})" for name in UNASKED), "Agent(isolation:*)"],  # no worktree for a helper,

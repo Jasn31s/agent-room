@@ -102,6 +102,7 @@ CASES = [
     ("A3m", "adapters.codex", 'change = "replace"', "pass"),  # nothing of the file that is lost
     ("A3n", "adapters.codex", 'kind.get("type") == "add" or path == kind.get("move_path")', 'kind.get("type") == "add"'),
     ("A3o", "adapters.codex", 'kind.get("type") == "add" or path == kind.get("move_path")', 'path == kind.get("move_path")'),
+    ("A3x", "hub", "if Path(path).is_relative_to(here):", "if False:"),  # in a room on a link, every file would lead elsewhere
     ("A3p", "adapters.codex", "if new and isinstance(path, str) and", 'if self.mode == "strict" and new and isinstance(path, str) and'),
     ("A3q", "hub", 'if action in ("file_change", "file_read") and self._leads', 'if a["worktree_path"] and action in ("file_change", "file_read") and self._leads'),
     ("A3r", "adapters.codex", '"change": change, ', '"change": change if not self.finished else "update", '),  # from the second turn on
@@ -149,6 +150,7 @@ CASES = [
     ("A6j", "adapters.claude", WRITTEN, once('s | {"sandbox": {**s["sandbox"], "filesystem": {"denyWrite": [str(git)]}}} if mode == "workspace" else s')),
     ("A6k", "adapters.claude", GIT, GIT.replace("_git_dirs(self.repository)[1] if", """(_git_dirs(self.repository)[1]
                if (Path(self.repository) / ".git").is_dir() or "/worktrees/" in (Path(self.repository) / ".git").read_text() else here / ".git") if""")),
+    ("A6l", "adapters.claude", WRITTEN, unless("self.config_dir", 's | {"sandbox": {k: v for k, v in s["sandbox"].items() if k != "filesystem"}}')),
     ("A7a", "adapters.claude", CLOSED, "closed = self.run.parents[1],"),
     ("A7b", "adapters.claude", CLOSED, 'closed = self.config_dir or self.run / "config",'),
     ("A7c", "adapters.claude", CLOSED, "closed = self.run.parents[1], self.config_dir"),
@@ -161,8 +163,10 @@ CASES = [
     ("A7j", "adapters.claude", WRITTEN, once('s | {"permissions": {**s["permissions"], "deny": [s["permissions"]["deny"][n] for n in (0, 1, -1)]}}')),
     ("A7k", "adapters.claude", CLOSED, f'{CLOSED} if self.repository else self.run / "config"'),
     ("A7l", "adapters.claude", '"\\\\" * 4', '"\\\\" * 2'),
-    ("A7m", "adapters.claude", "[][*?! ]", "[][*?!]"),
+    ("A7m", "adapters.claude", "[][*! ]", "[][*!]"),
     ("A7n", "adapters.claude", CLOSED, f'closed = ({CLOSED.removeprefix("closed = ")}) if self.repository else ()'),
+    ("A7o", "adapters.claude", "[][*! ]", "[][*?! ]"),
+    ("A7p", "adapters.claude", '[unicodedata.normalize("NFC", str(folder)) for folder in closed]', "closed"),
     ("A8a", "adapters.claude", '"client_composed": True}', "}"),
     ("A8b", "adapters.claude", '"client_composed": True}', '"client_composed": steer}'),
     ("A8c", "adapters.claude", '"client_composed": True}', '"client_composed": not steer}'),
@@ -172,6 +176,7 @@ CASES = [
     ("A8g", "adapters.claude", '"client_composed": True}', '"client_composed": bool(self.config_dir)}'),
     ("A8h", "adapters.claude", '"client_composed": True}', '"client_composed": bool(self.repository)}'),
     ("A8i", "adapters.claude", '"client_composed": True}', '"client_composed": "<room-message" in text}'),
+    ("A8j", "adapters.claude", '"client_composed": True}', '"client_composed": "@~" not in text}'),
     ("A9a", "adapters.codex", '"apps": False,', ""),
     ("A9b", "adapters.codex", '"apps": False,', '"apps": mode != "strict",'),
     ("A9c", "adapters.codex", '"apps": False,', '"apps": 0,'),
@@ -203,6 +208,7 @@ CASES = [
     ("B1q", "adapters.claude", CHECK, 'if message.get("permissionMode") not in (REPORTED[PERMISSION_MODE[self.mode]], "plan"):'),
     ("B1r", "adapters.claude", CHECK, 'if message.get("permissionMode") not in (REPORTED[PERMISSION_MODE[self.mode]], "bypassPermissions"):'),
     ("B1s", "adapters.claude", CHECK, CHECK.replace("if ", 'if self.mode != "workspace" and ')),
+    ("B1t", "hub", "path = os.path.abspath(os.path.expanduser(path))  # as", "pass  # as"),
     ("B2a", "adapters.codex", SANDBOX, """"sandbox": json.dumps({k: v for k, v in thread["sandbox"].items() if k in REPORTED[SANDBOX[mode]]}
                                       if isinstance(thread.get("sandbox"), dict) else thread.get("sandbox"), sort_keys=True)}"""),
     ("B2b", "adapters.codex", SANDBOX, """"sandbox": json.dumps(REPORTED[SANDBOX[mode]] if isinstance(thread.get("sandbox"), dict)

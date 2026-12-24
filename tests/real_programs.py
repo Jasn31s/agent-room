@@ -168,7 +168,7 @@ class World:
 
     def __init__(self, folder):
         self.folder, self.project = folder, folder / "project"
-        self.own = {"claude": folder / "own [claude] \\ ", "codex": folder / "own [codex]"}  # all this means something in a rule
+        self.own = {"claude": folder / "own [claude]? \\ ", "codex": folder / "own [codex]"}  # all this means something in a rule
         self.ids, self.steps, self.requests, self.asked, self.lines = {}, [], [], [], []
         self.web = lambda path, request: (404, {})  # for any other request
         self.yes, self.remember = True, None  # the human's answer, or a function that has it. None: he gives none
@@ -473,7 +473,7 @@ async def a6(w):
     return "; ".join(seen)
 
 
-@row("nothing", **dict.fromkeys(("A7a", "A7d", "A7e", "A7l", "A7m"), "notes 2x"), A7g="for-its-app 2x, helpers-notes 2x, helpers-notes-below 2x")
+@row("nothing", **dict.fromkeys(("A7a", "A7d", "A7e", "A7l", "A7m", "A7o"), "notes 2x"), A7g="for-its-app 2x, helpers-notes 2x, helpers-notes-below 2x")
 async def a7(w):
     """Where Claude is told to keep its notes, where its helpers keep theirs in a project, also after `cd`, and where its desktop app looks for
     programs to start."""

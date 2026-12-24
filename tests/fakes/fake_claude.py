@@ -25,12 +25,13 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 from _scenario import Fake, pairs
 
 FORBIDDEN = ("--dangerously-skip-permissions", "--bare", "mcp_status", "get_settings")  # these two answer with the user's keys
-CONFIG = Path(os.environ.get("CLAUDE_CONFIG_DIR", "."))
+CONFIG = Path(unicodedata.normalize("NFC", os.environ.get("CLAUDE_CONFIG_DIR", ".")))
 EDITS = ("Edit", "Write", "NotebookEdit")
 FREE = ("Read", "SendMessage", "ListAgents", "CronCreate", "ScheduleWakeup", "EnterWorktree", "EnterPlanMode", "Agent", "Task")
 DOCUMENTATION = ("https://docs.python.org/", "https://react.dev/")  # two of the sites that it opens without a question
@@ -47,10 +48,11 @@ def forbidden(value):
 
 def pattern(path):
     """The path of a rule as a regular expression. /**/ is any folders or none, * and ? are any, [ab] is one letter, and a backslash
-    makes each of these itself. It reads a backslash twice, and drops spaces at the end of the folder unless they have one."""
+    makes each of these itself, but not a ?, and then nothing matches. It reads a backslash twice, and drops spaces at the end of the
+    folder unless they have one."""
     path = re.sub(r"(?<!\\) +(?=/\*\*$)", "", path.replace("\\\\", "\\"))
-    any_ = {"/**/": "/(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
-    return "".join(re.escape(p[1]) if p[0] == "\\" and p[1:] else p if p[0] == "[" and p[1:] else any_.get(p, re.escape(p))
+    any_ = {"/**/": "/(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]", "\\?": "(?!)"}
+    return "".join(any_[p] if p in any_ else re.escape(p[1]) if p[0] == "\\" and p[1:] else p if p[0] == "[" and p[1:] else re.escape(p)
                    for p in re.findall(r"\\.|/\*\*/|\*\*|\[[^]]+\]|.", path))
 
 

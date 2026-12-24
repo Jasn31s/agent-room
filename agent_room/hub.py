@@ -846,7 +846,8 @@ class Hub:
     def _project(self, room_id):
         """A room's project folder, and whether its agents work in git worktrees."""
         path, repository = self.db.execute("SELECT project_path, repository FROM rooms WHERE id=?", (room_id,)).fetchone()
-        return (os.path.abspath(os.path.expanduser(path)), True) if repository else (path, False)
+        path = os.path.abspath(os.path.expanduser(path))  # as the human typed it
+        return (path, True) if repository else (path, False)
 
     def _workdir(self, a):
         """The folder an agent's CLI works in: its own worktree, also before that has been made, or the shared project."""
@@ -1504,10 +1505,12 @@ class Hub:
     def _leads(self, a, tool, tool_input):
         """Where the path a file tool is given leads from the agent's folder: with `..` shortened in the text, and as the file
         system resolves it, through symbolic links. Both, because tools differ. Nothing if it is given no path."""
-        path = tool_input.get(ACTIONS[tool][1] or "path")
+        here, path = self._workdir(a), tool_input.get(ACTIONS[tool][1] or "path")
         if not isinstance(path, str):
             return []
-        path = os.path.join(self._workdir(a), os.path.expanduser(path))
+        path = os.path.join(here, os.path.expanduser(path))
+        if Path(path).is_relative_to(here):  # the room itself may be on a link: that takes no file out of its folder
+            path = os.path.join(os.path.realpath(here), Path(path).relative_to(here))
         return [os.path.normpath(path), os.path.realpath(path)]
 
     def _leads_to_protected(self, a, tool, tool_input):
@@ -1569,11 +1572,12 @@ class Hub:
                 problem = "the agent has no verified launch"
             elif launch.interrupting:
                 problem = INTERRUPTED
-            if not problem and action in ("file_change", "file_read") and len(set(places := self._leads(a, tool, tool_input))) > 1:
-                clean["leads to"] = scrub(places[1])  # a link of the project's may take an edit out of it: the human sees where
             rid = self._write(
                 "INSERT INTO permission_requests(agent_id, tool, subject, input_json) VALUES (?,?,?,?)",
                 (agent_id, scrub(str(tool))[:128], "" if problem else subject, json.dumps(clean))).lastrowid
+            if not problem and action in ("file_change", "file_read") and len(set(places := self._leads(a, tool, tool_input))) > 1:
+                self._write("UPDATE permission_requests SET input_json=? WHERE id=?",  # a link may take an edit out of the project:
+                            (json.dumps({**clean, "leads to": scrub(places[1])}), rid))  # the human sees where
             call = (a, action, tool, subject, tool_input)
             ruled = (False, problem, "builtin") if problem else self._decide_by_rule(*call)
             if ruled:
