@@ -9,6 +9,7 @@ import re
 import signal
 import sys
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 from ..hub import ACTIONS
@@ -28,6 +29,8 @@ TOOLS = ("Bash", "Read", *EDIT_TOOLS, "WebFetch", "WebSearch", "Task", "TaskStop
 # What the hub's two MCP servers need. The AI gets the room's tools described, not only named. And a request at the gate waits a week
 # for the human (in ms): without a limit of its own Claude gives up after five minutes, and an Allow after that does nothing.
 MCP = {"room": {"alwaysLoad": True}, "gate": {"timeout": 7 * 24 * 3600 * 1000}}
+# What Claude writes in a project unasked, in every mode: notes of its helpers for later chats, and programs for its desktop app.
+UNASKED = ("agent-memory/**", "agent-memory-local/**", "launch.json")
 NOT_HERE = "not available in Agent Room"
 
 
@@ -35,18 +38,23 @@ def tools(mode):
     return ",".join(t for t in TOOLS if mode != "read-only" or t not in EDIT_TOOLS)
 
 
-def settings(mode, closed, git):
+def _literal(folder):
+    """A folder in a permission rule. That is a pattern, and a folder may be called [work]. A backslash is read twice there."""
+    return re.sub(r"([][*?! ])", r"\\\1", str(folder).replace("\\", "\\" * 4))
+
+
+def settings(mode, closed, here, git):
     """What counts before the user's own settings. `closed`: the folders where Claude would write notes for later chats, unasked.
-    `git`: the project's git folder, which its sandbox leaves open."""
-    literal = [re.sub(r"([][\\*?!])", r"\\\1", str(folder)) for folder in closed]  # a rule is a pattern, and a folder may be called [work]
+    `here`: the folder that it works in. `git`: the project's git folder, which its sandbox leaves open."""
     s = {"showThinkingSummaries": True, "crossSessionInbound": "refuse",  # nothing from the user's other chats
-         "permissions": {"deny": [*(f"Edit(/{folder}/**)" for folder in literal), "Agent(isolation:*)"],  # no worktree for a helper,
+         "permissions": {"deny": [*(f"Edit(/{_literal(folder)}/**)" for folder in closed),
+                                  *(f"Edit(/{_literal(here)}/**/.claude/{name})" for name in UNASKED), "Agent(isolation:*)"],  # no worktree for a helper,
                          "ask": ["WebFetch"]},  # else a list of documentation sites is open
          "hooks": {"WorktreeCreate": [{"hooks": [{"type": "command", "command": "false"}]}]},  # also if its own definition wants one
          "sandbox": {"autoAllowBashIfSandboxed": False},  # else the user's own sandbox takes the questions away
          "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}  # what ends in the background starts turns that nobody asked for
     if mode == "workspace":
-        s["sandbox"] = {"enabled": True, "autoAllowBashIfSandboxed": True, "filesystem": {"denyWrite": [git]}}
+        s["sandbox"] = {"enabled": True, "autoAllowBashIfSandboxed": True, "filesystem": {"disabled": False, "denyWrite": [git]}}
     return s
 
 
@@ -88,12 +96,12 @@ class ClaudeAdapter:
             for name in ("room", "gate")}}))
         session = resume_id or str(uuid.uuid4())
         closed = self.run.parents[1], self.config_dir or self.run / "config"  # Agent Room's own folder and the account's
-        # The git folder that all worktrees share. A folder without one is not to get one.
-        git = _git_dirs(self.repository)[1] if self.repository else Path(self.cwd).resolve() / ".git"
+        here = Path(self.cwd).resolve()
+        git = _git_dirs(self.repository)[1] if self.repository else here / ".git"  # what all worktrees share. A folder without one gets none
         argv = [sys.executable, self.binary, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--verbose", "--replay-user-messages", "--resume" if resume_id else "--session-id", session,
                 "--mcp-config", str(mcp), "--permission-prompt-tool", "mcp__gate__permission_prompt",
-                "--permission-mode", PERMISSION_MODE[mode], "--settings", json.dumps(settings(mode, closed, str(git))),
+                "--permission-mode", PERMISSION_MODE[mode], "--settings", json.dumps(settings(mode, closed, here, str(git))),
                 "--setting-sources", "user",  # the project's own files start nothing and allow nothing
                 "--tools", tools(mode), "--append-system-prompt", ROOM_INSTRUCTIONS]
         self.child = Child(argv, child_env("claude", self.run, self.config_dir, token), self.cwd, self._message, self._exited)
@@ -126,7 +134,7 @@ class ClaudeAdapter:
             del self.asked[request_id]
 
     async def send(self, text, steer=False):
-        """Returns once a turn has begun with the message; raises if it could not be written; ends the launch if it is not even queued."""
+        """Returns once the CLI has begun with the message; raises if it could not be written; ends the launch if it is not even queued."""
         message_id = str(uuid.uuid4())
         line = {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None, "uuid": message_id,
                 "client_composed": True}  # taken as it is: else an @path in it opens that file, unasked
@@ -134,8 +142,9 @@ class ClaudeAdapter:
             line["priority"] = "next"
         queued, begun = self.sent[message_id] = asyncio.Event(), asyncio.Event()
         try:
-            await self.child.send(line)
-            await asyncio.wait_for(queued.wait(), self.ACK_TIMEOUT)  # it says that at once
+            async with asyncio.timeout(self.ACK_TIMEOUT):  # it says that at once
+                await self.child.send(line)
+                await queued.wait()
             await begun.wait()  # however long that takes: a step that still runs comes first, or a slow tool server of the user's
             await self.noted.wait()  # after a crash before that, nobody could go on with the conversation: the message comes again
         except NotRunning:
@@ -153,6 +162,8 @@ class ClaudeAdapter:
     async def stop(self):
         if self.child:
             await self.child.stop()
+        for task in self.tasks:
+            task.cancel()  # nobody reads that answer any more
         await asyncio.gather(*self.tasks, return_exceptions=True)
 
     async def _exited(self, code):
@@ -217,7 +228,8 @@ class ClaudeAdapter:
         tool = request.get("tool_name") if request.get("subtype") == "can_use_tool" else None
         await self.ask(f"host.{tool or request.get('subtype')}", _dict(request.get("input")) if tool else request)
         no = {"subtype": "success", "response": {"behavior": "deny", "message": NOT_HERE}} if tool else {"subtype": "error", "error": NOT_HERE}
-        await self.child.send({"type": "control_response", "response": {"request_id": request_id, **no}})
+        with suppress(Exception):  # the CLI is gone; nobody is waiting for the answer
+            await self.child.send({"type": "control_response", "response": {"request_id": request_id, **no}})
 
     async def _results(self, message):
         content = message.get("message", {}).get("content") if isinstance(message.get("message"), dict) else None

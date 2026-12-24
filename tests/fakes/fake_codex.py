@@ -163,7 +163,7 @@ class Codex(Fake):
         elif kind == "running":
             self.commands.append(self.goes_on(value))
         elif kind == "helper":
-            if self.setting("agents", "enabled", default=True):
+            if self.setting("agents", "enabled", default=True) or self.setting("features", "multi_agent_v2"):
                 self.goes_on(value)
         elif kind == "tell":
             if "mcp__room__send_message" in self.call.get("developerInstructions", ""):

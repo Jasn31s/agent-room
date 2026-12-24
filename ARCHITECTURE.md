@@ -13,11 +13,11 @@ page ([M4_IMPLEMENTATION.md](M4_IMPLEMENTATION.md)). The M5 fixes, what the real
 chat, are implemented ([M5_FIXES_IMPLEMENTATION.md](M5_FIXES_IMPLEMENTATION.md)); the rest of M5 is design only. Both programs
 have been run offline, with made-up logins and a stand-in for their models. Nothing here has been run against a real login or a
 real model. [Appendix A](#appendix-a--what-was-verified-and-how) sorts every vendor
-claim into three groups: checked against the real binary in the cloud, read in vendor docs
-only, or still to be confirmed on the Mac once Remote Control is connected.
+claim into four groups: checked against the real binary in the cloud, run offline with the real
+program, read in vendor docs only, or still to be confirmed on the Mac once Remote Control is connected.
 
 Versions this design was checked against: Claude Code `2.1.358`, Codex CLI `0.180.0`,
-Antigravity CLI `agy 1.5.30` (docs only), MCP Python SDK `2.3.0`. The hub starts no other version of the first two (§9). The
+Antigravity CLI `agy 1.5.30` (docs only), MCP Python SDK `2.3.0`. The hub gives no other version of the first two a turn (§9). The
 CLIs ship several times a week; the tests in §10 exist to catch drift.
 
 ## 1. Goals and non-goals
@@ -152,7 +152,7 @@ What the hub relies on, and every adapter must honour:
   declares nothing checkable (§9).
 - **`start`** may be cancelled at any await: by a stop, a refusal, a shutdown, or its caller. The
   hub then calls `stop`.
-- **`send`** returning means the CLI accepted the turn (Claude Code: that a turn has begun with the message).
+- **`send`** returning means the CLI accepted the turn (Claude Code: that it has begun with the message).
   Raising means it definitely did not: the hub keeps the messages queued and returns the turn credit (§4). An
   adapter that cannot tell which happened must end the launch (emit `exit`) rather than guess.
 - **`stop`** returns only when the process is gone. If it does anything else (raises, is
@@ -238,8 +238,9 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | `crossSessionInbound: "refuse"` | The user's other chats write to the agent. |
 | deny `Agent(isolation:*)`; a `WorktreeCreate` hook that always fails | A helper gets a worktree and a branch in the project, because Claude asks for it or because the user's own definition of that helper does. |
 | ask `WebFetch` | A built-in list of documentation sites is opened unasked, with anything in the address. |
-| deny `Edit(//<folder>/**)` for Agent Room's home and the account folder | Notes for later chats are written there, unasked, in every mode. A rule is a pattern, so `[`, `]`, `*`, `?` and `!` in a folder's name get a backslash. |
-| `sandbox.filesystem.denyWrite`: the project's git folder by its real path, in `workspace` | The sandbox leaves it open: a command moves any branch. In a folder without git it makes a git folder that names a program, which other agents then start. |
+| deny `Edit(//<folder>/**)` for Agent Room's home and the account folder | Notes for later chats are written there, unasked, in every mode. A rule is a pattern, so `[`, `]`, `*`, `?`, `!` and a space in a folder's name get a backslash, and a backslash becomes four. |
+| deny `Edit(//<worktree>/**/.claude/…)` for `agent-memory/`, `agent-memory-local/` and `launch.json` | These too are written unasked in every mode, in the project and in each folder below it: notes of a helper for later chats, and a list of programs for Claude's desktop app to start. |
+| `sandbox.filesystem`: `denyWrite` with the project's git folder by its real path, and `disabled: false`, in `workspace` | The sandbox leaves that folder open: a command moves any branch. In a folder without git it makes a git folder that names a program, which other agents then start. And `disabled: true` in the user's own settings opens the whole disk. |
 | `sandbox.autoAllowBashIfSandboxed: false`, in the other modes | A sandbox that the user has switched on in their own settings takes the questions away. |
 | `env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"` | What ends in the background starts turns that nobody asked for, and the loop guard does not count them (§4). |
 
@@ -273,7 +274,7 @@ codex app-server -c 'projects={"<folder>"={trust_level="untrusted"},…}'      t
 → thread/start {cwd, approvalPolicy: "on-request", approvalsReviewer: "user",
                 sandbox: "read-only",                          (strict mode; see §9)
                 developerInstructions: <room briefing>,
-                config: {features: {apps: false, goals: false}, agents: {enabled: false}, web_search: "cached",
+                config: {features: {apps: false, goals: false, multi_agent_v2: false}, agents: {enabled: false}, web_search: "cached",
                          sandbox_workspace_write: {network_access: false, writable_roots: [],
                                                    exclude_tmpdir_env_var: false, exclude_slash_tmp: false},
                          mcp_servers: {room: {url, bearer_token_env_var: "AGENT_ROOM_TOKEN",
@@ -302,7 +303,7 @@ Points that are easy to get wrong:
   reference says the default is `user`. Sending it explicitly removes the question.
 - **`approvalPolicy` is `on-request`, and the sandbox does the restricting.** The docs define
   `on-request` as "commands allowed by the sandbox can run without approval", so with a
-  `read-only` sandbox every write and every network access asks. The 0.177.4 binary also accepts
+  `read-only` sandbox every write and every network access asks. The 0.180.0 binary also accepts
   `"untrusted"`, but the config reference calls it unsupported, so the design does not rely on it.
 - **Never sent:** `approvalPolicy: "never"`, `sandbox: "danger-full-access"`, and
   `thread/shellCommand`, which the docs say "runs outside the sandbox with full access".
@@ -313,16 +314,17 @@ Points that are easy to get wrong:
   itself, by its real path. The mark has to be on the command line: in `thread/start` it comes too late, and in the form with dots
   (`-c projects."…".trust_level=…`) it does nothing. `AGENTS.md` is then not loaded either: the briefing says to read it.
 - **Switched off in a room:** the connectors of the user's ChatGPT account (a tool that says it only reads does not ask), goals (Codex
-  goes on for ever, also after a restart), helpers (they go on after an interrupt), and the live web (`cached` is OpenAI's own copy).
-- **An edit is asked file by file,** with the kind of change and its text. A file that moves has two places, and both are judged.
+  goes on for ever, also after a restart), helpers (they go on after an interrupt; `agents` and `multi_agent_v2` each bring them), and
+  the live web (`cached` is OpenAI's own copy).
+- **An edit is asked file by file,** with the kind of change and its text. A file that moves has two places, and both are judged. Codex
+  does not say that a new or moved file takes the place of one that is there. The hub looks, and calls that `replace`.
 - **A request has labels** that differ each time it is made: `startedAtMs`, `proposedExecpolicyAmendment`, `availableDecisions`. They
   are no part of what a command is, or no remembered answer would ever hold.
 - **`codex mcp-server` no longer exists**, and `codex exec` has no approval channel. The
   app-server is the only interface that can be supervised.
 
-The app-server is labelled experimental. The hub pins the tested CLI version, refuses any other,
-and validates fixtures against the schema the installed binary generates
-(`codex app-server generate-json-schema`).
+The app-server is labelled experimental. The hub pins the tested CLI version and refuses any other.
+Before it accepts a new one, `tests.real_programs` has to pass with it (§10.2).
 
 ### 3.3 Antigravity
 
@@ -470,7 +472,7 @@ tool that is called almost like that, and says to read `CLAUDE.md` and `AGENTS.m
 
 - Order within a room is the message id (SQLite rowid).
 - Delivery is at-least-once. A delivery is marked `delivered` when the CLI acknowledges it
-  (Claude: a turn has begun with the message; Codex: the `turn/start` / `turn/steer` response;
+  (Claude: it has begun with the message; Codex: the `turn/start` / `turn/steer` response;
   Antigravity: the first turn update of its own session after the prompt). If the hub dies in between, the
   delivery stays queued and goes out when the human next starts that agent; envelopes carry ids
   so duplicates are recognisable. A pull that races a push of the same messages can also hand
@@ -923,7 +925,9 @@ permission engine rather than as a model tool call. Its entry in the file has a 
 up after five minutes and does not say so: the request would stay open, and an allow would do nothing.
 
 **The user's other MCP servers** are left alone. Claude Code and Codex load what their own profile configures, and nothing that the
-project does (§3.1, §3.2). Whether calls to those tools ask for approval follows each
+project does (§3.1, §3.2). Two ways are left in which a project can still start a program. A server of the user's that starts
+with `npx` or `python -m` loads what the project has put in its place (README). And both CLIs look at git unasked, and a `.git`
+that came with the project can name programs. Whether calls to the user's tools ask for approval follows each
 provider's own setting: Claude Code asks by default, which reaches the broker; Codex
 asks except for a tool that says it only reads, unless the server's `default_tools_approval_mode` says otherwise. `doctor` (§11)
 lists servers that would run unsupervised.
@@ -972,7 +976,7 @@ nothing; its row stays, because recorded decisions name it (`rule:<id>`). At the
 |---|---|---|---|---|
 | `read-only` | The agent cannot change files. Commands still ask. For reviewers. | `manual`, without the edit tools (`--tools`) | `read-only` sandbox; the broker declines every file change | mode `plan` |
 | `strict` (default) | Reading is free. Every change and every command that could change something asks. | `--permission-mode manual` | `read-only` sandbox + `on-request` | mode `default` |
-| `workspace` | The agent may edit and run sandboxed commands inside its own worktree. Anything that reaches outside it, or the network, asks. | `acceptEdits` + `sandbox.enabled`, `sandbox.autoAllowBashIfSandboxed` and `sandbox.filesystem.denyWrite` in `--settings` | `workspace-write` sandbox + `on-request` | mode `accept-edits` + `--sandbox` |
+| `workspace` | The agent may edit and run sandboxed commands inside its own worktree. Anything that writes outside it, or wants the network, asks. Reading does not: any file of the user's can be read (by Codex in every mode). | `acceptEdits` + `sandbox.enabled`, `sandbox.autoAllowBashIfSandboxed` and `sandbox.filesystem.denyWrite` in `--settings` | `workspace-write` sandbox + `on-request` | mode `accept-edits` + `--sandbox` |
 
 `workspace` rests on each vendor's OS sandbox (Seatbelt on macOS for all three) rather than on a
 prompt per command. It is safe to offer only because each agent has its own worktree (§11).
@@ -1033,7 +1037,7 @@ register, receive a turn or overwrite a later one, however late its startup comp
   stored, a cancelled request, an agent without a verified launch and a hub shutdown all resolve
   to deny, and none of them leaves a request marked pending. An allow, by a rule or by the human,
   is answered only if its record changed exactly that request's row. There is no timeout that turns
-  into an allow; a request waits for the human as long as the hub runs.
+  into an allow; a request waits for the human as long as the hub runs (with Claude Code a week at most, §8).
 - **An allow is judged when it takes effect, not when it was asked for.** A request can wait for
   the human, and the answer then waits a moment for the agent's call to pick it up. The same
   policy function that judged the request is asked again at both points. When the human allows:
@@ -1071,13 +1075,14 @@ register, receive a turn or overwrite a later one, however late its startup comp
   agent, and any request that names Agent Room's home or a provider's credential storage. That
   comparison walks every string in the request and ignores letter case, Unicode composition and
   how the home directory is written (`~`, `~user`, `$HOME`, an absolute path on either side of a
-  symlink, repeated slashes); a path assembled at run time is left to the provider's sandbox. A
-  name that only begins like a protected one (`~/.codex-notes`) is not it. Because the comparison is on text, the hub's home and
-  every profile directory are stored as absolute paths. Room messages are not exempt: a message that names
+  symlink, repeated slashes); a path assembled at run time is left to the provider's sandbox, which
+  closes writing and not reading. A name that only begins like a protected one (`~/.codex-notes`) is not
+  it. Because the comparison is on text, the hub's home and every profile directory are stored as absolute paths. Room messages are not exempt: a message that names
   such a path is refused, and the agent can rephrase.
   The deny covers the whole home and exempts nothing. That is why agents' worktrees are beside the home and not in
   it ([M4_PLAN.md](M4_PLAN.md) §1 compares the options). The path that a file tool is given is also judged by where it
-  leads from the agent's worktree, through `..` or a symbolic link. `shortcut: a path only. A search pattern, a search
+  leads from the agent's folder, through `..` or a symbolic link. If a link takes it elsewhere, the request says so (`leads to`):
+  a project can bring a link to any place, and its name in the project would be all that the human sees. `shortcut: a path only. A search pattern, a search
   of a folder above the home and a relative path in a command are not caught; the last is the provider's sandbox's job.`
 - **The room's own tools are judged where they act.** A call to `send_message`, `read_messages`
   or `share_reasoning` passes through the same policy function as a permission request for it
@@ -1123,7 +1128,9 @@ register, receive a turn or overwrite a later one, however late its startup comp
   Claude settings file, a
   Codex execution-policy rule, an Antigravity `permissions.allow` list. The hub logs those tool
   calls from the event stream as "allowed by provider rule", and `doctor` lists the rules it
-  finds. To supervise those calls too, remove the rule.
+  finds. To supervise those calls too, remove the rule. Two settings of Claude Code's work like such a rule: with
+  `autoMemoryDirectory` it keeps its notes in that folder, unasked, and with `disableAllHooks` a helper that the user has
+  defined with `isolation: worktree` gets a worktree, because the hub's own hook is off too (§3.1).
 
 **UI and API authentication.** The API that answers permission requests must not be reachable by
 an agent running `curl` or by a web page. The hub generates a token at startup, prints a one-time
@@ -1148,7 +1155,7 @@ is a control on what agents are *permitted* to do, backed by each vendor's own p
 and sandbox. It is not an OS-level boundary between agents. An agent that is granted an
 arbitrary shell command can do anything the user can, including reading another agent's files.
 The defences are: the human sees every such command before it runs; each vendor's OS sandbox
-limits what a command can reach in `workspace` mode; the built-in denies catch the obvious
+limits what a command can change in `workspace` mode, but not what it can read; the built-in denies catch the obvious
 attempts on the hub's own state.
 
 ## 10. Independent testing
@@ -1271,17 +1278,13 @@ recovered hub, because one process cannot own a home twice.
   addresses, go on alone, until the hub says otherwise by the exact name. `tests.real_programs` shows the same with the real ones, and
   has to be run before the hub accepts another version of either.
 
-- Codex fixtures are validated against the JSON Schema that the pinned binary generates. The
-  part of the protocol that needs no login (`initialize`, `account/read`, `thread/start`, MCP
-  server startup) is also run against the real binary in CI. This already works in the cloud.
-- Claude fixtures are checked against the message types published in the Agent SDK's type
-  definitions for the pinned version. `claude mcp get` against the hub's MCP endpoint runs in CI
-  and needs no model call.
-- ACP fixtures are validated against the published ACP schema.
+- The fixtures of all three are written by hand. Many leave out fields that a real line has and the adapter does not read, so most of
+  Codex's do not match the JSON Schema that the binary generates, and no test compares them with it. That the adapters understand the
+  real lines is what `tests.real_programs` shows, for Claude Code and Codex. For Antigravity nothing shows it yet.
 - Tier 3 records raw events from real sessions into the `events` table. Scrubbed, those become
   the next generation of fixtures, replacing hand-written ones.
 
-**Tier 3 checklist** (the third group of Appendix A, per provider): `agent-room doctor` finds the
+**Tier 3 checklist** (the last group of Appendix A, per provider): `agent-room doctor` finds the
 binary, version and login state of each profile; one turn round-trips; a peer message is delivered
 while idle and while running; a command and a file edit each block on approval, and deny really
 stops them; a reasoning summary appears; interrupt and resume work; a deliberately wrong permission
@@ -1361,7 +1364,7 @@ M1 is the first code. Nothing before M5 needs the Mac or a login.
 | `claude auth status --json` returns `loggedIn`, `authMethod`, `configDirectory`. | Run with a scratch `CLAUDE_CONFIG_DIR` |
 | Claude Code connects to a Streamable HTTP MCP server built on `mcp` 2.3.0, expands `${AGENT_ROOM_TOKEN}` in the header, and leaves the placeholder (not the token) on disk. | `claude mcp get` against a scratch server that logged the caller |
 | User messages accept `priority: now / next / later`; `rate_limit_event`, `session_state_changed` and the allow/deny result shape exist. | Type definitions in `@anthropic-ai/claude-agent-sdk` 0.3.358, the release paired with CLI 2.1.358 |
-| Codex 0.180.0: every method and field name in §3.2 and §9. | `codex app-server generate-json-schema --experimental`; without that flag `thread/backgroundTerminals/clean` and `availableDecisions` are missing |
+| Codex 0.180.0: every method and field name in §3.2 and §9, except the settings inside `config`, which its schema does not name. | `codex app-server generate-json-schema --experimental`; without that flag `thread/backgroundTerminals/clean` and `availableDecisions` are missing |
 | Codex handshake without login: `initialize`, `account/read` (→ `requiresOpenaiAuth: true`), `thread/start` (→ thread `idle`). Requests carrying `"jsonrpc":"2.0"` are accepted; responses omit it. | Driven over stdio |
 | `thread/start` accepts `config.mcp_servers` with `bearer_token_env_var`; the server reached `ready` in 41 ms and the hub side saw the right token. The response echoes `approvalsReviewer: "user"` and the sandbox. `approvalPolicy: "untrusted"` is accepted. | Driven over stdio against the same scratch server |
 | Python 3.13 `sqlite3` and `mcp` 2.3.0 (`MCPServer`, `streamable_http_app`, request headers in the tool context) behave as §2 and §8 assume. | Scratch server |
@@ -1374,10 +1377,10 @@ their models). `tests.real_programs` repeats it row by row; the letters are the 
 | Claim | Row |
 |---|---|
 | Both start programs that a project's own files name, before any message. With the settings in §3.1 and §3.2 they start none of them and take no permission from the project. | A1, A2 |
-| A Codex edit says for each file what kind of change it is, its text, and where a file moves to. | A3 |
+| A Codex edit says for each file what kind of change it is, its text, and where a file moves to, but not that a file is there already. | A3 |
 | Both open some or all addresses unasked; Claude Code replaces an `@path` in a message by that file; Codex reads connectors unasked. | A4, A8, A9 |
 | Without `--tools` Claude Code has ways to other chats, timers, other worktrees and other modes. | A5 |
-| In its sandbox a command can write to the project's git folder, and make one where there is none. Its own notes, and a sandbox from the user's settings, ask nothing. | A6, A7, A10 |
+| In its sandbox a command can write to the project's git folder, and make one where there is none, and with one setting of the user's to the whole disk. Its own notes, its helpers' notes, `launch.json`, and a sandbox from the user's settings, ask nothing. | A6, A7, A10 |
 | Claude Code reports nothing before its first message, answers `initialize`, `set_permission_mode` and `mcp_reconnect` at once, and calls the mode `manual` `default`. Codex describes its sandbox in several fields. | B1, B2 |
 | Neither keeps a conversation that had no message, and both say so when one is gone. A long one comes back in one line, unless Codex is asked to leave the turns out. | B4, B5 |
 | Claude Code says at once that it has a message and that it begins with it, and replays it only with the model's first words. | C1 |
@@ -1385,14 +1388,13 @@ their models). `tests.real_programs` repeats it row by row; the letters are the 
 | Codex asks for each of the room's tools with `auto`, and for none with `approve`. Two requests for one command differ in three labels. | C3, C4 |
 | Both can go on by themselves without end. An interrupt of Codex leaves its commands and helpers running. | C7, C8 |
 | Claude Code asks its host for network and for answers to tool servers, and waits for ever. | C9 |
-| `SIGINT` and `--resume` lose nothing, and a message that waited is taken up after them. | C1 |
+| `SIGINT` and `--resume` lose nothing, and a message that waited is taken up after them (tried by hand, not part of that test). | C1 |
 
 **Read in vendor documentation only** (fetched 2026-12-15):
 
-- Claude Code: the permission-prompt return contract; permission evaluation order; MCP timeouts;
-  Keychain entries keyed to `CLAUDE_CONFIG_DIR`; `showThinkingSummaries`; session resume; the
-  legal and compliance wording. Source: `code.claude.com/docs`.
-- Codex: the meaning of `on-request`; `approvals_reviewer`; MCP approval modes; keyring keyed to
+- Claude Code: permission evaluation order; Keychain entries keyed to `CLAUDE_CONFIG_DIR`;
+  `showThinkingSummaries`; the legal and compliance wording. Source: `code.claude.com/docs`.
+- Codex: the meaning of `on-request`; `approvals_reviewer`; keyring keyed to
   `CODEX_HOME`; Seatbelt sandbox behaviour; removal of `codex mcp-server`; the app-server
   authentication policy. Source: `learn.chatgpt.com/docs` and the `openai/codex` repository.
 - Antigravity: all of §3.3, the single-account limitation, MCP configuration, permission modes,

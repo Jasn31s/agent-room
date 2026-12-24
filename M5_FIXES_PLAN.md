@@ -1,7 +1,7 @@
 # M5 fixes: what has to change before the first real chat
 
-Status: accepted on 2026-12-24, not built yet. For M4's code at `3166b0b`. Until it is built and checked, no real Claude or Codex
-may be started in Agent Room, except offline in the test of D3.
+Status: accepted and built on 2026-12-24 ([M5_FIXES_IMPLEMENTATION.md](M5_FIXES_IMPLEMENTATION.md)), on M4's code at `3166b0b`. Until
+that is checked too, no real Claude or Codex may be started in Agent Room, except offline in the test of D3.
 
 ## In short
 

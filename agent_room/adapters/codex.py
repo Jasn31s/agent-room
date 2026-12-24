@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 import sys
 from pathlib import Path
@@ -67,8 +68,10 @@ class CodexAdapter:
         await self.rpc.notify("initialized")
         policy = {"cwd": self.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode],
                   "developerInstructions": ROOM_INSTRUCTIONS,
-                  "config": {"features": {"apps": False, "goals": False},  # no connectors of the user's ChatGPT account, and no
-                             "agents": {"enabled": False},  # turns that nobody asked for; no helpers, which go on after an interrupt
+                  "config": {"features": {"apps": False,  # no connectors of the user's ChatGPT account
+                                          "goals": False,  # no turns that nobody asked for
+                                          "multi_agent_v2": False},  # no helpers: they go on after an interrupt
+                             "agents": {"enabled": False},  # this too, for each of the two brings them
                              "web_search": "cached",  # OpenAI's own copy of the web; "live" opens any address, unasked
                              "sandbox_workspace_write": {"network_access": False, "writable_roots": [],
                                                          "exclude_tmpdir_env_var": False, "exclude_slash_tmp": False},
@@ -228,7 +231,10 @@ class CodexAdapter:
             for c in changes:
                 kind = c["kind"] if isinstance(c.get("kind"), dict) else {}
                 for path in (c.get("path"), *filter(None, [kind.get("move_path")])):  # a file that moves has two places
-                    allowed = allowed and await self._ask("fileChange", {"path": path, "change": kind.get("type"), "diff": c.get("diff")})
+                    change, new = kind.get("type"), kind.get("type") == "add" or path == kind.get("move_path")
+                    if new and isinstance(path, str) and os.path.lexists(os.path.join(self.cwd, path)):
+                        change = "replace"  # Codex does not say that a file is there already, and that its text is lost
+                    allowed = allowed and await self._ask("fileChange", {"path": path, "change": change, "diff": c.get("diff")})
             return {"decision": "accept" if allowed else "decline"}
         if method == "item/permissions/requestApproval":  # never granted in V1 (§9): recorded, then an empty grant
             await self._ask(method, {k: v for k, v in params.items() if k not in IDS})

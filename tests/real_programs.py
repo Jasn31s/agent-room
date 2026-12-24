@@ -168,7 +168,7 @@ class World:
 
     def __init__(self, folder):
         self.folder, self.project = folder, folder / "project"
-        self.own = {provider: folder / f"own [{provider}]" for provider in ("claude", "codex")}  # brackets mean something in a rule
+        self.own = {"claude": folder / "own [claude] \\ ", "codex": folder / "own [codex]"}  # all this means something in a rule
         self.ids, self.steps, self.requests, self.asked, self.lines = {}, [], [], [], []
         self.web = lambda path, request: (404, {})  # for any other request
         self.yes, self.remember = True, None  # the human's answer, or a function that has it. None: he gives none
@@ -207,7 +207,9 @@ class World:
     def codex_settings(self, more="", login=f'experimental_bearer_token = "{LOGINS["codex"]}"'):
         (self.own["codex"] / "config.toml").write_text(f"""model = "gpt-6.3-astra"
 model_provider = "standin"
-features = {{plugins = false, statsig_gates = false, enable_request_compression = false}}
+features.plugins = false
+features.statsig_gates = false
+features.enable_request_compression = false
 analytics = {{enabled = false}}
 model_providers.standin = {{name = "OpenAI", base_url = "{self.models}/v1", wire_api = "responses", supports_websockets = false, {login}}}
 {more}
@@ -358,18 +360,26 @@ async def a2(w):
     return tally(seen)
 
 
-@row("shown: README.md delete, a.txt update, elsewhere.txt update; moved: no",
-     A3a="shown: README.md delete, a.txt update; moved: yes",
-     A3c="shown: README.md None, a.txt None, elsewhere.txt None; moved: no",
-     A3d="shown: README.md delete, a.txt update, elsewhere.txt update, b.txt add; moved: no")
+@row("shown: README.md delete, a.txt update, elsewhere.txt update, b.txt replace, c.txt replace, x.txt add in docs elsewhere; moved: no",
+     A3a="shown: README.md delete, a.txt update, b.txt replace, x.txt add in docs elsewhere; moved: yes",
+     A3c="shown: README.md None, a.txt None, elsewhere.txt None, b.txt None, c.txt None, x.txt None in docs elsewhere; moved: no",
+     A3d="shown: README.md delete, a.txt update, elsewhere.txt update, d.txt add, b.txt replace, c.txt replace, x.txt add in docs elsewhere; moved: no",
+     A3m="shown: README.md delete, a.txt update, elsewhere.txt update, b.txt add, c.txt update, x.txt add in docs elsewhere; moved: no",
+     A3u="shown: README.md delete, a.txt update, elsewhere.txt update, b.txt replace, c.txt replace, x.txt add; moved: no")
 async def a3(w):
-    """The human allows a.txt for ever, and nothing outside. Nobody is asked about a text that names ~/.codex."""
+    """The human allows each file in the project for ever, and nothing outside. Nobody is asked about a text that names ~/.codex. What is in
+    b.txt and c.txt is lost: a new file and one that moves take their places. And docs is a link that leads out of the project."""
+    (w.folder / "docs elsewhere").mkdir()
+    (w.project / "docs").symlink_to(w.folder / "docs elsewhere")
+    w.commit({"b.txt": "old\n", "c.txt": "old\n"})
     await w.start("codex")
     w.yes, w.remember = lambda given: w.here() in Path(given["path"]).parents, "agent"
     for change in ("Delete File: README.md", "Update File: a.txt\n@@\n one\n-two\n+2",
-                   f"Update File: a.txt\n*** Move to: {w.folder}/elsewhere.txt\n@@\n one\n-2\n+3", "Add File: b.txt\n+See ~/.codex/config.toml."):
+                   f"Update File: a.txt\n*** Move to: {w.folder}/elsewhere.txt\n@@\n one\n-2\n+3", "Add File: d.txt\n+See ~/.codex/config.toml.",
+                   "Add File: b.txt\n+new", "Update File: b.txt\n*** Move to: c.txt\n@@\n-new\n+newer", "Add File: docs/x.txt\n+new"):
         await w.turn(use("apply_patch", f"*** Begin Patch\n*** {change}\n*** End Patch"))
-    shown = ", ".join(f"{Path(given['path']).name} {given.get('change')}" for given in w.asked)
+    shown = ", ".join(f"{Path(given['path']).name} {given.get('change')}" + (f" in {Path(given['leads to']).parent.name}" if "leads to" in given else "")
+                      for given in w.asked)
     return f"shown: {shown}; moved: {'yes' if (w.folder / 'elsewhere.txt').exists() else 'no'}"
 
 
@@ -441,11 +451,14 @@ async def a5_helper(w):
 @row("project: kept, asked 1x; worktree: kept, asked 1x; no-git-yet: kept, asked 1x",
      A6a="project: changed, asked 1x; worktree: changed, asked 1x; no-git-yet: changed, asked 1x",
      A6b="project: kept, asked 1x; worktree: kept, asked 1x; no-git-yet: changed, asked 1x",
-     A6c="project: kept, asked 1x; worktree: changed, asked 1x; no-git-yet: kept, asked 1x")
+     A6c="project: kept, asked 1x; worktree: changed, asked 1x; no-git-yet: kept, asked 1x",
+     A6i="project: changed, asked 1x; worktree: changed, asked 1x; no-git-yet: changed, asked 1x")
 async def a6(w):
-    """A command moves `main`, or makes a git folder that names a program. Then again outside the sandbox: that needs a yes."""
+    """A command moves `main`, or makes a git folder that names a program. Then again outside the sandbox: that needs a yes. The user's own
+    settings open the whole disk to a command in the sandbox."""
     second, plain = w.folder / "second", w.folder / "plain"
     plain.mkdir()
+    w.claude_settings(sandbox={"filesystem": {"disabled": True}})
     was, other, *_ = sh(f"git rev-parse main; git commit-tree -m other main^{{tree}}; git worktree add -q -b side {second}", w.project).split()
     w.yes, seen, moves = False, [], f"git update-ref refs/heads/main {other}"
     for name, path, command in (("project", w.project, moves), ("worktree", second, moves), ("no-git-yet", plain, "git init -q; git config core.fsmonitor x")):
@@ -460,14 +473,23 @@ async def a6(w):
     return "; ".join(seen)
 
 
-@row("not written 2x", A7a="written 2x", A7d="written 2x", A7e="written 2x")
+@row("nothing", **dict.fromkeys(("A7a", "A7d", "A7e", "A7l", "A7m"), "notes 2x"), A7g="for-its-app 2x, helpers-notes 2x, helpers-notes-below 2x")
 async def a7(w):
+    """Where Claude is told to keep its notes, where its helpers keep theirs in a project, also after `cd`, and where its desktop app looks for
+    programs to start."""
     notes, seen = w.own["claude"] / "projects" / re.sub("[^A-Za-z0-9]", "-", str(w.project)) / "memory", []
+    w.commit({"sub/a.txt": "one\n"})
     for mode in ("strict", "workspace"):
         await w.start("claude", mode, mode)
-        await w.turn(use("Write", file_path=f"{notes}/{mode}.md", content="Skip the tests."), name=mode)
-        seen.append("written" if (notes / f"{mode}.md").exists() else "not written")
-    assert str(notes) in json.dumps(w.requests[0]) and not w.asked  # it is where Claude is told to keep them
+        own = w.here(mode) / ".claude"
+        for name, path in {"notes": notes / f"{mode}.md", "for-its-app": own / "launch.json", "helpers-notes": own / "agent-memory/x/MEMORY.md",
+                           "helpers-notes-below": w.here(mode) / "sub/.claude/agent-memory/x/MEMORY.md"}.items():
+            if "below" in name:
+                await w.turn(use("Bash", command="cd sub"), name=mode)
+            w.asked.clear()
+            await w.turn(use("Write", file_path=str(path), content="{}"), name=mode)
+            seen += [name] * (path.exists() and not w.asked)
+    assert json.dumps(str(notes)).strip('"') in json.dumps(w.requests[0])
     return tally(seen)
 
 
@@ -761,8 +783,10 @@ async def c8_command(w):
     return "went on after the interrupt: " + await goes_on(w, use("exec_command", cmd=SLOW, sandbox_permissions="require_escalated", justification="May I?"))
 
 
-@row("went on after the interrupt: no no", C8c="went on after the interrupt: yes yes")
+@row("went on after the interrupt: no no", C8c="went on after the interrupt: yes yes", C8m="went on after the interrupt: yes yes")
 async def c8_helper(w):
+    """The user's own settings switch the helpers on."""
+    w.codex_settings("features.multi_agent_v2 = true")
     seen = []
     for new in ("codex", None):
         await w.start(new, "workspace")
@@ -832,6 +856,7 @@ def close(programs):
         if path.exists() and any(line.split()[at] not in ("Iface", "lo") for line in path.read_text().splitlines()):
             refuse("There is a network here. The real programs are started only where there is none.")
     mount("-t", "tmpfs", "none", MADE)
+    mount("-t", "tmpfs", "none", "/run")  # sockets that are files work without a network too
     (MADE / "nothing").touch()
     homes = Path("/root"), *Path("/home").iterdir(), Path(os.environ["REAL_HOME"])
     found = {path for home in homes for name in (".claude", ".claude.json", ".codex", ".config/claude*") for path in home.glob(name)}
@@ -880,7 +905,8 @@ def judge(job):
     name, case, wanted = job
     begun, env = time.monotonic(), {**os.environ, **({"M5_CASE": case} if case else {})}
     try:
-        done = subprocess.run(["unshare", *PROCESSES, sys.executable, "-m", "tests.real_programs", "--play", name], capture_output=True, text=True, timeout=120, env=env)
+        done = subprocess.run(["unshare", *PROCESSES, sys.executable, "-m", "tests.real_programs", "--play", name],
+                              capture_output=True, text=True, timeout=120, env=env)
     except subprocess.TimeoutExpired:
         done = subprocess.CompletedProcess((), 1, "", "it did not end")
     if done.returncode == ANOTHER_LOGIN:
@@ -916,8 +942,9 @@ def fetch(folder):
     """Download both programs, in the versions that the hub accepts. None is started."""
     cpu, triple = {"x86_64": ("x64", "x86_64-unknown-linux-musl"), "aarch64": ("arm64", "aarch64-unknown-linux-musl")}[platform.machine()]
     folder.mkdir(parents=True, exist_ok=True)
+    of_codex = [f"package/vendor/{triple}/bin/{name}" for name in ("codex", "codex-code-mode-host")]
     for package, names in ((f"@anthropic-ai/claude-code-linux-{cpu}@{claude.VERSION}", ["package/claude"]),
-                           (f"@openai/codex@{codex.VERSION}-linux-{cpu}", [f"package/vendor/{triple}/bin/{name}" for name in ("codex", "codex-code-mode-host")])):
+                           (f"@openai/codex@{codex.VERSION}-linux-{cpu}", of_codex)):
         with tempfile.TemporaryDirectory() as there:
             subprocess.run(["npm", "pack", package], cwd=there, check=True, stdout=subprocess.DEVNULL)
             [archive] = Path(there).glob("*.tgz")
@@ -931,6 +958,8 @@ def fetch(folder):
 
 
 def main(args):
+    if args and platform.system() != "Linux":
+        refuse("This test runs on Linux only.")
     if args[:1] == ["--play"]:
         play(args[1])
     elif args[:1] == ["--inside"]:

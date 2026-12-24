@@ -1501,17 +1501,22 @@ class Hub:
         named = re.compile("(?:" + "|".join(map(re.escape, needles)) + r")(?![\w-])")  # not a longer name
         return any(named.search(_SLASHES.sub("/", _norm(text))) for text in _strings(tool_input))
 
-    def _leads_to_protected(self, a, tool, tool_input):
-        """Whether the path a file tool is given leads there from the agent's worktree, through `..` or a symbolic link.
-
-        Judged twice, because tools differ: with `..` shortened in the text, and as the file system resolves it.
-        shortcut: a path only. A search pattern, and a search of a folder above, still reach the human.
-        """
+    def _leads(self, a, tool, tool_input):
+        """Where the path a file tool is given leads from the agent's folder: with `..` shortened in the text, and as the file
+        system resolves it, through symbolic links. Both, because tools differ. Nothing if it is given no path."""
         path = tool_input.get(ACTIONS[tool][1] or "path")
         if not isinstance(path, str):
-            return False
-        path = os.path.join(a["worktree_path"], os.path.expanduser(path))
-        return self._touches_protected([os.path.normpath(path), os.path.realpath(path)])
+            return []
+        path = os.path.join(self._workdir(a), os.path.expanduser(path))
+        return [os.path.normpath(path), os.path.realpath(path)]
+
+    def _leads_to_protected(self, a, tool, tool_input):
+        """Whether the path a file tool is given leads there from the agent's folder, through `..` or a symbolic link.
+
+        In a room on such a folder itself every path would, so there the human decides.
+        shortcut: a path only. A search pattern, and a search of a folder above, still reach the human.
+        """
+        return not self._touches_protected([self._workdir(a)]) and self._touches_protected(self._leads(a, tool, tool_input))
 
     def _decide_by_rule(self, a, action, tool, subject, tool_input):
         """(allowed, reason, decided_by) without the human, or None when only the human can decide.
@@ -1523,7 +1528,7 @@ class Hub:
             return False, "read-only agents cannot change files", "builtin"
         if self._touches_protected(tool_input):
             return False, "touches Agent Room or provider credential storage", "builtin"
-        if a["worktree_path"] and action in ("file_change", "file_read") and self._leads_to_protected(a, tool, tool_input):
+        if action in ("file_change", "file_read") and self._leads_to_protected(a, tool, tool_input):
             return False, "touches Agent Room or provider credential storage", "builtin"
         rule = self.db.execute(
             "SELECT id, decision FROM permission_rules WHERE tool=? AND subject=? AND (scope='global' "
@@ -1564,6 +1569,8 @@ class Hub:
                 problem = "the agent has no verified launch"
             elif launch.interrupting:
                 problem = INTERRUPTED
+            if not problem and action in ("file_change", "file_read") and len(set(places := self._leads(a, tool, tool_input))) > 1:
+                clean["leads to"] = scrub(places[1])  # a link of the project's may take an edit out of it: the human sees where
             rid = self._write(
                 "INSERT INTO permission_requests(agent_id, tool, subject, input_json) VALUES (?,?,?,?)",
                 (agent_id, scrub(str(tool))[:128], "" if problem else subject, json.dumps(clean))).lastrowid

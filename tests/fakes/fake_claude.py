@@ -45,20 +45,21 @@ def forbidden(value):
     return None
 
 
-def named(pattern, text):
-    """Whether a folder that a rule names is in a text. The name is a pattern: [ab] is one letter, * and ? are any. A backslash before
-    one of these makes it itself."""
-    any_ = {"*": "[^/]*", "?": "[^/]"}
-    parts = (re.escape(p[1:]) if p[0] == "\\" and p[1:] else p if len(p) > 2 else any_.get(p, re.escape(p)) for p in re.findall(r"\\.|\[[^]]+\]|.", pattern))
-    return re.search("".join(parts) + "/", text) is not None
+def pattern(path):
+    """The path of a rule as a regular expression. /**/ is any folders or none, * and ? are any, [ab] is one letter, and a backslash
+    makes each of these itself. It reads a backslash twice, and drops spaces at the end of the folder unless they have one."""
+    path = re.sub(r"(?<!\\) +(?=/\*\*$)", "", path.replace("\\\\", "\\"))
+    any_ = {"/**/": "/(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+    return "".join(re.escape(p[1]) if p[0] == "\\" and p[1:] else p if p[0] == "[" and p[1:] else any_.get(p, re.escape(p))
+                   for p in re.findall(r"\\.|/\*\*/|\*\*|\[[^]]+\]|.", path))
 
 
 def covers(rule, tool, given):
     """Whether a permission rule is about this use of a tool. One that is spelled otherwise covers nothing, and nobody is told."""
     name, _, inside = rule.removesuffix(")").partition("(")
     if name == "Edit":  # about whatever writes a file. An absolute path begins with two slashes
-        folder = re.fullmatch(r"/(/.+)/\*\*", inside)
-        return bool(folder) and tool in (*EDITS, "Bash") and named(folder[1], json.dumps(given))
+        match, where = (re.fullmatch, given.get("file_path", "")) if tool in EDITS else (re.search, given["command"] if tool == "Bash" else "")
+        return inside.startswith("//") and match(pattern(inside[1:]), where) is not None
     if name == "Agent":
         return tool in ("Agent", "Task") and inside.removesuffix(":*") in given
     if name == "Bash":
@@ -161,7 +162,8 @@ class Claude(Fake):
         """What becomes of a use of a tool: gone, denied, asks, boxed (it runs in the sandbox) or runs."""
         offered = self.flag("--tools", tool).replace("Task", "Task,Agent").split(",")
         covered = lambda kind: any(covers(rule, tool, given) for s in self.settings for rule in s.get("permissions", {}).get(kind, []))
-        path, notes = given.get("file_path", ""), f"{CONFIG}/projects/"  # there it keeps notes for later chats
+        path, notes = given.get("file_path", ""), f"{CONFIG}/projects/"  # there it keeps notes for later chats. In a project:
+        own = re.search(r"/\.claude/(agent-memory/|agent-memory-local/|launch\.json$)", path)  # its helpers' notes, and its desktop app's file
         if tool not in offered or tool in self.flag("--disallowedTools", "").split(","):
             return "gone"
         if covered("deny"):
@@ -173,7 +175,7 @@ class Claude(Fake):
                 return "asks"  # it may always ask to run a command outside its sandbox, unless that is forbidden
             if self.setting("sandbox", "autoAllowBashIfSandboxed"):
                 return "boxed"
-        if covered("allow") or tool in FREE or tool in (*EDITS, "Bash") and notes in json.dumps(given) \
+        if covered("allow") or tool in FREE or own or tool in (*EDITS, "Bash") and notes in json.dumps(given) \
                 or given.get("url", "").startswith(DOCUMENTATION) \
                 or tool in EDITS and self.flag("--permission-mode") == "acceptEdits" and path.startswith(f"{os.getcwd()}/"):
             return "runs"
@@ -204,7 +206,8 @@ class Claude(Fake):
 
     def does(self, tool, given, boxed):
         if tool == "Bash":
-            return self.runs(given["command"], self.setting("sandbox", "filesystem", "denyWrite") or [] if boxed else [])
+            open_ = not boxed or self.setting("sandbox", "filesystem", "disabled")  # then what it closes is open too
+            return self.runs(given["command"], [] if open_ else self.setting("sandbox", "filesystem", "denyWrite") or [])
         if tool in EDITS:
             Path(given["file_path"]).parent.mkdir(parents=True, exist_ok=True)
             Path(given["file_path"]).write_text(given["content"])

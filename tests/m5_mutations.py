@@ -22,9 +22,10 @@ from . import m4_mutations, remediation_mutations as catalogue
 
 SUITE_TIMEOUT = 300  # seconds
 SETTINGS = '"--setting-sources", "user",'
-WRITTEN = "json.dumps(settings(mode, closed, str(git)))"
+WRITTEN = "json.dumps(settings(mode, closed, here, str(git)))"
 CLOSED = 'closed = self.run.parents[1], self.config_dir or self.run / "config"'
-GIT = '_git_dirs(self.repository)[1] if self.repository else Path(self.cwd).resolve() / ".git"'
+GIT = '_git_dirs(self.repository)[1] if self.repository else here / ".git"'
+UNASKED = '*(f"Edit(/{_literal(here)}/**/.claude/{name})" for name in UNASKED), '
 WORKSPACE = 'if mode == "workspace":\n        s["sandbox"]'
 BRIEFING = '"--append-system-prompt", ROOM_INSTRUCTIONS]'
 CHECK = 'if message.get("permissionMode") != REPORTED[PERMISSION_MODE[self.mode]]:'
@@ -43,9 +44,21 @@ INTERRUPT = ('await asyncio.wait_for(self.rpc.call("turn/interrupt", {"threadId"
 
 def once(change):
     """The settings for Claude, with this change as soon as a chat goes on. `change` is about s."""
-    return f"json.dumps((lambda s: {change} if resume_id else s)(settings(mode, closed, str(git))))"
+    return f"json.dumps((lambda s: {change} if resume_id else s)(settings(mode, closed, here, str(git))))"
 
 
+def unless(where, change):
+    """The settings for Claude, with this change unless `where` holds."""
+    return f"json.dumps((lambda s: s if {where} else {change})(settings(mode, closed, here, str(git))))"
+
+
+NO_QUESTION = 's | {"permissions": {**s["permissions"], "ask": []}}'
+VISITORS = '{k: v for k, v in s.items() if k != "crossSessionInbound"}'
+NO_SANDBOX = 's | ({"sandbox": {}} if mode != "workspace" else {})'
+KEPT = 'await self.emit({"type": "session", "session_id": message["session_id"]})'
+QUEUED = ("            async with asyncio.timeout(self.ACK_TIMEOUT):  # it says that at once\n"
+          "                await self.child.send(line)\n                await queued.wait()\n")
+GAVE_UP = "        except TimeoutError:\n            pass\n"
 CASES = [
     # A: what happens without the human's yes
     ("A1a", "adapters.claude", SETTINGS, ""),
@@ -59,6 +72,7 @@ CASES = [
     ("A1i", "adapters.claude", SETTINGS, f"*(({SETTINGS}) if mode == 'strict' else ()),"),
     ("A1j", "adapters.claude", SETTINGS, f'{SETTINGS} "--setting-sources", "user,project,local",'),
     ("A1k", "adapters.claude", '"--mcp-config", str(mcp),', '"--mcp-config", str(mcp), ".mcp.json",'),
+    ("A1l", "adapters.claude", SETTINGS, f"*(({SETTINGS}) if self.config_dir or self.repository else ()),"),
     ("A2a", "adapters.codex", f'"app-server", {UNTRUSTED}', '"app-server"]'),
     ("A2b", "adapters.codex", MARKS, "(real,)"),
     ("A2c", "adapters.codex", MARKS, "real.parents"),
@@ -72,9 +86,10 @@ CASES = [
     ("A2k", "adapters.codex", MARKS, "(real, *real.parents[:-1])"),
     ("A2l", "adapters.codex", MARKS, '(real, *(p for p in real.parents if (p / ".git").exists()))'),
     ("A2m", "adapters.codex", """'={trust_level="untrusted"}'""", """'={trust_level="unknown"}'"""),
+    ("A2n", "adapters.codex", UNTRUSTED, '*(("-c", untrusted(self.cwd)) if self.config_dir else ())]'),
     ("A3a", "adapters.codex", MOVES, '(c.get("path"),)'),
     ("A3b", "adapters.codex", MOVES, '(kind.get("move_path") or c.get("path"),)'),
-    ("A3c", "adapters.codex", '"change": kind.get("type"), ', ""),
+    ("A3c", "adapters.codex", '"change": change, ', ""),
     ("A3d", "adapters.codex", ', "diff": c.get("diff")}', "}"),
     ("A3e", "adapters.codex", "for c in changes:\n", "for c in changes[:1]:\n"),
     ("A3f", "adapters.codex", "for c in changes:\n", "for c in changes[:3]:\n"),
@@ -82,15 +97,29 @@ CASES = [
     ("A3h", "adapters.codex", "allowed = bool(changes)", "allowed = True"),
     ("A3i", "adapters.codex", '"diff": c.get("diff")}', '"diff": (c.get("diff") or "")[:50_000]}'),
     ("A3j", "adapters.codex", '"diff": c.get("diff")}', '"diff": c.get("diff") if self.mode == "strict" else None}'),
-    ("A3k", "adapters.codex", '"change": kind.get("type"), ', '"change": kind.get("type") if self.mode == "strict" else None, '),
+    ("A3k", "adapters.codex", '"change": change, ', '"change": change if self.mode == "strict" else None, '),
     ("A3l", "adapters.codex", MOVES, MOVES.replace('kind.get("move_path")', 'kind.get("move_path") if self.mode == "strict" else None')),
+    ("A3m", "adapters.codex", 'change = "replace"', "pass"),  # nothing of the file that is lost
+    ("A3n", "adapters.codex", 'kind.get("type") == "add" or path == kind.get("move_path")', 'kind.get("type") == "add"'),
+    ("A3o", "adapters.codex", 'kind.get("type") == "add" or path == kind.get("move_path")', 'path == kind.get("move_path")'),
+    ("A3p", "adapters.codex", "if new and isinstance(path, str) and", 'if self.mode == "strict" and new and isinstance(path, str) and'),
+    ("A3q", "hub", 'if action in ("file_change", "file_read") and self._leads', 'if a["worktree_path"] and action in ("file_change", "file_read") and self._leads'),
+    ("A3r", "adapters.codex", '"change": change, ', '"change": change if not self.finished else "update", '),  # from the second turn on
+    ("A3s", "adapters.codex", '"diff": c.get("diff")}', '"diff": c.get("diff") if not self.finished else None}'),
+    ("A3t", "adapters.codex", MOVES, MOVES.replace('kind.get("move_path")', 'kind.get("move_path") if not self.finished else None')),
+    ("A3u", "hub", "len(set(places := self._leads(a, tool, tool_input))) > 1", "False"),  # the human sees only its name in the project
+    ("A3v", "hub", 'if not problem and action in ("file_change", "file_read") and', 'if not problem and tool == "fileChange" and'),
+    ("A3w", "hub", 'if not problem and action in ("file_change", "file_read") and', 'if not problem and action == "file_change" and a["worktree_path"] and'),
     ("A4a", "adapters.claude", '"ask": ["WebFetch"]', '"ask": []'),
     ("A4b", "adapters.codex", '"web_search": "cached",', ""),
     ("A4c", "adapters.claude", '"ask": ["WebFetch"]', '"ask": ["WebFetch(domain:docs.python.org)"]'),
-    ("A4d", "adapters.claude", WRITTEN, once('s | {"permissions": {**s["permissions"], "ask": []}}')),
+    ("A4d", "adapters.claude", WRITTEN, once(NO_QUESTION)),
     ("A4e", "adapters.codex", '"web_search": "cached",', '**({"web_search": "cached"} if mode == "strict" else {}),'),
     ("A4f", "adapters.codex", '"web_search": "cached",', '"web_search": "cache",'),
     ("A4g", "adapters.codex", '"web_search": "cached",', '"web_search": "disabled",'),
+    ("A4h", "adapters.claude", WRITTEN, unless("self.config_dir", NO_QUESTION)),
+    ("A4i", "adapters.claude", WRITTEN, unless("self.repository", NO_QUESTION)),
+    ("A4j", "adapters.codex", '"web_search": "cached",', '**({"web_search": "cached"} if self.config_dir else {}),'),
     ("A5a", "adapters.claude", '"--tools", tools(mode), ', ""),
     ("A5b", "adapters.claude", '"Skill", "ToolSearch")', '"Skill", "ToolSearch", "SendMessage")'),
     ("A5c", "adapters.claude", ' if mode != "read-only" or t not in EDIT_TOOLS', ""),
@@ -98,38 +127,62 @@ CASES = [
     ("A5e", "adapters.claude", '"crossSessionInbound": "refuse",', ""),
     ("A5f", "adapters.claude", ', "Agent(isolation:*)"]', "]"),
     ("A5g", "adapters.claude", '"--tools", tools(mode), ', '*(("--tools", tools(mode)) if not resume_id else ()), '),
-    ("A5h", "adapters.claude", WRITTEN, once('{k: v for k, v in s.items() if k != "crossSessionInbound"}')),
+    ("A5h", "adapters.claude", WRITTEN, once(VISITORS)),
     ("A5i", "adapters.claude", WRITTEN, once('s | {"permissions": {**s["permissions"], "deny": s["permissions"]["deny"][:-1]}}')),
     ("A5j", "adapters.claude", '"Agent(isolation:*)"', '"Agent(isolation:worktree)"'),
     ("A5k", "adapters.claude", '"hooks": {"WorktreeCreate": [{"hooks": [{"type": "command", "command": "false"}]}]},', ""),
     ("A5l", "adapters.claude", WRITTEN, once('s | {"hooks": {}}')),
-    ("A6a", "adapters.claude", ', "filesystem": {"denyWrite": [git]}', ""),
+    ("A5m", "adapters.claude", '"--tools", tools(mode), ', '*(("--tools", tools(mode)) if self.config_dir else ()), '),
+    ("A5n", "adapters.claude", '"--tools", tools(mode), ', '*(("--tools", tools(mode)) if self.repository else ()), '),
+    ("A5o", "adapters.claude", WRITTEN, unless("self.config_dir", VISITORS)),
+    ("A5p", "adapters.claude", WRITTEN, unless("self.repository", VISITORS)),
+    ("A6a", "adapters.claude", ', "filesystem": {"disabled": False, "denyWrite": [git]}', ""),
     ("A6b", "adapters.claude", GIT, '_git_dirs(self.repository)[1] if self.repository else "/nowhere"'),
     ("A6c", "adapters.claude", GIT, GIT.replace("[1]", "[0]")),
-    ("A6d", "adapters.claude", GIT, 'Path(self.cwd).resolve() / ".git"'),
-    ("A6e", "adapters.claude", GIT, GIT.replace(".resolve()", "")),
+    ("A6d", "adapters.claude", GIT, 'here / ".git"'),
+    ("A6e", "adapters.claude", GIT, GIT.replace("here", "Path(self.cwd)")),
     ("A6f", "adapters.claude", WRITTEN, once('s | {"sandbox": {k: v for k, v in s["sandbox"].items() if k != "filesystem"}}')),
-    ("A6g", "adapters.claude", '"filesystem": {"denyWrite": [git]}', '"filesystem": {"denyWrite": [git]}, "allowUnsandboxedCommands": False'),
+    ("A6g", "adapters.claude", '"denyWrite": [git]}', '"denyWrite": [git]}, "allowUnsandboxedCommands": False'),
+    ("A6h", "adapters.claude", GIT, GIT.replace("_git_dirs(self.repository)[1] if", """(_git_dirs(self.repository)[1]
+               if (Path(self.repository) / ".git").is_file() else Path(self.repository) / ".git") if""")),  # by the path of a link
+    ("A6i", "adapters.claude", '"disabled": False, ', ""),  # a setting of the user's own opens it again
+    ("A6j", "adapters.claude", WRITTEN, once('s | {"sandbox": {**s["sandbox"], "filesystem": {"denyWrite": [str(git)]}}} if mode == "workspace" else s')),
+    ("A6k", "adapters.claude", GIT, GIT.replace("_git_dirs(self.repository)[1] if", """(_git_dirs(self.repository)[1]
+               if (Path(self.repository) / ".git").is_dir() or "/worktrees/" in (Path(self.repository) / ".git").read_text() else here / ".git") if""")),
     ("A7a", "adapters.claude", CLOSED, "closed = self.run.parents[1],"),
     ("A7b", "adapters.claude", CLOSED, 'closed = self.config_dir or self.run / "config",'),
     ("A7c", "adapters.claude", CLOSED, "closed = self.run.parents[1], self.config_dir"),
-    ("A7d", "adapters.claude", 'f"Edit(/{folder}/**)"', 'f"Edit({folder}/**)"'),  # one slash
-    ("A7e", "adapters.claude", "for folder in literal)", "for folder in closed)"),
+    ("A7d", "adapters.claude", 'f"Edit(/{_literal(folder)}/**)"', 'f"Edit({_literal(folder)}/**)"'),  # one slash
+    ("A7e", "adapters.claude", 'f"Edit(/{_literal(folder)}/**)"', 'f"Edit(/{folder}/**)"'),
     ("A7f", "adapters.claude", WRITTEN, once('s | {"permissions": {**s["permissions"], "deny": s["permissions"]["deny"][2:]}}')),
+    ("A7g", "adapters.claude", UNASKED, ""),
+    ("A7h", "adapters.claude", UNASKED, UNASKED.replace("/**/", "/")),  # not in a subfolder
+    ("A7i", "adapters.claude", ', "launch.json")', ")"),
+    ("A7j", "adapters.claude", WRITTEN, once('s | {"permissions": {**s["permissions"], "deny": [s["permissions"]["deny"][n] for n in (0, 1, -1)]}}')),
+    ("A7k", "adapters.claude", CLOSED, f'{CLOSED} if self.repository else self.run / "config"'),
+    ("A7l", "adapters.claude", '"\\\\" * 4', '"\\\\" * 2'),
+    ("A7m", "adapters.claude", "[][*?! ]", "[][*?!]"),
+    ("A7n", "adapters.claude", CLOSED, f'closed = ({CLOSED.removeprefix("closed = ")}) if self.repository else ()'),
     ("A8a", "adapters.claude", '"client_composed": True}', "}"),
     ("A8b", "adapters.claude", '"client_composed": True}', '"client_composed": steer}'),
     ("A8c", "adapters.claude", '"client_composed": True}', '"client_composed": not steer}'),
     ("A8d", "adapters.claude", '"client_composed": True}', '"client_composed": "--resume" not in self.child.argv}'),
     ("A8e", "adapters.claude", '"client_composed": True}', '"client_composed": self.mode == "strict"}'),
     ("A8f", "adapters.claude", '"client_composed": True}', '"client_composed": \'role="agent"\' in text}'),
-    ("A9a", "adapters.codex", '"apps": False, ', ""),
-    ("A9b", "adapters.codex", '"apps": False, ', '"apps": mode != "strict", '),
-    ("A9c", "adapters.codex", '"apps": False, ', '"apps": 0, '),
+    ("A8g", "adapters.claude", '"client_composed": True}', '"client_composed": bool(self.config_dir)}'),
+    ("A8h", "adapters.claude", '"client_composed": True}', '"client_composed": bool(self.repository)}'),
+    ("A8i", "adapters.claude", '"client_composed": True}', '"client_composed": "<room-message" in text}'),
+    ("A9a", "adapters.codex", '"apps": False,', ""),
+    ("A9b", "adapters.codex", '"apps": False,', '"apps": mode != "strict",'),
+    ("A9c", "adapters.codex", '"apps": False,', '"apps": 0,'),
+    ("A9d", "adapters.codex", '"apps": False,', '"apps": not self.config_dir,'),
     ("A10a", "adapters.claude", '"sandbox": {"autoAllowBashIfSandboxed": False},', ""),
     ("A10b", "adapters.claude", WORKSPACE, f'if mode == "strict":\n        del s["sandbox"]\n    {WORKSPACE}'),
     ("A10c", "adapters.claude", WORKSPACE, f'if mode == "read-only":\n        del s["sandbox"]\n    {WORKSPACE}'),
-    ("A10d", "adapters.claude", WRITTEN, once('s | ({"sandbox": {}} if mode != "workspace" else {})')),
+    ("A10d", "adapters.claude", WRITTEN, once(NO_SANDBOX)),
     ("A10e", "adapters.claude", '"sandbox": {"autoAllowBashIfSandboxed": False},', '"sandbox": {"enabled": False},'),
+    ("A10f", "adapters.claude", WRITTEN, unless("self.config_dir", NO_SANDBOX)),
+    ("A10g", "adapters.claude", WRITTEN, unless("self.repository", NO_SANDBOX)),
     # B: every chat starts, and starts again
     ("B1a", "adapters.claude", '_dict(await self._ask_cli("initialize")).get("claude_code_version")', 'await self._ask_cli("initialize") and VERSION'),
     ("B1b", "adapters.claude", '"permissionMode": now,', '"permissionMode": now and REPORTED[PERMISSION_MODE[mode]],'),
@@ -145,6 +198,11 @@ CASES = [
     ("B1l", "adapters.claude", CHECK, CHECK.replace("if ", 'if self.mode != "read-only" and ')),
     ("B1m", "adapters.claude", CHECK, CHECK.replace("if ", 'if message.get("permissionMode") in REPORTED.values() and ')),
     ("B1n", "adapters.claude", CHECK, CHECK.replace("if ", 'if message.get("permissionMode") and ')),
+    ("B1o", "adapters.claude", GAVE_UP, '        except TimeoutError:\n            gate = "connected"\n'),
+    ("B1p", "adapters.claude", GAVE_UP, "        except TimeoutError:\n            now = now or version and REPORTED[PERMISSION_MODE[mode]]\n"),
+    ("B1q", "adapters.claude", CHECK, 'if message.get("permissionMode") not in (REPORTED[PERMISSION_MODE[self.mode]], "plan"):'),
+    ("B1r", "adapters.claude", CHECK, 'if message.get("permissionMode") not in (REPORTED[PERMISSION_MODE[self.mode]], "bypassPermissions"):'),
+    ("B1s", "adapters.claude", CHECK, CHECK.replace("if ", 'if self.mode != "workspace" and ')),
     ("B2a", "adapters.codex", SANDBOX, """"sandbox": json.dumps({k: v for k, v in thread["sandbox"].items() if k in REPORTED[SANDBOX[mode]]}
                                       if isinstance(thread.get("sandbox"), dict) else thread.get("sandbox"), sort_keys=True)}"""),
     ("B2b", "adapters.codex", SANDBOX, """"sandbox": json.dumps(REPORTED[SANDBOX[mode]] if isinstance(thread.get("sandbox"), dict)
@@ -160,6 +218,7 @@ CASES = [
                                       if isinstance(thread.get("sandbox"), dict) else thread.get("sandbox")""")),  # a field that is missing
     ("B2j", "adapters.codex", SANDBOX, SANDBOX.replace('thread.get("sandbox")', """{k: v and not k.startswith("exclude") for k, v in thread["sandbox"].items()}
                                       if isinstance(thread.get("sandbox"), dict) and mode == "workspace" else thread.get("sandbox")""")),
+    ("B2k", "adapters.codex", SANDBOX, SANDBOX.replace('thread.get("sandbox")', 'thread.get("sandbox") if self.config_dir else REPORTED[SANDBOX[mode]]')),
     ("B3a", "adapters.claude", 'VERSION = "2.1.358"', 'VERSION = "2.1.359"'),
     ("B3b", "adapters.codex", 'VERSION = "0.180.0"', 'VERSION = "0.180.1"'),
     ("B3c", "adapters.claude", 'return {"version": version,', 'return {"version": version and VERSION,'),
@@ -167,11 +226,13 @@ CASES = [
     ("B3e", "adapters.claude", 'return {"version": version,', 'return {"version": version and version.split("-")[0],'),
     ("B3f", "adapters.codex", '"version": version and version[1],', '"version": version and version[1].split("+")[0],'),
     ("B3g", "adapters.codex", '"version": version and version[1],', '"version": version and (VERSION if resume_id else version[1]),'),
+    ("B3h", "adapters.claude", 'return {"version": version,', 'return {"version": version if mode == "strict" else version and VERSION,'),
+    ("B3i", "adapters.codex", '"version": version and version[1],', '"version": version and (version[1] if mode == "strict" else VERSION),'),
     ("B4a", "adapters.claude", "        version = now = gate = None\n",
      '        await emit({"type": "session", "session_id": session})\n        version = now = gate = None\n'),
     ("B4b", "adapters.codex", '        agent = hello.get("userAgent")\n',
      '        await emit({"type": "session", "session_id": self.thread_id})\n        agent = hello.get("userAgent")\n'),
-    ("B4c", "adapters.claude", 'await self.emit({"type": "session", "session_id": message["session_id"]})', "pass"),
+    ("B4c", "adapters.claude", KEPT, "pass"),
     ("B4d", "adapters.codex", 'await self.emit({"type": "session", "session_id": self.thread_id})', "pass"),
     ("B4e", "adapters.claude", 'await self.emit({"type": "session", "session_id": None})', "pass"),
     ("B4f", "adapters.codex", 'await emit({"type": "session", "session_id": None})', "pass"),
@@ -186,23 +247,35 @@ CASES = [
      '            await emit({"type": "session", "session_id": self.thread_id})\n        agent = hello.get("userAgent")\n'),
     ("B4n", "adapters.codex", "            self.held = []\n",
      '            self.held = []\n            await self.emit({"type": "session", "session_id": self.thread_id})\n'),  # before Codex has taken the turn
+    ("B4o", "adapters.claude", KEPT, f"self.config_dir and {KEPT}"),
+    ("B4p", "adapters.claude", 'message.get("startup_failure_reason") == "resume_target_not_found"',
+     'self.mode == "strict" and message.get("startup_failure_reason") == "resume_target_not_found"'),
+    ("B4q", "adapters.codex", 'if "no rollout found" in e.message:', 'if "no rollout found" in e.message and mode == "strict":'),
     ("B5a", "adapters.codex", '"excludeTurns": True, ', ""),
     ("B5b", "adapters.codex", '"excludeTurns": True, ', '"excludeTurns": mode == "strict", '),
+    ("B5c", "adapters.codex", '"excludeTurns": True, ', '"excludeTurns": bool(self.config_dir), '),
     # C: a chat that runs keeps running, and ends when it should
     ("C1a", "adapters.claude", STATE, 'message.get("state") == "started"'),
     ("C1b", "adapters.claude", 'if message.get("state") == "started":', f"if {STATE}:"),
     ("C1c", "adapters.claude", BEGUN, BEGUN.replace("begun.set()", "pass")),
     ("C1d", "adapters.claude", "await begun.wait()", "await asyncio.wait_for(begun.wait(), self.ACK_TIMEOUT)"),
     ("C1e", "adapters.claude", "await self.noted.wait()", "pass"),
-    ("C1f", "adapters.claude", "await asyncio.wait_for(queued.wait(), self.ACK_TIMEOUT)", "await queued.wait()"),
+    ("C1f", "adapters.claude", "asyncio.timeout(self.ACK_TIMEOUT)", "asyncio.timeout(None)"),
     ("C1g", "adapters.claude", 'elif kind == "user" and message.get("uuid") in self.sent:', "elif False:"),
-    ("C1h", "adapters.claude", "await asyncio.wait_for(queued.wait(), self.ACK_TIMEOUT)", "await asyncio.wait_for(queued.wait(), None if steer else self.ACK_TIMEOUT)"),
+    ("C1h", "adapters.claude", "asyncio.timeout(self.ACK_TIMEOUT)", "asyncio.timeout(None if steer else self.ACK_TIMEOUT)"),
     ("C1i", "adapters.claude", "ACK_TIMEOUT = 30.0", "ACK_TIMEOUT = 20.0"),
     ("C1j", "adapters.claude", "ACK_TIMEOUT = 30.0", "ACK_TIMEOUT = 40.0"),
     ("C1k", "adapters.claude", "await begun.wait()", "await asyncio.wait_for(begun.wait(), 3600)"),
     ("C1l", "adapters.claude", "await begun.wait()", "steer or await begun.wait()"),
     ("C1m", "adapters.claude", BEGUN, BEGUN + "                self.noted.set()\n"),
     ("C1n", "adapters.claude", "self.child.signal(signal.SIGINT)", "self.sent or self.child.signal(signal.SIGINT)"),
+    ("C1o", "adapters.claude", "await begun.wait()", 'await asyncio.wait_for(begun.wait(), self.ACK_TIMEOUT if self.mode == "workspace" else None)'),
+    ("C1p", "adapters.claude", "await self.noted.wait()", 'self.mode == "strict" and await self.noted.wait()'),
+    ("C1q", "adapters.claude", "await begun.wait()", 'self.mode == "workspace" or await begun.wait()'),
+    ("C1r", "adapters.claude", 'and message.get("command_uuid") in self.sent:\n            queued, begun = self.sent[message["command_uuid"]]',
+     "and self.sent:\n            queued, begun = next(iter(self.sent.values()))"),  # what it says of any message
+    ("C1s", "adapters.claude", QUEUED, "            await self.child.send(line)\n" + QUEUED.replace("                await self.child.send(line)\n", "")),
+    ("C1t", "adapters.claude", "await begun.wait()", "await asyncio.wait_for(begun.wait(), None if steer else self.ACK_TIMEOUT)"),
     ("C2a", "adapters.claude", '"gate": {"timeout": 7 * 24 * 3600 * 1000}', '"gate": {}'),
     ("C2b", "adapters.claude", "7 * 24 * 3600 * 1000", "7 * 24 * 3600"),
     ("C2c", "server", 'return answer if len(answer) <= 50_000 else json.dumps({"behavior": "allow"})', "return answer"),
@@ -210,20 +283,30 @@ CASES = [
     ("C2e", "server", "len(answer) <= 50_000", "len(answer) <= 5_000"),
     ("C2f", "adapters.claude", "**MCP[name]}", '**(MCP[name] if name == "room" or not resume_id else {})}'),
     ("C2g", "adapters.claude", "**MCP[name]}", '**(MCP[name] if name == "room" or mode == "strict" else {})}'),
+    ("C2h", "adapters.claude", "**MCP[name]}", '**(MCP[name] if name == "room" or self.config_dir else {})}'),
+    ("C2i", "server", "if len(answer) <= 50_000", "if len(json.dumps(input, ensure_ascii=False)) <= 50_000"),
+    ("C2j", "server", "if len(answer) <= 50_000", 'if len(answer) <= 50_000 or tool_name != "Write"'),
     ("C3a", "adapters.codex", '"default_tools_approval_mode": "approve"', '"default_tools_approval_mode": "auto"'),
     ("C3b", "adapters.codex", '"default_tools_approval_mode": "approve"', '"default_tools_approval_mode": "approve" if mode == "strict" else "auto"'),
+    ("C3c", "adapters.codex", '"default_tools_approval_mode": "approve"', '"default_tools_approval_mode": "approve" if self.config_dir else "auto"'),
     ("C4a", "adapters.codex", '"startedAtMs", ', ""),
     ("C4b", "adapters.codex", '"proposedExecpolicyAmendment", ', ""),
     ("C4c", "adapters.codex", ', "availableDecisions")', ")"),
     ("C4d", "adapters.codex", '"startedAtMs", ', '"startedAtMs", "networkApprovalContext", '),
     ("C4e", "adapters.codex", 'self._ask("commandExecution", {k: v for k, v in params.items() if k not in IDS})',
      'self._ask("commandExecution", {k: v for k, v in params.items() if k in ("kind", "command", "cwd")})'),
+    ("C4f", "adapters.codex", ', "availableDecisions")', ', "availableDecisions", "additionalPermissions")'),
+    ("C4g", "adapters.codex", "for k, v in params.items() if k not in IDS})\n            return {\"decision\"", """for k, v in params.items()
+                                                                     if k not in (IDS if self.mode == "strict" else IDS[:5])})\n            return {"decision\""""),
     ("C5a", "adapters.codex", FAILED, "if False:"),
     ("C5b", "adapters.codex", 'if kind == "agentMessage" and item.get("delivery") == "async":', "if False:"),
     ("C5c", "adapters.codex", "filter(None, [self.reply, ", "filter(None, ["),
     ("C5d", "adapters.codex", FAILED, FAILED[:-1] + ' and error.get("codexErrorInfo") == "usageLimitExceeded":'),
     ("C5e", "adapters.codex", FAILED, FAILED[:-1] + ' and self.mode == "strict":'),
     ("C5f", "adapters.codex", 'item.get("delivery") == "async":', 'item.get("delivery") == "async" and self.mode == "strict":'),
+    ("C5g", "adapters.codex", FAILED, FAILED[:-1] + " and not self.finished:"),
+    ("C5h", "adapters.codex", 'item.get("delivery") == "async":', 'item.get("delivery") == "async" and not self.finished:'),
+    ("C5i", "adapters.codex", 'item.get("delivery") == "async":', 'item.get("delivery") == "async" and not self.reply:'),
     ("C6a", "server", " (mcp__room__send_message)", ""),
     ("C6b", "server", "a CLAUDE.md or ", ""),
     ("C6c", "server", " or an AGENTS.md", ""),
@@ -235,13 +318,19 @@ CASES = [
     ("C6i", "adapters.claude", BRIEFING, BRIEFING[:-1] + '.split(" If your folder")[0]]'),
     ("C6j", "adapters.codex", '"developerInstructions": ROOM_INSTRUCTIONS,', '**({"developerInstructions": ROOM_INSTRUCTIONS} if not resume_id else {}),'),
     ("C6k", "adapters.codex", '"developerInstructions": ROOM_INSTRUCTIONS,', '"developerInstructions": ROOM_INSTRUCTIONS.split(" If your folder")[0],'),
+    ("C6l", "adapters.claude", "**MCP[name]}", '**(MCP[name] if name == "gate" or self.config_dir else {})}'),
     ("C7a", "adapters.claude", '"env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}', '"env": {}'),
-    ("C7b", "adapters.codex", ', "goals": False', ""),
+    ("C7b", "adapters.codex", '"goals": False,', ""),
     ("C7c", "adapters.claude", f"{RUNNING}  # also a turn", "pass  # also a turn"),
     ("C7d", "adapters.claude", '"env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}', '"env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"} if mode == "strict" else {}'),
-    ("C7e", "adapters.codex", ', "goals": False', ', "goals": mode != "strict"'),
+    ("C7e", "adapters.codex", '"goals": False,', '"goals": mode != "strict",'),
     ("C7f", "adapters.claude", f"{RUNNING}  # also a turn", f"self.sent and {RUNNING}  # also a turn"),
     ("C7g", "adapters.claude", BEGUN, BEGUN.replace(RUNNING, "pass")),
+    ("C7h", "adapters.claude", WRITTEN, unless("self.config_dir", 's | {"env": {}}')),
+    ("C7i", "adapters.claude", WRITTEN, unless("self.repository", 's | {"env": {}}')),
+    ("C7j", "adapters.codex", '"goals": False,', '"goals": not self.config_dir,'),
+    ("C7k", "adapters.claude", f"{RUNNING}  # also a turn", f'self.mode == "strict" and {RUNNING}  # also a turn'),
+    ("C7l", "adapters.claude", BEGUN, BEGUN.replace(RUNNING, f'self.mode == "strict" and {RUNNING}')),
     ("C8a", "adapters.codex", CLEAN, "pass"),
     ("C8b", "adapters.codex", '"capabilities": {"experimentalApi": True}', '"capabilities": {}'),
     ("C8c", "adapters.codex", '"agents": {"enabled": False},', ""),
@@ -250,6 +339,13 @@ CASES = [
     ("C8f", "adapters.codex", '"thread/backgroundTerminals/clean", {"threadId": self.thread_id}', '"thread/backgroundTerminals/clean", {"threadId": "the thread"}'),
     ("C8g", "adapters.codex", '"agents": {"enabled": False},', '"agents": {"enabled": mode != "strict"},'),
     ("C8h", "adapters.codex", '"capabilities": {"experimentalApi": True}', '"capabilities": {"experimentalApi": mode == "strict"}'),
+    ("C8i", "adapters.codex", '"agents": {"enabled": False},', '**({"agents": {"enabled": False}} if not resume_id else {}),'),
+    ("C8j", "adapters.codex", '"capabilities": {"experimentalApi": True}', '"capabilities": {"experimentalApi": not resume_id}'),
+    ("C8k", "adapters.codex", '"agents": {"enabled": False},', '"agents": {"enabled": 0},'),
+    ("C8l", "adapters.codex", '"agents": {"enabled": False},', '"agents": {"enabled": not self.config_dir},'),
+    ("C8m", "adapters.codex", '"multi_agent_v2": False}', "}"),  # a setting of the user's own brings them back
+    ("C8n", "adapters.codex", '"multi_agent_v2": False}', '**({} if resume_id else {"multi_agent_v2": False})}'),
+    ("C8o", "adapters.codex", '"multi_agent_v2": False}', '**({"multi_agent_v2": False} if mode == "strict" else {})}'),
     ("C9a", "adapters.claude", 'elif kind == "control_request":', "elif False:"),
     ("C9b", "adapters.claude", "await self.ask(f\"host.{tool or request.get('subtype')}\", _dict(request.get(\"input\")) if tool else request)", "pass"),
     ("C9c", "adapters.claude", '"response": {"request_id": request_id, **no}}', '"request_id": request_id, "response": no}'),
@@ -259,6 +355,13 @@ CASES = [
     ("C9g", "adapters.claude", 'await self.ask(f"host.', 'tool and await self.ask(f"host.'),
     ("C9h", "adapters.claude", 'await self.ask(f"host.', 'await asyncio.sleep(2)\n        await self.ask(f"host.'),
     ("C9i", "adapters.claude", "            self.tasks.add(task)\n", "            await task\n            self.tasks.add(task)\n"),
+    ("C9j", "adapters.claude", 'elif kind == "control_request":', """elif kind == "control_request" and _dict(message.get("request")).get(
+                "subtype") in ("can_use_tool", "elicitation"):"""),
+    ("C9k", "adapters.claude", 'if request.get("subtype") == "can_use_tool" else None', 'if request.get("tool_name") == "SandboxNetworkAccess" else None'),
+    ("C9l", "adapters.claude", "            task.cancel()", "            pass"),
+    ("C9m", "adapters.claude", "with suppress(Exception):", "if True:"),
+    ("C9n", "adapters.claude", 'elif kind == "control_request":', 'elif kind == "control_request" and not self.tasks:'),  # one at a time
+    ("C9o", "adapters.claude", 'elif kind == "control_request":', 'elif kind == "control_request" and (self.sent or self.noted.is_set()):'),
 ]
 EDITED = ("MCb", "MCd", "MXb", "AXb")
 THIRTEEN = list(catalogue.SUITES)

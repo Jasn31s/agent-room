@@ -421,7 +421,7 @@ CASES = [
     ("ACa", "adapters.claude", 'for name in ("room", "gate")}}))', 'for name in ("room",)}}))'),
     ("AXa", "adapters.codex", 'return {"decision": "accept" if allowed else "decline"}\n        if method == "item/fileChange',
      'return {"decision": "accept"}\n        if method == "item/fileChange'),
-    ("AXb", "adapters.codex", 'allowed = allowed and await self._ask("fileChange", {"path": path, "change": kind.get("type"), "diff": c.get("diff")})',
+    ("AXb", "adapters.codex", 'allowed = allowed and await self._ask("fileChange", {"path": path, "change": change, "diff": c.get("diff")})',
      'allowed = True'),
     ("AXc", "adapters.codex", 'return {"permissions": {}}', 'return {"permissions": params.get("permissions")}'),
     ("AXd", "adapters.codex", 'return {"action": "accept" if allowed else "decline"}', 'return {"action": "accept"}'),

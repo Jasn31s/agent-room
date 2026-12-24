@@ -45,25 +45,41 @@ old directory aside or point `AGENT_ROOM_HOME` at a new one (ARCHITECTURE §7).
 
 ## What a room changes for your own setup
 
-This counts once M5 switches the real programs on. What your own settings allow runs unasked in every room, also in `read-only`. But:
+This counts once M5 switches the real programs on.
 
-- **A project's own settings do not count,** neither what they allow nor what they forbid: a file that they close is open to the agent.
-  For Claude the project's skills, commands and helpers are gone too. `CLAUDE.md` and `AGENTS.md` are not loaded by themselves; the hub
-  tells the agent to read them.
-- **Tool servers that you added to Claude for one project only are gone.** That is what a plain `claude mcp add` does. Add yours for the
-  account folder of the profile: `CLAUDE_CONFIG_DIR=<folder> claude mcp add --scope user …`.
-- Claude asks before every web address and, in `workspace`, before every commit. It keeps no notes for later chats and does nothing in the
-  background. Codex gets no helpers and no ChatGPT connectors, and searches only OpenAI's own copy of the web.
-- `@file` in your message is only text. Interrupt also ends a test server that Codex has started.
+**If your own Claude or Codex settings already allow something, an agent does it without asking you,** in every room, also in
+`read-only`. Three settings of Claude's do that in a way that is easy to miss. With `autoMemoryDirectory` it writes notes for later
+chats into that folder. With `disableAllHooks` a helper that you defined with `isolation: worktree` makes a worktree in the project.
+And `additionalDirectories` opens those folders for writing in `workspace`.
 
-**A project can still start a program** in two ways that we know of. One is its `.git` folder: do not open a project that somebody sent
-you with it. The other is a tool server of yours that starts with `npx` or `python -m`, because even a cloned project can put its own
-program in its place. Write the first as `npx --prefix <a folder of yours> -y <name>`, and give the second `PYTHONSAFEPATH=1` in its `env`
-(Python 3.11 or newer). Both agents can also read your other files without asking: Codex always, Claude in `workspace`.
+**What does not work in a room.** Nothing of it is deleted:
+
+- The project's own settings do not count, neither what they allow nor what they forbid. So an agent can read a file even if the
+  project forbids that.
+- For Claude, the project's skills, commands and helpers do not work.
+- `CLAUDE.md` and `AGENTS.md` are not loaded by themselves. The hub tells the agent to read them.
+- For Claude, tool servers that you added with a plain `claude mcp add` do not work, because that adds them for one project only. Add
+  them again for the account that you use in the room: `CLAUDE_CONFIG_DIR=<its settings directory> claude mcp add --scope user …`.
+- Claude keeps no notes for later chats and does nothing in the background. Codex has no helpers and no ChatGPT connectors, and it
+  searches only OpenAI's own copy of the web.
+- `@file` in your message is only text.
+
+Claude asks before every web address and, in `workspace`, before every commit. Interrupt also ends a test server that Codex has started.
+
+**Both can read your other files without asking,** also keys and passwords in them: Codex always, Claude in `workspace`. What they read
+goes to OpenAI or Anthropic.
+
+**A project can still start a program** in two ways that we know of:
+
+- Through its `.git` folder. Do not open a project that somebody sent you together with that folder.
+- Through a tool server of yours that starts with `npx` or `python -m`. Even a cloned project can put its own program in its place. For
+  one with `npx`, write `npx --prefix <a folder of yours> -y <name>`. For one with `python -m`, add `PYTHONSAFEPATH=1` to its `env`
+  (Python 3.11 or newer).
 
 ## Tests
 
-No vendor CLI, account or network access is needed, except for the last command. Run each from the repository root.
+No vendor CLI, account or network access is needed, except for the last two commands, which work on Linux only. Run each from the
+repository root.
 
 ```bash
 uv run --locked python -m unittest discover -s tests -t .
@@ -177,10 +193,10 @@ not pass.
 The five commands that end in `_mutations` change one fragment of the source in memory at a time and report which suite
 notices. `tests.remediation_mutations` runs every case against the thirteen M1 and M2 suites, which takes
 several hours; name cases to run some of them (`python -m tests.remediation_mutations G1a G1b`).
-`tests.m3_mutations` runs M3's 16 cases, `tests.m4_mutations` M4's 392 and `tests.m5_mutations` 101 for the M5 fixes (`MUTATION_JOBS=4` runs
+`tests.m3_mutations` runs M3's 16 cases, `tests.m4_mutations` M4's 392 and `tests.m5_mutations` 286 for the M5 fixes (`MUTATION_JOBS=4` runs
 four suites at a time).
 
-`tests.real_programs` is the only test that starts the real Claude Code and Codex. Its first command downloads both (about 300 MB) and
-starts neither. The second plays each row of the plan with them, with the correction and without it, on Linux, in a space that has no
-network and none of this computer's logins, with made-up ones and a stand-in for their models. It refuses to run where it cannot make
-that space.
+`tests.real_programs` is the only test that starts the real Claude Code and Codex. Its first command downloads both with `npm` (about
+300 MB) and starts neither. The second needs `git`, `bwrap` (bubblewrap) and `socat`. It plays each row of the plan with them, with the
+correction and without it, in a space that has no network and none of this computer's logins, with made-up ones and a stand-in for
+their models. It refuses to run where it cannot make that space.
