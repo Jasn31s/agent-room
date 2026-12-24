@@ -1236,6 +1236,14 @@ class Redesign(UiCase):
         return out }"""
     REQUEST = {"h3": "h3", "may": ".strip-head > :last-child", "labels": "dt:not(.unseen)", "fields": "dd", "how": ".how"}
 
+    async def faded_in(self):
+        """Wait until nothing fades or slides in any more."""
+        await self.page.evaluate("Promise.allSettled(document.getAnimations().map((one) => one.finished)).then(() => null)")
+
+    async def read(self, place, parts):
+        await self.faded_in()
+        return await place.evaluate(self.READ, parts)
+
     def statuses(self, *rids):
         return [self.record(rid)[0] for rid in rids]
 
@@ -2192,7 +2200,7 @@ class Redesign(UiCase):
             with self.subTest(tool):
                 _, rid, card = await self.request(agent_id, tool, **asked)
                 await self.shows(rid)
-                read = await card.evaluate(self.READ, self.REQUEST)
+                read = await self.read(card, self.REQUEST)
                 self.assertTrue(read["all"], read)
                 self.assertEqual((read["h3"], read["may"], read["fields"]), ([f"{name} wants to {does}"], [may], fields))
                 self.assertEqual(read["labels"], [label for label in asked if label not in ("command", "description", "path", "url", "file_path")])
@@ -2222,7 +2230,7 @@ class Redesign(UiCase):
         for n, (answer, scope) in enumerate((("Allow", "room"), ("Deny", ""), ("Allow", "room"), ("Deny", ""))):
             card = self.page.locator(".strip.viewed")
             await self.page.evaluate(FRAMES, 12)
-            read, before = await card.evaluate(self.READ, self.REQUEST), dict(self.q("SELECT id, status FROM permission_requests"))
+            read, before = await self.read(card, self.REQUEST), dict(self.q("SELECT id, status FROM permission_requests"))
             self.assertTrue(read["all"], read)
             room, names = "portfolio" if " in portfolio wants" in read["h3"][0] else "demo", await card.locator("dt").all_text_contents()
             self.assertIn(f" in {room}, ", read["how"][0])
@@ -2515,6 +2523,7 @@ class Redesign(UiCase):
         first = """() => { const top = document.querySelector('#log').getBoundingClientRect().top;
             const at = [...document.querySelectorAll('#messages > li')].find(e => e.getBoundingClientRect().top >= top); return [at.dataset.key, Math.round(at.getBoundingClientRect().top)] }"""
         await asyncio.sleep(0.2)
+        await self.faded_in()
         reading = await self.page.evaluate(first)
         for turn in range(1, 4):
             for _ in range(15):
@@ -2606,7 +2615,7 @@ class Redesign(UiCase):
         await self.open("Decisions and rules")
         last = self.page.locator("#decisions > li").first
         await last.locator("summary").click()
-        read = await last.evaluate(self.READ, {"fields": "dd", "why": ".why"})
+        read = await self.read(last, {"fields": "dd", "why": ".why"})
         self.assertEqual((read["all"], read["fields"], read["why"]), (True, [long], ["never outside the workspace"]))
         self.assertEqual(await last.locator("time").evaluate("e => [e.dateTime, e.title, e.textContent]"),
                          await self.page.evaluate("at => { const when = new Date(at); return [at, when.toLocaleString(), when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })] }", f"2026-01-01T01:01:0{rid}.000Z"))
@@ -3056,10 +3065,9 @@ class Redesign(UiCase):
         await self.open("Decisions and rules")
         rules, told = self.page.locator("#rules > li"), {}
         await expect(rules).to_have_count(4)
-        await self.page.evaluate("Promise.allSettled(document.getAnimations().map((one) => one.finished)).then(() => null)")
         for rule in await rules.all():
             await rule.scroll_into_view_if_needed()
-            read = await rule.evaluate(self.READ, {"answer": "b", "labels": "dt:not(.unseen)", "fields": "dd", "scope": ".subject > p"})
+            read = await self.read(rule, {"answer": "b", "labels": "dt:not(.unseen)", "fields": "dd", "scope": ".subject > p"})
             self.assertTrue(read.pop("all"), read)
             told[await rule.get_attribute("aria-label")] = read
         said = lambda answer, labels, fields, scope: {"answer": [answer], "labels": labels, "fields": fields, "scope": [scope]}
