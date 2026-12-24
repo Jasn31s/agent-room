@@ -12,12 +12,14 @@ Local multi-provider coding agent collaboration hub with native CLI adapters, MC
 - M2, the Claude Code, Codex and Antigravity adapters: [M2_PLAN.md](M2_PLAN.md), [M2_IMPLEMENTATION.md](M2_IMPLEMENTATION.md), [M2_REMEDIATION.md](M2_REMEDIATION.md), [M2_REMEDIATION_2.md](M2_REMEDIATION_2.md), [M2_REMEDIATION_3.md](M2_REMEDIATION_3.md), [M2_REMEDIATION_4.md](M2_REMEDIATION_4.md), [M2_REMEDIATION_4B.md](M2_REMEDIATION_4B.md), [M2_REMEDIATION_5.md](M2_REMEDIATION_5.md)
 - M3, the web UI: [M3_PLAN.md](M3_PLAN.md), [M3_IMPLEMENTATION.md](M3_IMPLEMENTATION.md), [M3_REMEDIATION.md](M3_REMEDIATION.md)
 - M4, worktrees and the verifier: [M4_PLAN.md](M4_PLAN.md), [M4_IMPLEMENTATION.md](M4_IMPLEMENTATION.md)
+- The M5 fixes, what the real programs need before a first chat: [M5_FIXES_PLAN.md](M5_FIXES_PLAN.md), [M5_FIXES_IMPLEMENTATION.md](M5_FIXES_IMPLEMENTATION.md)
+- What may come after V1: [V2_PLAN.md](V2_PLAN.md)
 
 **Status.** Milestone M1 (hub core, MCP endpoints, fake agents) is accepted at `1b4e33c` with the F1/F2
 follow-up (tag `m1-verified`). Milestone M2 adds the Claude Code, Codex and ACP (Antigravity) adapters,
 tested against simulated CLIs only, and is accepted at `8bfb7bf`. Milestone M3 adds the web UI, tested the same
 way. Milestone M4 gives each agent a git worktree of its own and lets the hub test a commit itself; it is built except
-for its controls on the page. **Live provider connections are disabled in this build:** a
+for its controls on the page. The M5 fixes make the hub work with the real Claude Code and Codex, which has been tried offline. **Live provider connections are disabled in this build:** a
 profile's `binary_path` must be one of the simulated CLIs in `tests/fakes/`, and any other is refused
 before a process starts.
 
@@ -41,9 +43,27 @@ database written by an earlier revision of this repository, M3's included, is re
 that says so, and is left as it was: nothing is migrated, scrubbed or deleted. To go on, move the
 old directory aside or point `AGENT_ROOM_HOME` at a new one (ARCHITECTURE §7).
 
+## What a room changes for your own setup
+
+This counts once M5 switches the real programs on. What your own settings allow runs unasked in every room, also in `read-only`. But:
+
+- **A project's own settings do not count,** neither what they allow nor what they forbid: a file that they close is open to the agent.
+  For Claude the project's skills, commands and helpers are gone too. `CLAUDE.md` and `AGENTS.md` are not loaded by themselves; the hub
+  tells the agent to read them.
+- **Tool servers that you added to Claude for one project only are gone.** That is what a plain `claude mcp add` does. Add yours for the
+  account folder of the profile: `CLAUDE_CONFIG_DIR=<folder> claude mcp add --scope user …`.
+- Claude asks before every web address and, in `workspace`, before every commit. It keeps no notes for later chats and does nothing in the
+  background. Codex gets no helpers and no ChatGPT connectors, and searches only OpenAI's own copy of the web.
+- `@file` in your message is only text. Interrupt also ends a test server that Codex has started.
+
+**A project can still start a program** in two ways that we know of. One is its `.git` folder: do not open a project that somebody sent
+you with it. The other is a tool server of yours that starts with `npx` or `python -m`, because even a cloned project can put its own
+program in its place. Write the first as `npx --prefix <a folder of yours> -y <name>`, and give the second `PYTHONSAFEPATH=1` in its `env`
+(Python 3.11 or newer). Both agents can also read your other files without asking: Codex always, Claude in `workspace`.
+
 ## Tests
 
-No vendor CLI, account or network access is needed. Run each from the repository root.
+No vendor CLI, account or network access is needed, except for the last command. Run each from the repository root.
 
 ```bash
 uv run --locked python -m unittest discover -s tests -t .
@@ -102,6 +122,10 @@ uv run --locked python -m unittest -v tests.m4_verify
 ```
 
 ```bash
+uv run --locked python -m unittest -v tests.m5_fixes
+```
+
+```bash
 uv run --locked python -m tests.superseded
 ```
 
@@ -121,6 +145,18 @@ uv run --locked --group ui python -m tests.m3_mutations
 uv run --locked python -m tests.m4_mutations
 ```
 
+```bash
+uv run --locked python -m tests.m5_mutations
+```
+
+```bash
+uv run --locked python -m tests.real_programs fetch ~/real-programs
+```
+
+```bash
+uv run --locked python -m tests.real_programs ~/real-programs
+```
+
 The first is the baseline suite. The second, fourth and sixth are the independent auditor's suites,
 kept exactly as they were written. The third, fifth and seventh cover what the three corrections
 changed beyond those. The eighth covers F1 of the functional verification (M1_FOLLOWUP.md). The
@@ -136,7 +172,15 @@ and `tests.audit_m1_round2` reports 8, by design. `tests.superseded` names each 
 test that replaces it, runs the three independent suites, and exits 0 only if exactly those ten do
 not pass.
 
-The last four commands change one fragment of the source in memory at a time and report which suite
+`tests.m5_fixes` has a test for each row of M5_FIXES_PLAN.md.
+
+The five commands that end in `_mutations` change one fragment of the source in memory at a time and report which suite
 notices. `tests.remediation_mutations` runs every case against the thirteen M1 and M2 suites, which takes
 several hours; name cases to run some of them (`python -m tests.remediation_mutations G1a G1b`).
-`tests.m3_mutations` runs M3's 16 cases and `tests.m4_mutations` M4's 392 (`MUTATION_JOBS=4` runs four suites at a time).
+`tests.m3_mutations` runs M3's 16 cases, `tests.m4_mutations` M4's 392 and `tests.m5_mutations` 101 for the M5 fixes (`MUTATION_JOBS=4` runs
+four suites at a time).
+
+`tests.real_programs` is the only test that starts the real Claude Code and Codex. Its first command downloads both (about 300 MB) and
+starts neither. The second plays each row of the plan with them, with the correction and without it, on Linux, in a space that has no
+network and none of this computer's logins, with made-up ones and a stand-in for their models. It refuses to run where it cannot make
+that space.
