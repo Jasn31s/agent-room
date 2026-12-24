@@ -65,16 +65,21 @@ class Fakes(unittest.TestCase):
     CLAUDE_ARGV = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                    "--replay-user-messages", "--session-id", "0b0c39a6-1c1b-4f1e-9c3b-6f3e8a3b2c1d",
                    "--mcp-config", "@mcp@", "--permission-prompt-tool", "mcp__gate__permission_prompt",
-                   "--permission-mode", "manual", "--settings", '{"showThinkingSummaries": true}',
+                   "--permission-mode", "manual", "--settings", json.dumps({
+                       "showThinkingSummaries": True, "crossSessionInbound": "refuse", "sandbox": {"autoAllowBashIfSandboxed": False},
+                       "permissions": {"deny": ["Edit(//h/**)", "Edit(//c/**)", "Agent(isolation:*)"], "ask": ["WebFetch"]}}),
+                   "--setting-sources", "user", "--tools", "Bash,Read,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,TaskStop,Skill,ToolSearch",
                    "--append-system-prompt", "Agent Room connects you"]
     CLAUDE = [{"type": "control_request", "request_id": "1", "request": {"subtype": "initialize"}},
               {"type": "control_request", "request_id": "2", "request": {"subtype": "set_permission_mode", "mode": "default"}},
               {"type": "control_request", "request_id": "3", "request": {"subtype": "mcp_reconnect", "serverName": "gate"}}]
+    APP_SERVER = ["app-server", "-c", 'projects={"/w"={trust_level="untrusted"},"/"={trust_level="untrusted"}}']
     CODEX = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "agent-room", "version": "0.1.0"}}},
              {"jsonrpc": "2.0", "method": "initialized"},
              {"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {
                  "cwd": "/w", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "read-only",
                  "developerInstructions": "Agent Room connects you", "config": {
+                     "features": {"apps": False}, "web_search": "cached",
                      "sandbox_workspace_write": {"network_access": False, "writable_roots": [], "exclude_tmpdir_env_var": False,
                                                  "exclude_slash_tmp": False},
                      "mcp_servers": {"room": {
@@ -87,7 +92,7 @@ class Fakes(unittest.TestCase):
            {"jsonrpc": "2.0", "id": 3, "method": "session/set_mode", "params": {"sessionId": "sess_demo", "modeId": "default"}}]
 
     def test_each_fake_accepts_the_documented_handshake(self):
-        for provider, lines, argv in (("claude", self.CLAUDE, self.CLAUDE_ARGV), ("codex", self.CODEX, ["app-server"]),
+        for provider, lines, argv in (("claude", self.CLAUDE, self.CLAUDE_ARGV), ("codex", self.CODEX, self.APP_SERVER),
                                       ("antigravity", self.ACP, ["acp", "--sandbox"])):
             code, report, out = self.drive(provider, lines, argv)
             self.assertEqual((code, report["failures"]), (0, []), provider)
@@ -106,15 +111,16 @@ class Fakes(unittest.TestCase):
             *(("claude", [{**self.CLAUDE[0], "request": {"subtype": secret}}], self.CLAUDE_ARGV, "forbidden")
               for secret in ("mcp_status", "get_settings")),  # each would bring the user's keys into the hub
             ("codex", [self.CODEX[0], self.CODEX[1], json.loads(json.dumps(self.CODEX[2]).replace('"on-request"', '"never"'))],
-             ["app-server"], "forbidden"),
+             self.APP_SERVER, "forbidden"),
             ("codex", [*self.CODEX[:2], json.loads(json.dumps(self.CODEX[2]).replace('"read-only"', '"danger-full-access"'))],
-             ["app-server"], "forbidden"),
-            *(("codex", [*self.CODEX[:2], {"jsonrpc": "2.0", "id": 2, "method": method, "params": {}}], ["app-server"], "forbidden")
+             self.APP_SERVER, "forbidden"),
+            *(("codex", [*self.CODEX[:2], {"jsonrpc": "2.0", "id": 2, "method": method, "params": {}}], self.APP_SERVER, "forbidden")
               for method in ("thread/shellCommand", "config/read")),
             ("codex", [*self.CODEX[:2], json.loads(json.dumps(self.CODEX[2]).replace('"user"', '"auto_review"'))],
-             ["app-server"], "a line received"),
+             self.APP_SERVER, "a line received"),
             ("codex", [*self.CODEX, {"jsonrpc": "2.0", "id": 3, "method": "turn/start", "params": {}}],
-             ["app-server"], "unexpected line"),
+             self.APP_SERVER, "unexpected line"),
+            ("codex", [], ["app-server"], "argv"),
             ("antigravity", [json.loads(json.dumps(self.ACP[0]).replace("{}", '{"terminal": true}')), *self.ACP[1:]],
              ["acp", "--sandbox"], "forbidden"),
             ("antigravity", [*self.ACP[:2], json.loads(json.dumps(self.ACP[2]).replace('"default"', '"auto"'))],

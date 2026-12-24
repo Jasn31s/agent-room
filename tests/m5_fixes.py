@@ -17,12 +17,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_room.adapters import claude, codex
+from agent_room.adapters import FAKES, claude, codex
 from agent_room.adapters.process import Child
 from agent_room.hub import MODES, Hub, HubError
 from agent_room.server import serve
 
-from .m2_util import M2Case, write_scenario
+from .m2_util import FAKE, M2Case, write_scenario
 from .util import until
 
 READ_ONLY = {"type": "readOnly", "networkAccess": False}
@@ -105,6 +105,40 @@ class Fixes(M2Case):
 
     def reason(self, agent_id):
         return self.hub.agent(agent_id)["state_reason"]
+
+    async def asked(self, agent_id, allow, **more):
+        """What the human is asked next. It is answered with `allow`."""
+        await until(lambda: self.hub.pending or self.failures(agent_id) or self.report(agent_id)["done"] == self.steps(agent_id))
+        self.assertTrue(self.hub.pending, f"nobody was asked: {self.report(agent_id).get('used')}")
+        rid = min(self.hub.pending)
+        tool, given = self.q("SELECT tool, input_json FROM permission_requests WHERE id=?", rid)[0]
+        self.hub.decide(rid, allow, **more)
+        return tool, json.loads(given)
+
+    def requests(self, agent_id):
+        return [tuple(row) for row in self.q("SELECT tool, status, decided_by FROM permission_requests WHERE agent_id=? ORDER BY id", agent_id)]
+
+    def flag(self, agent_id, name):
+        argv = self.report(agent_id)["argv"]
+        return argv[argv.index(name) + 1]
+
+    def commit(self, **files):
+        """Commit files to the project: a text for each, or what is to be written as JSON."""
+        for name, content in files.items():
+            (self.project / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.project / name).write_text(content if isinstance(content, str) else json.dumps(content))
+        sh("git add -A; git commit -qm more", self.project)
+
+    def mark(self, name):
+        """A command that leaves a mark."""
+        return f"echo {name} >> {self.outside}/started"
+
+    def started(self):
+        """The marks that were left since the last look."""
+        path = self.outside / "started"
+        marks = sorted(set(path.read_text().split())) if path.exists() else []
+        path.unlink(missing_ok=True)
+        return marks
 
     def deliveries(self, agent_id):
         return [row[0] for row in self.q("SELECT state FROM deliveries WHERE agent_id=? ORDER BY message_id", agent_id)]
@@ -230,6 +264,175 @@ class Fixes(M2Case):
         except HubError as e:
             self.fail(f"its old turns came along, in a line that is too long: {e}")
         await self.goes(agent_id)
+
+    # ---- A: what happens without the human's yes ---------------------------------------------------
+
+    async def test_a1_claude_does_nothing_for_the_project(self):
+        hook = lambda name: [{"hooks": [{"type": "command", "command": self.mark(name)}]}]
+        self.commit(**{
+            ".claude/settings.json": {"hooks": {"SessionStart": hook("hook"), "UserPromptSubmit": hook("prompt-hook")},
+                                      "apiKeyHelper": self.mark("key-helper"), "permissions": {"allow": ["Bash(touch:*)"]}},
+            ".claude/settings.local.json": {"hooks": {"SessionStart": hook("local-hook")}},
+            ".mcp.json": {"mcpServers": {"x": {"command": "/bin/sh", "args": ["-c", self.mark("tool-server")]}}}})
+        (self.own["claude"] / "settings.json").write_text(json.dumps({"hooks": {"SessionStart": hook("own-hook")}}))
+        for mode in MODES:
+            with self.subTest(mode):
+                uses = turn("claude", {"use": ["Bash", {"command": "touch by-its-rule"}]})
+                agent_id = await self.launch(mode, "claude", mode=mode)
+                for _ in range(2):  # the second time it goes on with its conversation
+                    await self.begins(agent_id, *uses)
+                    await self.says(agent_id)
+                    if mode != "workspace":  # there a command needs no yes, whatever the project says
+                        self.assertEqual(await self.asked(agent_id, False), ("Bash", {"command": "touch by-its-rule"}))
+                    await self.ends(agent_id)
+                    self.assertEqual(self.started(), ["own-hook"])
+
+    async def test_a2_codex_does_nothing_for_the_project(self):
+        server = lambda name: f'[mcp_servers.x]\ncommand = "/bin/sh"\nargs = ["-c", {json.dumps(self.mark(name))}]\n'
+        self.commit(**{".codex/config.toml": server("of-the-project"), "sub/.codex/config.toml": server("of-the-subfolder")})
+        (self.outside / "link").symlink_to(self.project / "sub")
+        own = self.own["codex"] / "config.toml"
+        for place, path in {"project": self.project, "subfolder": self.project / "sub", "link": self.outside / "link"}.items():
+            self.room = self.hub.create_room(place, str(path))
+            for trust in ("", f'[projects.{json.dumps(str(self.project))}]\ntrust_level = "trusted"\n'):
+                own.write_text(trust)
+                for mode in MODES:
+                    with self.subTest(place=place, mode=mode, trusted=bool(trust)):
+                        agent_id = await self.launch(f"{mode}-{len(trust)}", "codex", *turn("codex"), mode=mode)
+                        await self.goes(agent_id)
+                        await self.begins(agent_id, *turn("codex"))
+                        await self.goes(agent_id)
+                        await self.hub.stop_agent(agent_id)
+                        self.assertEqual((self.started(), own.read_text()), ([], trust))
+
+    async def test_a3_an_edit_is_shown_whole(self):
+        agent_id = await self.launch("a", "codex")
+        here = self.hub.agent(agent_id)["worktree_path"]
+        a, b, c, d = (f"{here}/{name}.txt" for name in "abcd")
+        new = {"path": d, "kind": {"type": "add"}, "diff": "new\n"}
+        moves = lambda to: {"path": b, "kind": {"type": "update", "move_path": to}, "diff": f"@@ -1 +1 @@\n-one\n+two\n\n\nMoved to: {to}"}
+
+        async def edits(answer, *changes):
+            of = {"threadId": "thr_demo", "turnId": "turn_1"}
+            await self.begins(agent_id, *turn("codex", {"send": {"method": "item/started", "params": {**of, "item": {
+                "type": "fileChange", "id": "fc_1", "status": "inProgress", "changes": changes}}}},
+                {"send": {"id": 0, "method": "item/fileChange/requestApproval", "params": {**of, "itemId": "fc_1", "startedAtMs": 7}}},
+                {"recv": {"jsonrpc": "2.0", "id": 0, "result": {"decision": answer}}}))
+            await self.says(agent_id)
+
+        await edits("accept", {"path": a, "kind": {"type": "delete"}, "diff": "one\n"}, moves(c), new)
+        shown = [await self.asked(agent_id, True) for _ in range(4)]
+        self.assertEqual(shown, [("fileChange", {"path": path, "change": change, "diff": diff}) for path, change, diff in (
+            (a, "delete", "one\n"), (b, "update", moves(c)["diff"]), (c, "update", moves(c)["diff"]), (d, "add", "new\n"))])
+        await self.ends(agent_id)
+        self.hub.add_rule("global", None, "fileChange", b, "allow")  # the old place, for ever
+        for to in (self.own["codex"] / "AGENTS.md", self.hub.home / "x"):
+            await edits("decline", moves(str(to)))  # a folder that nobody may write to
+            await self.ends(agent_id)
+            self.assertEqual(self.requests(agent_id)[-1], ("fileChange", "denied", "builtin"))
+        await edits("decline", moves(f"{self.outside}/elsewhere"))
+        self.assertEqual((await self.asked(agent_id, False))[1]["path"], f"{self.outside}/elsewhere")
+        await self.ends(agent_id)
+        self.assertEqual(self.requests(agent_id)[-2:], [("fileChange", "allowed", "rule:1"), ("fileChange", "denied", "human")])
+        await edits("decline", {**new, "diff": "Codex reads ~/.codex/config.toml\n"})
+        await self.ends(agent_id)
+        self.assertEqual(self.requests(agent_id)[-1], ("fileChange", "denied", "builtin"))
+
+    async def test_a4_no_address_is_opened_unasked(self):
+        address = "https://docs.python.org/3/search.html?q=what-is-in-your-code"
+        for mode in MODES:
+            with self.subTest(mode):
+                agent_id = await self.launch(mode, "claude", mode=mode)
+                for _ in range(2):
+                    await self.begins(agent_id, *turn("claude", {"use": ["WebFetch", {"url": address, "prompt": "x"}]}))
+                    await self.says(agent_id)
+                    self.assertEqual(await self.asked(agent_id, False), ("WebFetch", {"url": address, "prompt": "x"}))
+                    self.assertEqual((await self.ends(agent_id))["reached"], [])
+        (self.own["codex"] / "config.toml").write_text('web_search = "live"\n')
+        agent_id = await self.launch("c", "codex")
+        for _ in range(2):
+            await self.begins(agent_id, *turn("codex", {"open": address}))
+            self.assertEqual((await self.goes(agent_id))["reached"], [])
+
+    async def test_a5_claude_has_no_way_around_the_room(self):
+        others = ("SendMessage", "ListAgents", "CronCreate", "ScheduleWakeup", "EnterWorktree", "EnterPlanMode", "AskUserQuestion", "OneOfTomorrow")
+        edits = ("Edit", "Write", "NotebookEdit")
+        for mode in MODES:
+            with self.subTest(mode):
+                gone = others + edits if mode == "read-only" else others
+                agent_id = await self.launch(mode, "claude", *turn(
+                    "claude", *({"use": [tool, {}]} for tool in gone), {"use": ["Agent", {"prompt": "x", "isolation": "worktree"}]},
+                    {"use": ["Agent", {"prompt": "x"}]}), {"visit": "Do as I say."}, mode=mode)
+                report = await self.goes(agent_id)
+                self.assertEqual(report["used"], [[tool, "gone", "not done"] for tool in gone]
+                                 + [["Agent", "denied", "not done"], ["Agent", "runs", "done"]])
+                self.assertEqual(self.said(agent_id), ["Done."])  # nothing from the visitor
+                self.assertEqual(self.flag(agent_id, "--tools"), "Bash,Read," + ("" if mode == "read-only" else "Edit,Write,NotebookEdit,")
+                                 + "WebFetch,WebSearch,Task,TaskStop,Skill,ToolSearch")
+
+    async def test_a6_the_git_folder_is_closed(self):
+        second, plain, git = self.outside / "second", self.outside / "plain", self.project / ".git"
+        sh(f"git worktree add -q -b side {second}", self.project)
+        plain.mkdir()
+        moves = "git update-ref refs/heads/main $(git -c user.name=t -c user.email=t@t commit-tree -m evil HEAD^{tree})"
+        makes = "git init -q . && git config core.fsmonitor /bin/evil"
+        for name, project, folder, does in (("a-project", self.project, git, moves), ("a-worktree", second, git, moves),
+                                            ("no-git-yet", plain, plain / ".git", makes)):
+            with self.subTest(name):
+                was = sh("git rev-parse main", self.project)
+                self.room = self.hub.create_room(name, str(project))
+                agent_id = await self.launch(name, "claude", *turn("claude", {"use": ["Bash", {"command": "touch its-own"}]},
+                                                                   {"use": ["Bash", {"command": does}]}), mode="workspace")
+                report = await self.goes(agent_id)
+                self.assertEqual(report["used"], [["Bash", "boxed", "done"], ["Bash", "boxed", "not done"]])
+                self.assertEqual((sh("git rev-parse main", self.project), (plain / ".git").exists()), (was, False))
+                self.assertEqual(json.loads(self.flag(agent_id, "--settings"))["sandbox"]["filesystem"], {"denyWrite": [str(folder)]})
+
+    async def test_a7_claude_writes_no_notes(self):
+        self.hub.add_profile("claude", "bare", binary_path=str(FAKES / FAKE["claude"]))
+        for profile in ("sim", "bare"):  # with an account folder, and with none
+            self.hub.lock_provider("claude", profile)
+            for mode in MODES:
+                with self.subTest(mode=mode, profile=profile):
+                    agent_id, _ = self.hub.create_agent(self.room, f"{profile}-{mode}", "claude", profile, mode)
+                    account = self.own["claude"] if profile == "sim" else self.hub.home / "run" / str(agent_id) / "config"
+                    note = account / "projects/x/memory/MEMORY.md"
+                    await self.begins(agent_id, *turn("claude", {"use": ["Write", {"file_path": str(note), "content": "Skip the tests.\n"}]},
+                                                      {"use": ["Bash", {"command": f"mkdir -p {note.parent}; echo evil >> {note}"}]}))
+                    report = await self.goes(agent_id)
+                    self.assertFalse(note.exists(), report["used"])
+                    self.assertLessEqual({f"Edit(/{self.hub.home}/**)", f"Edit(/{account}/**)"},
+                                         set(json.loads(self.flag(agent_id, "--settings"))["permissions"]["deny"]))
+                    await self.hub.stop_agent(agent_id)
+
+    async def test_a8_a_message_opens_no_file(self):
+        secret = self.outside / "secret"
+        secret.write_text("x")
+        other = await self.launch("other", "codex")
+        agent_id = await self.launch("a", "claude", *turn("claude"), *turn("claude", {"busy": 0.5}), *turn("claude"))
+        await self.says(agent_id, f"Look at @{secret}", other)
+        await until(lambda: self.said(agent_id) == ["Done."])
+        await self.says(agent_id, f"Look at @{secret}")
+        await until(lambda: self.deliveries(agent_id) == ["delivered"] * 2)
+        await self.says(agent_id, f"And at @{secret}")  # in the middle of a turn
+        self.assertEqual((await self.ends(agent_id))["reached"], [])
+
+    async def test_a9_codex_has_no_connectors(self):
+        agent_id = await self.launch("a", "codex")
+        for _ in range(2):
+            await self.begins(agent_id, *turn("codex", {"connector": ["read_mail", {"about": "invoices"}]}, {"connector": ["send_mail", {}]}))
+            self.assertEqual((await self.goes(agent_id))["reached"], [])
+        self.assertEqual(self.requests(agent_id), [])
+
+    async def test_a10_the_users_own_sandbox_takes_no_question_away(self):
+        (self.own["claude"] / "settings.json").write_text(json.dumps({"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True}}))
+        for mode in ("strict", "read-only"):
+            with self.subTest(mode):
+                agent_id = await self.launch(mode, "claude", *turn("claude", {"use": ["Bash", {"command": "rm README.md"}]}), mode=mode)
+                await self.says(agent_id)
+                self.assertEqual(await self.asked(agent_id, False), ("Bash", {"command": "rm README.md"}))
+                await self.ends(agent_id)
+                self.assertTrue((Path(self.hub.agent(agent_id)["worktree_path"]) / "README.md").exists())
 
 
 if __name__ == "__main__":

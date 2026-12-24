@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import sys
+from pathlib import Path
 
 from ..server import ROOM_INSTRUCTIONS
 from . import GONE, child_env, loopback
@@ -20,6 +21,13 @@ REPORTED = {"read-only": {"type": "readOnly", "networkAccess": False},
                                 "excludeTmpdirEnvVar": False, "excludeSlashTmp": False}}
 IDS = ("threadId", "turnId", "itemId", "approvalId", "reason")  # labels of a request, not what it asks to do
 TOOLS = {"commandExecution": "command", "fileChange": "file_change", "mcpToolCall": "mcp_tool", "webSearch": "network"}
+
+
+def untrusted(cwd):
+    """The setting that keeps a project's own .codex/ out. For the real path of the folder and of each one above it, because Codex
+    judges each by itself. On the command line, because it reads some of them before the first call."""
+    real = Path(cwd).resolve()
+    return "projects={" + ",".join(json.dumps(str(p), ensure_ascii=False) + '={trust_level="untrusted"}' for p in (real, *real.parents)) + "}"
 
 
 def classify(item_type):
@@ -49,15 +57,17 @@ class CodexAdapter:
     async def start(self, *, mode, resume_id, token, base_url, emit, ask):
         loopback(base_url)
         self.mode, self.emit, self.ask = mode, emit, ask
-        self.child = Child([sys.executable, self.binary, "app-server"], child_env("codex", self.run, self.config_dir, token),
-                           self.cwd, self._message, self._exited)
+        self.child = Child([sys.executable, self.binary, "app-server", "-c", untrusted(self.cwd)],
+                           child_env("codex", self.run, self.config_dir, token), self.cwd, self._message, self._exited)
         self.rpc = JsonRpc(self.child.send, self._request, self._notification)
         await self.child.start()
         hello = await self._call("initialize", {"clientInfo": {"name": "agent-room", "version": "0.1.0"}})
         await self.rpc.notify("initialized")
         policy = {"cwd": self.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode],
                   "developerInstructions": ROOM_INSTRUCTIONS,
-                  "config": {"sandbox_workspace_write": {"network_access": False, "writable_roots": [],
+                  "config": {"features": {"apps": False},  # the connectors of the user's ChatGPT account
+                             "web_search": "cached",  # OpenAI's own copy of the web; "live" opens any address, unasked
+                             "sandbox_workspace_write": {"network_access": False, "writable_roots": [],
                                                          "exclude_tmpdir_env_var": False, "exclude_slash_tmp": False},
                              "mcp_servers": {"room": {"url": f"{base_url}/mcp/room", "bearer_token_env_var": "AGENT_ROOM_TOKEN",
                                                       "default_tools_approval_mode": "auto"}}}}
@@ -203,10 +213,12 @@ class CodexAdapter:
             return {"decision": "accept" if allowed else "decline"}
         if method == "item/fileChange/requestApproval":
             changes = self.items.get(params.get("itemId"), {}).get("changes")
-            paths = [c.get("path") for c in changes if isinstance(c, dict)] if isinstance(changes, list) else []
-            allowed = bool(paths)  # a change whose files are unknown is not approved
-            for path in paths:
-                allowed = allowed and await self._ask("fileChange", {"path": path})
+            changes = [c for c in changes if isinstance(c, dict)] if isinstance(changes, list) else []
+            allowed = bool(changes)  # a change whose files are unknown is not approved
+            for c in changes:
+                kind = c["kind"] if isinstance(c.get("kind"), dict) else {"type": c.get("kind")}
+                for path in (c.get("path"), *filter(None, [kind.get("move_path")])):  # a file that moves has two places
+                    allowed = allowed and await self._ask("fileChange", {"path": path, "change": kind.get("type"), "diff": c.get("diff")})
             return {"decision": "accept" if allowed else "decline"}
         if method == "item/permissions/requestApproval":  # never granted in V1 (§9): recorded, then an empty grant
             await self._ask(method, {k: v for k, v in params.items() if k not in IDS})

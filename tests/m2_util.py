@@ -22,7 +22,7 @@ def substitutions(provider, mode, resume=None, **overrides):
     m = json.loads((FIXTURES / DIRS[provider] / "modes.json").read_text())[mode]
     if provider == "claude":
         subs = {"session_flag": "--resume" if resume else "--session-id", "session_arg": resume or UUID,
-                "permission_mode": m["permission_mode"], "settings": {"$json": m["settings"]}, "extra": m["extra"],
+                "permission_mode": m["permission_mode"], "settings": {"$json": m["settings"]}, "tools": m["tools"],
                 "reported": m["reported"], "reported_mode": m["reported"], "gate_answer": "success"}
     elif provider == "codex":
         subs = {"sandbox": m["sandbox"], "reported_policy": "on-request", "reported_reviewer": "user",

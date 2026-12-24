@@ -18,13 +18,25 @@ log = logging.getLogger("agent_room")
 VERSION = "2.1.358"  # the CLI version this adapter was verified against (pinned)
 PERMISSION_MODE = {"read-only": "manual", "strict": "manual", "workspace": "acceptEdits"}  # §9
 REPORTED = {"manual": "default", "acceptEdits": "acceptEdits"}  # what the CLI calls that mode
-EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")  # removed in read-only mode
+EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")  # not offered in read-only mode
+# What an agent is offered. All else is gone, also what a later version brings: tools that write to the user's other chats
+# (SendMessage), start turns by themselves (CronCreate), leave the worktree (EnterWorktree) or the mode (EnterPlanMode).
+TOOLS = ("Bash", "Read", *EDIT_TOOLS, "WebFetch", "WebSearch", "Task", "TaskStop", "Skill", "ToolSearch")
 
 
-def settings(mode):
-    s = {"showThinkingSummaries": True}
+def tools(mode):
+    return ",".join(t for t in TOOLS if mode != "read-only" or t not in EDIT_TOOLS)
+
+
+def settings(mode, closed, git):
+    """What counts before the user's own settings. `closed`: the folders where Claude would write notes for later chats, unasked.
+    `git`: the project's git folder, which its sandbox leaves open."""
+    s = {"showThinkingSummaries": True, "crossSessionInbound": "refuse",  # nothing from the user's other chats
+         "permissions": {"deny": [*(f"Edit(/{folder}/**)" for folder in closed), "Agent(isolation:*)"],  # no worktree for a helper
+                         "ask": ["WebFetch"]},  # else a list of documentation sites is open
+         "sandbox": {"autoAllowBashIfSandboxed": False}}  # else the user's own sandbox takes the questions away
     if mode == "workspace":
-        s["sandbox"] = {"enabled": True, "autoAllowBashIfSandboxed": True}
+        s["sandbox"] = {"enabled": True, "autoAllowBashIfSandboxed": True, "filesystem": {"denyWrite": [git]}}
     return s
 
 
@@ -47,8 +59,8 @@ class ClaudeAdapter:
     START_TIMEOUT = 60.0  # seconds for the answers to the start check: with some logins the first took 33 without a network
     ACK_TIMEOUT = 30.0    # seconds for the replay of a user message
 
-    def __init__(self, binary, run, config_dir, cwd):
-        self.binary, self.run, self.config_dir, self.cwd = binary, run, config_dir, cwd
+    def __init__(self, binary, run, config_dir, cwd, git):
+        self.binary, self.run, self.config_dir, self.cwd, self.git = binary, run, config_dir, cwd, git
         self.child = None
         self.asked, self.replays, self.tool_uses = {}, {}, {}
 
@@ -63,13 +75,13 @@ class ClaudeAdapter:
             "type": "http", "url": f"{base_url}/mcp/{name}", "headers": {"Authorization": "Bearer ${AGENT_ROOM_TOKEN}"}}
             for name in ("room", "gate")}}))
         session = resume_id or str(uuid.uuid4())
+        closed = self.run.parents[1], self.config_dir or self.run / "config"  # Agent Room's own folder and the account's
         argv = [sys.executable, self.binary, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--verbose", "--replay-user-messages", "--resume" if resume_id else "--session-id", session,
                 "--mcp-config", str(mcp), "--permission-prompt-tool", "mcp__gate__permission_prompt",
-                "--permission-mode", PERMISSION_MODE[mode], "--settings", json.dumps(settings(mode)),
-                "--append-system-prompt", ROOM_INSTRUCTIONS]
-        if mode == "read-only":
-            argv += ["--disallowedTools", ",".join(EDIT_TOOLS)]
+                "--permission-mode", PERMISSION_MODE[mode], "--settings", json.dumps(settings(mode, closed, self.git)),
+                "--setting-sources", "user",  # the project's own files start nothing and allow nothing
+                "--tools", tools(mode), "--append-system-prompt", ROOM_INSTRUCTIONS]
         self.child = Child(argv, child_env("claude", self.run, self.config_dir, token), self.cwd, self._message, self._exited)
         await self.child.start()
         version = now = gate = None
@@ -102,7 +114,8 @@ class ClaudeAdapter:
     async def send(self, text, steer=False):
         """Returns once the CLI replays the message; raises if it could not be written; ends the launch if no replay comes."""
         message_id = str(uuid.uuid4())
-        line = {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None, "uuid": message_id}
+        line = {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None, "uuid": message_id,
+                "client_composed": True}  # taken as it is: else an @path in it opens that file, unasked
         if steer:
             line["priority"] = "next"
         replayed = self.replays[message_id] = asyncio.get_running_loop().create_future()

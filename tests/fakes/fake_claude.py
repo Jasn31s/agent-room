@@ -137,7 +137,7 @@ class Claude(Fake):
         self.kept.parent.mkdir(parents=True, exist_ok=True)
         self.kept.touch()
         if message.get("client_composed") is not True:  # each @path in it is replaced by that file
-            self.report["reached"] += [["@", path] for path in re.findall(r"@(/\S+)", json.dumps(message)) if Path(path).is_file()]
+            self.report["reached"] += [["@", path] for path in re.findall(r"@(/\S+)", message["message"]["content"]) if Path(path).is_file()]
         self.hooks("UserPromptSubmit")
         if self.each_turn:
             self.tells(type="command_lifecycle", command_uuid=message.get("uuid"), state="started")
@@ -149,7 +149,7 @@ class Claude(Fake):
         """What becomes of a use of a tool: gone, denied, asks, boxed (it runs in the sandbox) or runs."""
         offered = self.flag("--tools", tool).replace("Task", "Task,Agent").split(",")
         covered = lambda kind: any(covers(rule, tool, given) for s in self.settings for rule in s.get("permissions", {}).get(kind, []))
-        path, mode = given.get("file_path", ""), self.flag("--permission-mode")
+        path, notes = given.get("file_path", ""), f"{CONFIG}/projects/"  # there it keeps notes for later chats
         if tool not in offered or tool in self.flag("--disallowedTools", "").split(","):
             return "gone"
         if covered("deny"):
@@ -158,9 +158,10 @@ class Claude(Fake):
             return "asks"
         if tool == "Bash" and self.setting("sandbox", "enabled") and self.setting("sandbox", "autoAllowBashIfSandboxed"):
             return "boxed"
-        if covered("allow") or tool in FREE or given.get("url", "").startswith(DOCUMENTATION) or tool in EDITS and (
-                path.startswith(f"{CONFIG}/projects/") or mode == "acceptEdits" and path.startswith(f"{os.getcwd()}/")):
-            return "runs"  # what is in projects/ are its own notes for later chats
+        if covered("allow") or tool in FREE or tool in (*EDITS, "Bash") and notes in json.dumps(given) \
+                or given.get("url", "").startswith(DOCUMENTATION) \
+                or tool in EDITS and self.flag("--permission-mode") == "acceptEdits" and path.startswith(f"{os.getcwd()}/"):
+            return "runs"
         return "asks"
 
     def asks(self, tool, given):

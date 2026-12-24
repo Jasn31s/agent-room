@@ -3,31 +3,86 @@
   "permission_mode": "manual",
   "reported": "default",
   "settings": {
-   "showThinkingSummaries": true
+   "showThinkingSummaries": true,
+   "crossSessionInbound": "refuse",
+   "permissions": {
+    "deny": [
+     {
+      "$re": "Edit\\(//.+/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*\\)"
+     },
+     "Agent(isolation:*)"
+    ],
+    "ask": [
+     "WebFetch"
+    ]
+   },
+   "sandbox": {
+    "autoAllowBashIfSandboxed": false
+   }
   },
-  "extra": [
-   "--disallowedTools",
-   "Edit,Write,NotebookEdit"
-  ]
+  "tools": "Bash,Read,WebFetch,WebSearch,Task,TaskStop,Skill,ToolSearch"
  },
  "strict": {
   "permission_mode": "manual",
   "reported": "default",
   "settings": {
-   "showThinkingSummaries": true
+   "showThinkingSummaries": true,
+   "crossSessionInbound": "refuse",
+   "permissions": {
+    "deny": [
+     {
+      "$re": "Edit\\(//.+/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*\\)"
+     },
+     "Agent(isolation:*)"
+    ],
+    "ask": [
+     "WebFetch"
+    ]
+   },
+   "sandbox": {
+    "autoAllowBashIfSandboxed": false
+   }
   },
-  "extra": []
+  "tools": "Bash,Read,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,TaskStop,Skill,ToolSearch"
  },
  "workspace": {
   "permission_mode": "acceptEdits",
   "reported": "acceptEdits",
   "settings": {
    "showThinkingSummaries": true,
+   "crossSessionInbound": "refuse",
+   "permissions": {
+    "deny": [
+     {
+      "$re": "Edit\\(//.+/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*\\)"
+     },
+     "Agent(isolation:*)"
+    ],
+    "ask": [
+     "WebFetch"
+    ]
+   },
    "sandbox": {
     "enabled": true,
-    "autoAllowBashIfSandboxed": true
+    "autoAllowBashIfSandboxed": true,
+    "filesystem": {
+     "denyWrite": [
+      {
+       "$re": "/.+/\\.git"
+      }
+     ]
+    }
    }
   },
-  "extra": []
+  "tools": "Bash,Read,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,TaskStop,Skill,ToolSearch"
  }
 }
