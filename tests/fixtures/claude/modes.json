@@ -19,6 +19,18 @@
      "WebFetch"
     ]
    },
+   "hooks": {
+    "WorktreeCreate": [
+     {
+      "hooks": [
+       {
+        "type": "command",
+        "command": "false"
+       }
+      ]
+     }
+    ]
+   },
    "sandbox": {
     "autoAllowBashIfSandboxed": false
    },
@@ -48,6 +60,18 @@
      "WebFetch"
     ]
    },
+   "hooks": {
+    "WorktreeCreate": [
+     {
+      "hooks": [
+       {
+        "type": "command",
+        "command": "false"
+       }
+      ]
+     }
+    ]
+   },
    "sandbox": {
     "autoAllowBashIfSandboxed": false
    },
@@ -75,6 +99,18 @@
     ],
     "ask": [
      "WebFetch"
+    ]
+   },
+   "hooks": {
+    "WorktreeCreate": [
+     {
+      "hooks": [
+       {
+        "type": "command",
+        "command": "false"
+       }
+      ]
+     }
     ]
    },
    "sandbox": {

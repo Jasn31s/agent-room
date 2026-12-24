@@ -52,7 +52,7 @@ class Codex(Fake):
         super().__init__(forbidden, servers)
         self.report |= {"reached": [], "cleaned": 0}
         self.known = {"sandbox": self.sandbox, "turns": self.turns}
-        self.call, self.experimental, self.history, self.commands = {}, False, 10, []
+        self.call, self.experimental, self.history, self.commands, self.interrupted = {}, False, 10, [], False
 
     def own(self):
         return tomllib.loads((CONFIG / "config.toml").read_text()) if (CONFIG / "config.toml").exists() else {}
@@ -113,14 +113,17 @@ class Codex(Fake):
         elif method == "turn/start":
             kept.parent.mkdir(exist_ok=True)
             kept.touch()
+        elif method == "turn/interrupt":
+            self.interrupted = True
         elif method == "thread/backgroundTerminals/clean":
-            if not self.experimental or not params.get("threadId"):
-                self.refuse(message, "thread/backgroundTerminals/clean requires experimentalApi capability and a threadId")
+            if not self.experimental or params.get("threadId") != self.call.get("threadId", "thr_demo"):
+                self.refuse(message, "thread/backgroundTerminals/clean requires experimentalApi capability and the threadId")
                 return True
             for command in self.commands:
                 with suppress(ProcessLookupError):
                     os.killpg(command.pid, signal.SIGKILL)
-            self.report["cleaned"] += 1
+            self.report["cleaned"] += self.interrupted  # before that the turn goes on, and starts more
+            self.interrupted = False
             self.save()
             self.write(json.dumps({"id": message["id"], "result": {}}).encode())
             return True

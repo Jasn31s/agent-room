@@ -50,7 +50,7 @@ class Fake:
         environ = Path("/proc/self/environ")
         env = dict(os.environ) if not environ.exists() else dict(
             item.split("=", 1) for item in environ.read_bytes().decode().split("\0") if "=" in item)
-        self.report = {"pid": os.getpid(), "argv": self.argv, "env": env, "done": 0, "failures": [], "signals": []}
+        self.report = {"pid": os.getpid(), "argv": self.argv, "env": env, "done": 0, "failures": [], "signals": [], "lines": []}
         signal.signal(signal.SIGINT, self._interrupted)
 
     def _interrupted(self, sig, frame):  # what a CLI in -p mode does on SIGINT: stop the turn and exit
@@ -114,6 +114,7 @@ class Fake:
         except ValueError:
             self.fail(f"not JSON: {line[:200]!r}")
         self.check(message, "a line received")
+        self.report["lines"].append(message)
         if isinstance(message, dict):
             self.find_servers(self, message)
         return message
@@ -142,8 +143,8 @@ class Fake:
         self.fail(f"no such step: {kind}")
 
     def start(self, command):
-        """Start a program, as the real ones start what some file names: unasked."""
-        subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        """Start a program, as the real ones start what some file names: unasked. Returns its exit status."""
+        return subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=10).returncode
 
     def mcp(self, server, tool, args):
         sys.path.insert(0, str(ROOT))  # the simulated CLI reaches the hub the way a real one would: MCP over HTTP

@@ -5,12 +5,15 @@ Approvals do not pass through this adapter: the CLI calls the hub's MCP gate too
 import asyncio
 import json
 import logging
+import re
 import signal
 import sys
 import uuid
+from pathlib import Path
 
 from ..hub import ACTIONS
 from ..server import ROOM_INSTRUCTIONS
+from ..verify import _git_dirs
 from . import GONE, child_env, loopback
 from .process import Child, NotRunning
 
@@ -35,9 +38,11 @@ def tools(mode):
 def settings(mode, closed, git):
     """What counts before the user's own settings. `closed`: the folders where Claude would write notes for later chats, unasked.
     `git`: the project's git folder, which its sandbox leaves open."""
+    literal = [re.sub(r"([][\\*?!])", r"\\\1", str(folder)) for folder in closed]  # a rule is a pattern, and a folder may be called [work]
     s = {"showThinkingSummaries": True, "crossSessionInbound": "refuse",  # nothing from the user's other chats
-         "permissions": {"deny": [*(f"Edit(/{folder}/**)" for folder in closed), "Agent(isolation:*)"],  # no worktree for a helper
+         "permissions": {"deny": [*(f"Edit(/{folder}/**)" for folder in literal), "Agent(isolation:*)"],  # no worktree for a helper,
                          "ask": ["WebFetch"]},  # else a list of documentation sites is open
+         "hooks": {"WorktreeCreate": [{"hooks": [{"type": "command", "command": "false"}]}]},  # also if its own definition wants one
          "sandbox": {"autoAllowBashIfSandboxed": False},  # else the user's own sandbox takes the questions away
          "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}  # what ends in the background starts turns that nobody asked for
     if mode == "workspace":
@@ -64,10 +69,11 @@ class ClaudeAdapter:
     START_TIMEOUT = 60.0  # seconds for the answers to the start check: with some logins the first took 33 without a network
     ACK_TIMEOUT = 30.0    # seconds until the CLI has a message in its queue
 
-    def __init__(self, binary, run, config_dir, cwd, git):
-        self.binary, self.run, self.config_dir, self.cwd, self.git = binary, run, config_dir, cwd, git
+    def __init__(self, binary, run, config_dir, cwd, repository):
+        """`repository`: the project's folder if its agents work in git worktrees, else None."""
+        self.binary, self.run, self.config_dir, self.cwd, self.repository = binary, run, config_dir, cwd, repository
         self.child = None
-        self.asked, self.sent, self.tool_uses = {}, {}, {}
+        self.asked, self.sent, self.tool_uses, self.tasks = {}, {}, {}, set()
         self.noted = asyncio.Event()  # the hub has the id of the conversation
 
     def expected_config(self, mode):
@@ -82,10 +88,12 @@ class ClaudeAdapter:
             for name in ("room", "gate")}}))
         session = resume_id or str(uuid.uuid4())
         closed = self.run.parents[1], self.config_dir or self.run / "config"  # Agent Room's own folder and the account's
+        # The git folder that all worktrees share. A folder without one is not to get one.
+        git = _git_dirs(self.repository)[1] if self.repository else Path(self.cwd).resolve() / ".git"
         argv = [sys.executable, self.binary, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--verbose", "--replay-user-messages", "--resume" if resume_id else "--session-id", session,
                 "--mcp-config", str(mcp), "--permission-prompt-tool", "mcp__gate__permission_prompt",
-                "--permission-mode", PERMISSION_MODE[mode], "--settings", json.dumps(settings(mode, closed, self.git)),
+                "--permission-mode", PERMISSION_MODE[mode], "--settings", json.dumps(settings(mode, closed, str(git))),
                 "--setting-sources", "user",  # the project's own files start nothing and allow nothing
                 "--tools", tools(mode), "--append-system-prompt", ROOM_INSTRUCTIONS]
         self.child = Child(argv, child_env("claude", self.run, self.config_dir, token), self.cwd, self._message, self._exited)
@@ -145,6 +153,7 @@ class ClaudeAdapter:
     async def stop(self):
         if self.child:
             await self.child.stop()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
 
     async def _exited(self, code):
         for answer in self.asked.values():
@@ -159,13 +168,16 @@ class ClaudeAdapter:
             asked = self.asked.get(answer.get("request_id"))
             if asked and not asked.done():
                 asked.set_result(_dict(answer.get("response")) if answer.get("subtype") == "success" else None)
-        elif kind == "control_request":
-            await self._refuse(message.get("request_id"), _dict(message.get("request")))
+        elif kind == "control_request":  # answered beside the reading, which must never wait until the CLI reads
+            task = asyncio.create_task(self._refuse(message.get("request_id"), _dict(message.get("request"))))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
         elif kind == "command_lifecycle" and message.get("command_uuid") in self.sent:
             queued, begun = self.sent[message["command_uuid"]]
             if message.get("state") in ("queued", "started"):
                 queued.set()
-            if message.get("state") == "started":
+            if message.get("state") == "started":  # before send() returns: else the hub would offer the next turn in the middle of this one
+                await self.emit({"type": "state", "state": "running"})
                 begun.set()
         elif kind == "user" and message.get("uuid") in self.sent:  # its replay, which comes only with the model's first words
             for event in self.sent[message["uuid"]]:

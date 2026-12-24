@@ -68,6 +68,7 @@ class Fakes(unittest.TestCase):
                    "--permission-mode", "manual", "--settings", json.dumps({
                        "showThinkingSummaries": True, "crossSessionInbound": "refuse", "sandbox": {"autoAllowBashIfSandboxed": False},
                        "permissions": {"deny": ["Edit(//h/**)", "Edit(//c/**)", "Agent(isolation:*)"], "ask": ["WebFetch"]},
+                       "hooks": {"WorktreeCreate": [{"hooks": [{"type": "command", "command": "false"}]}]},
                        "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}),
                    "--setting-sources", "user", "--tools", "Bash,Read,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,TaskStop,Skill,ToolSearch",
                    "--append-system-prompt", "Agent Room connects you"]

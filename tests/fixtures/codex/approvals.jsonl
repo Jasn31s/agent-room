@@ -6,10 +6,10 @@
 {"recv": {"jsonrpc": "2.0", "id": 101, "result": {"decision": "accept"}}}
 {"send": {"id": 102, "method": "item/commandExecution/requestApproval", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "itemId": "cmd_2", "command": "rm -rf build", "cwd": "/workspace"}}}
 {"recv": {"jsonrpc": "2.0", "id": 102, "result": {"decision": "decline"}}}
-{"send": {"method": "item/started", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "item": {"type": "fileChange", "id": "fc_1", "status": "inProgress", "changes": [{"path": "/workspace/src/a.py", "kind": "update", "diff": "+1"}]}}}}
+{"send": {"method": "item/started", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "item": {"type": "fileChange", "id": "fc_1", "status": "inProgress", "changes": [{"path": "/workspace/src/a.py", "kind": {"type": "update", "move_path": null}, "diff": "+1"}]}}}}
 {"send": {"id": 103, "method": "item/fileChange/requestApproval", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "itemId": "fc_1", "reason": "edit a.py"}}}
 {"recv": {"jsonrpc": "2.0", "id": 103, "result": {"decision": "accept"}}}
-{"send": {"method": "item/started", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "item": {"type": "fileChange", "id": "fc_2", "status": "inProgress", "changes": [{"path": "/workspace/src/b.py", "kind": "update", "diff": "+2"}]}}}}
+{"send": {"method": "item/started", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "item": {"type": "fileChange", "id": "fc_2", "status": "inProgress", "changes": [{"path": "/workspace/src/b.py", "kind": {"type": "update", "move_path": null}, "diff": "+2"}]}}}}
 {"send": {"id": 104, "method": "item/fileChange/requestApproval", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "itemId": "fc_2", "reason": "edit b.py"}}}
 {"recv": {"jsonrpc": "2.0", "id": 104, "result": {"decision": "decline"}}}
 {"send": {"id": 105, "method": "item/permissions/requestApproval", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "itemId": "cmd_3", "permissions": {"network": {"enabled": true}}}}}

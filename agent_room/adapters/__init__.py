@@ -9,7 +9,6 @@ import os
 import re
 from pathlib import Path
 
-from ..verify import _git_dirs
 from .process import Exact
 
 FAKES = Path(__file__).resolve().parents[2] / "tests" / "fakes"  # the only place a CLI may be launched from
@@ -59,6 +58,5 @@ def adapter_for(hub, agent):
         cwd = Exact(cwd)
     module, name = CLASSES[agent["provider"]]
     adapter = getattr(importlib.import_module(f"{__name__}.{module}"), name)
-    # What Claude's sandbox leaves open: the git folder that all worktrees share. A folder without one is not to get one.
-    git = {"git": str(_git_dirs(project)[1] if repository else Path(cwd) / ".git")} if name == "ClaudeAdapter" else {}
-    return adapter(binary=binary, run=run, config_dir=agent["config_dir"], cwd=cwd, **git)
+    more = {"repository": project if repository else None} if name == "ClaudeAdapter" else {}
+    return adapter(binary=binary, run=run, config_dir=agent["config_dir"], cwd=cwd, **more)

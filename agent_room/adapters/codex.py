@@ -226,7 +226,7 @@ class CodexAdapter:
             changes = [c for c in changes if isinstance(c, dict)] if isinstance(changes, list) else []
             allowed = bool(changes)  # a change whose files are unknown is not approved
             for c in changes:
-                kind = c["kind"] if isinstance(c.get("kind"), dict) else {"type": c.get("kind")}
+                kind = c["kind"] if isinstance(c.get("kind"), dict) else {}
                 for path in (c.get("path"), *filter(None, [kind.get("move_path")])):  # a file that moves has two places
                     allowed = allowed and await self._ask("fileChange", {"path": path, "change": kind.get("type"), "diff": c.get("diff")})
             return {"decision": "accept" if allowed else "decline"}

@@ -3,5 +3,5 @@
 {"send": {"id": "$id", "result": {"turn": {"id": "turn_1", "status": "inProgress", "items": []}}}}
 {"send": {"method": "turn/started", "params": {"threadId": "@thread_id@", "turn": {"id": "turn_1"}}}}
 {"send": {"method": "item/completed", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "item": {"type": "commandExecution", "id": "cmd_9", "command": "ls", "status": "completed", "exitCode": 0, "aggregatedOutput": "OUTPUT-CANARY sk-ant-api03-CANARYcanaryCANARYcanary0123 ghp_CANARYcanary0123456789abcdefghij AKIACANARY0123456789"}}}}
-{"send": {"method": "item/completed", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "item": {"type": "fileChange", "id": "fc_9", "status": "completed", "changes": [{"path": "/workspace/a.py", "kind": "update", "diff": "sk-ant-api03-CANARYcanaryCANARYcanary0123 ghp_CANARYcanary0123456789abcdefghij AKIACANARY0123456789"}]}}}}
+{"send": {"method": "item/completed", "params": {"threadId": "@thread_id@", "turnId": "turn_1", "item": {"type": "fileChange", "id": "fc_9", "status": "completed", "changes": [{"path": "/workspace/a.py", "kind": {"type": "update", "move_path": null}, "diff": "sk-ant-api03-CANARYcanaryCANARYcanary0123 ghp_CANARYcanary0123456789abcdefghij AKIACANARY0123456789"}]}}}}
 {"send": {"method": "turn/completed", "params": {"threadId": "@thread_id@", "turn": {"id": "turn_1", "status": "completed"}}}}

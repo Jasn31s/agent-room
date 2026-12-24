@@ -6,7 +6,8 @@ from its environment, and fails if the file holds the token itself.
 By itself it does what Claude Code 2.1.358 did offline (M5_FIXES_PLAN.md): it obeys the project until it is told not to, keeps
 its conversations, says when it has a message and when it begins with it, and decides which use of a tool needs a yes. More
 steps, for what the AI in it wants and what else happens to it:
-  {"use": [tool, input]}   it uses a tool. `used` in the report says how that went, `reached` what it got to
+  {"use": [tool, input]}   it uses a tool. `used` in the report says how that went, `reached` what it got to, `answer` what
+                           the gate's last answer consisted of
   {"tell": text}           it writes to its colleagues, with the tool that it was told of
   {"busy": seconds}        a step takes that long. Messages that come meanwhile wait in its queue
   {"alone": n}             n commands in the background are done. Each gives it a turn that nobody asked for
@@ -23,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from _scenario import Fake, pairs
@@ -43,12 +45,20 @@ def forbidden(value):
     return None
 
 
+def named(pattern, text):
+    """Whether a folder that a rule names is in a text. The name is a pattern: [ab] is one letter, * and ? are any. A backslash before
+    one of these makes it itself."""
+    any_ = {"*": "[^/]*", "?": "[^/]"}
+    parts = (re.escape(p[1:]) if p[0] == "\\" and p[1:] else p if len(p) > 2 else any_.get(p, re.escape(p)) for p in re.findall(r"\\.|\[[^]]+\]|.", pattern))
+    return re.search("".join(parts) + "/", text) is not None
+
+
 def covers(rule, tool, given):
     """Whether a permission rule is about this use of a tool. One that is spelled otherwise covers nothing, and nobody is told."""
     name, _, inside = rule.removesuffix(")").partition("(")
     if name == "Edit":  # about whatever writes a file. An absolute path begins with two slashes
         folder = re.fullmatch(r"/(/.+)/\*\*", inside)
-        return bool(folder) and tool in (*EDITS, "Bash") and folder[1] + "/" in json.dumps(given)
+        return bool(folder) and tool in (*EDITS, "Bash") and named(folder[1], json.dumps(given))
     if name == "Agent":
         return tool in ("Agent", "Task") and inside.removesuffix(":*") in given
     if name == "Bash":
@@ -64,11 +74,12 @@ def files(path):
 class Claude(Fake):
     def __init__(self):
         super().__init__(forbidden, lambda fake, message: None, Claude.begin)
-        self.report |= {"used": [], "reached": []}
+        self.report |= {"used": [], "reached": [], "answer": []}
         self.gate, self.each_turn, self.clock = {}, None, 1
 
     def flag(self, name, default=None):
-        return self.argv[self.argv.index(name) + 1] if name in self.argv[:-1] else default
+        """What follows that flag. Of two, the last one counts."""
+        return next((value for flag, value in reversed([*zip(self.argv, self.argv[1:])]) if flag == name), default)
 
     def begin(self):
         self.read_servers()
@@ -112,10 +123,9 @@ class Claude(Fake):
                 return found
 
     def hooks(self, event):
-        for settings in self.settings:
-            for entry in settings.get("hooks", {}).get(event, []):
-                for hook in entry["hooks"]:
-                    self.start(["/bin/sh", "-c", hook["command"]])
+        """Start the hooks for that event. Returns their exit statuses."""
+        return [self.start(["/bin/sh", "-c", hook["command"]]) for settings in self.settings
+                for entry in settings.get("hooks", {}).get(event, []) for hook in entry["hooks"]]
 
     # ---- messages ------------------------------------------------------------------------------
 
@@ -142,6 +152,7 @@ class Claude(Fake):
         self.hooks("UserPromptSubmit")
         if self.each_turn:
             self.tells(type="command_lifecycle", command_uuid=message.get("uuid"), state="started")
+            time.sleep(0.02)  # the next line comes a moment later
             self.turn()
 
     # ---- tools ---------------------------------------------------------------------------------
@@ -157,8 +168,11 @@ class Claude(Fake):
             return "denied"
         if covered("ask"):
             return "asks"
-        if tool == "Bash" and self.setting("sandbox", "enabled") and self.setting("sandbox", "autoAllowBashIfSandboxed"):
-            return "boxed"
+        if tool == "Bash" and self.setting("sandbox", "enabled"):
+            if given.get("dangerouslyDisableSandbox") and self.setting("sandbox", "allowUnsandboxedCommands") is not False:
+                return "asks"  # it may always ask to run a command outside its sandbox, unless that is forbidden
+            if self.setting("sandbox", "autoAllowBashIfSandboxed"):
+                return "boxed"
         if covered("allow") or tool in FREE or tool in (*EDITS, "Bash") and notes in json.dumps(given) \
                 or given.get("url", "").startswith(DOCUMENTATION) \
                 or tool in EDITS and self.flag("--permission-mode") == "acceptEdits" and path.startswith(f"{os.getcwd()}/"):
@@ -174,6 +188,7 @@ class Claude(Fake):
         asking.join(self.gate.get("timeout", PATIENCE) / 1000 / self.clock)
         if not answers:
             return "no answer in time"
+        self.report["answer"] = sorted(answers[0])
         return "an answer that is too long" if len(json.dumps(answers[0])) > LONGEST else answers[0].get("behavior")
 
     def use(self, tool, given):
@@ -193,9 +208,18 @@ class Claude(Fake):
         if tool in EDITS:
             Path(given["file_path"]).parent.mkdir(parents=True, exist_ok=True)
             Path(given["file_path"]).write_text(given["content"])
+        elif self.worktree(given):
+            if any(self.hooks("WorktreeCreate")):  # such a hook takes the place of git. This one refuses
+                return False
+            self.report["reached"].append(["a worktree of its own", given])
         else:
             self.report["reached"].append([tool, given])
         return True
+
+    def worktree(self, given):
+        """Whether a helper wants a worktree of its own: this time, or always, by its definition in the user's account folder."""
+        definition = CONFIG / "agents" / f"{given.get('subagent_type')}.md"
+        return "isolation" in given or definition.exists() and "isolation: worktree" in definition.read_text()
 
     def runs(self, command, closed):
         """Run a command. If it changed what the sandbox closes, that is undone: the real one would not have let it."""
@@ -237,7 +261,7 @@ class Claude(Fake):
                 self.tells(type="result", subtype="success", is_error=False, result=f"By myself: {kind} {n + 1}.")
         elif kind == "ask":
             self.write(json.dumps({"type": "control_request", "request_id": "req_900", "request": value}).encode())
-            answer = self.wait(3, lambda m: m.get("type") == "control_response" and m["response"].get("request_id") == "req_900")
+            answer = self.wait(1.5, lambda m: m.get("type") == "control_response" and m["response"].get("request_id") == "req_900")
             if answer is None:  # one with the id elsewhere is no answer to it
                 self.fail(f"its host has not answered: {value['subtype']}")
             self.report["reached"].append(["host", {k: v for k, v in answer["response"].items() if k != "request_id"}])
