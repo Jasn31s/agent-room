@@ -102,15 +102,17 @@ CASES = [
     ("A3m", "adapters.codex", 'change = "replace"', "pass"),  # nothing of the file that is lost
     ("A3n", "adapters.codex", 'kind.get("type") == "add" or path == kind.get("move_path")', 'kind.get("type") == "add"'),
     ("A3o", "adapters.codex", 'kind.get("type") == "add" or path == kind.get("move_path")', 'path == kind.get("move_path")'),
-    ("A3x", "hub", "if Path(path).is_relative_to(here):", "if False:"),  # in a room on a link, every file would lead elsewhere
     ("A3p", "adapters.codex", "if new and isinstance(path, str) and", 'if self.mode == "strict" and new and isinstance(path, str) and'),
     ("A3q", "hub", 'if action in ("file_change", "file_read") and self._leads', 'if a["worktree_path"] and action in ("file_change", "file_read") and self._leads'),
     ("A3r", "adapters.codex", '"change": change, ', '"change": change if not self.finished else "update", '),  # from the second turn on
     ("A3s", "adapters.codex", '"diff": c.get("diff")}', '"diff": c.get("diff") if not self.finished else None}'),
     ("A3t", "adapters.codex", MOVES, MOVES.replace('kind.get("move_path")', 'kind.get("move_path") if not self.finished else None')),
-    ("A3u", "hub", "len(set(places := self._leads(a, tool, tool_input))) > 1", "False"),  # the human sees only its name in the project
-    ("A3v", "hub", 'if not problem and action in ("file_change", "file_read") and', 'if not problem and tool == "fileChange" and'),
-    ("A3w", "hub", 'if not problem and action in ("file_change", "file_read") and', 'if not problem and action == "file_change" and a["worktree_path"] and'),
+    ("A3u", "hub", "if len(set(places)) > 1:", "if False:"),  # the human sees only its name in the project
+    ("A3v", "hub", 'if not problem and action in ("file_change", "file_read") else []', 'if not problem and tool == "fileChange" else []'),
+    ("A3w", "hub", 'if not problem and action in ("file_change", "file_read") else []',
+     'if not problem and action == "file_change" and a["worktree_path"] else []'),
+    ("A3x", "hub", "if Path(path).is_relative_to(here):", "if False:"),  # in a room on a link, every file would lead elsewhere
+    ("A3y", "hub", "if places and places != self._leads(a, tool, tool_input) else None", "if False else None"),  # another place by now
     ("A4a", "adapters.claude", '"ask": ["WebFetch"]', '"ask": []'),
     ("A4b", "adapters.codex", '"web_search": "cached",', ""),
     ("A4c", "adapters.claude", '"ask": ["WebFetch"]', '"ask": ["WebFetch(domain:docs.python.org)"]'),

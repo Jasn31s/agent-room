@@ -1575,9 +1575,10 @@ class Hub:
             rid = self._write(
                 "INSERT INTO permission_requests(agent_id, tool, subject, input_json) VALUES (?,?,?,?)",
                 (agent_id, scrub(str(tool))[:128], "" if problem else subject, json.dumps(clean))).lastrowid
-            if not problem and action in ("file_change", "file_read") and len(set(places := self._leads(a, tool, tool_input))) > 1:
-                self._write("UPDATE permission_requests SET input_json=? WHERE id=?",  # a link may take an edit out of the project:
-                            (json.dumps({**clean, "leads to": scrub(places[1])}), rid))  # the human sees where
+            places = self._leads(a, tool, tool_input) if not problem and action in ("file_change", "file_read") else []
+            if len(set(places)) > 1:  # a link may take an edit out of the project: the human sees where
+                self._write("UPDATE permission_requests SET input_json=? WHERE id=?",
+                            (json.dumps({**clean, "leads to": scrub(places[1])}), rid))
             call = (a, action, tool, subject, tool_input)
             ruled = (False, problem, "builtin") if problem else self._decide_by_rule(*call)
             if ruled:
@@ -1592,7 +1593,8 @@ class Hub:
             launch.requests.add(rid)
             allowed, reason = await fut
             if allowed:  # decided, but not yet handed over: that is the grant, so it is judged as of now
-                stale = self._stale(launch, call)
+                stale = self._stale(launch, call) or (
+                    "a link has changed where that path leads" if places and places != self._leads(a, tool, tool_input) else None)
                 if stale:
                     return False, stale
             granted = allowed

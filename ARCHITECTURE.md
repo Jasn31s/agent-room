@@ -1082,8 +1082,10 @@ register, receive a turn or overwrite a later one, however late its startup comp
   The deny covers the whole home and exempts nothing. That is why agents' worktrees are beside the home and not in
   it ([M4_PLAN.md](M4_PLAN.md) §1 compares the options). The path that a file tool is given is also judged by where it
   leads from the agent's folder, through `..` or a symbolic link. If a link takes it elsewhere, the request says so (`leads to`):
-  a project can bring a link to any place, and its name in the project would be all that the human sees. `shortcut: a path only. A search pattern, a search
-  of a folder above the home and a relative path in a command are not caught; the last is the provider's sandbox's job.`
+  a project can bring a link to any place, and its name in the project would be all that the human sees. An allow does not
+  count if the path leads to another place by then. In a room on a closed folder itself the human decides.
+  `shortcut: a path only. A search pattern, a search of a folder above the home and a relative path in a command are not
+  caught; the last is the provider's sandbox's job.`
 - **The room's own tools are judged where they act.** A call to `send_message`, `read_messages`
   or `share_reasoning` passes through the same policy function as a permission request for it
   before it does anything: the hard denies and every remembered deny bind the call itself, for
@@ -1128,9 +1130,10 @@ register, receive a turn or overwrite a later one, however late its startup comp
   Claude settings file, a
   Codex execution-policy rule, an Antigravity `permissions.allow` list. The hub logs those tool
   calls from the event stream as "allowed by provider rule", and `doctor` lists the rules it
-  finds. To supervise those calls too, remove the rule. Two settings of Claude Code's work like such a rule: with
-  `autoMemoryDirectory` it keeps its notes in that folder, unasked, and with `disableAllHooks` a helper that the user has
-  defined with `isolation: worktree` gets a worktree, because the hub's own hook is off too (§3.1).
+  finds. To supervise those calls too, remove the rule. Three settings of Claude Code's work like such a rule:
+  with `autoMemoryDirectory` it keeps its notes in that folder, unasked; with `disableAllHooks` a helper that the user has
+  defined with `isolation: worktree` gets a worktree, because the hub's own hook is off too (§3.1); and
+  `additionalDirectories` opens those folders in `workspace`.
 
 **UI and API authentication.** The API that answers permission requests must not be reachable by
 an agent running `curl` or by a web page. The hub generates a token at startup, prints a one-time

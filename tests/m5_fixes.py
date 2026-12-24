@@ -576,6 +576,15 @@ class Fixes(M2Case):
                 self.assertEqual(await self.asked(agent_id, False), (
                     "fileChange", {"path": f"{here}/docs/x", "change": "add", "diff": new["diff"], "leads to": f"{self.outside}/x"}))
                 await self.ends(agent_id)
+                (here / "later").mkdir(exist_ok=True)
+                await edits("decline", {**new, "path": f"{here}/later/x"})
+                await self.comes(lambda: len(self.hub.pending), 1)
+                (here / "later").rmdir()
+                (here / "later").symlink_to(self.outside)  # while the human thinks: that is not what they were asked
+                self.assertNotIn("leads to", (await self.asked(agent_id, True))[1])
+                await self.ends(agent_id)
+                self.assertEqual(self.requests(agent_id)[-1][1], "expired")
+                (here / "later").unlink()
                 await self.hub.stop_agent(agent_id)
                 agent_id, given = self.chat("claude", mode, room=room), {"file_path": "docs/x", "content": "new"}
                 await self.begins(agent_id)

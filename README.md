@@ -195,7 +195,7 @@ not pass.
 The five commands that end in `_mutations` change one fragment of the source in memory at a time and report which suite
 notices. `tests.remediation_mutations` runs every case against the thirteen M1 and M2 suites, which takes
 several hours; name cases to run some of them (`python -m tests.remediation_mutations G1a G1b`).
-`tests.m3_mutations` runs M3's 16 cases, `tests.m4_mutations` M4's 392 and `tests.m5_mutations` 292 for the M5 fixes (`MUTATION_JOBS=4` runs
+`tests.m3_mutations` runs M3's 16 cases, `tests.m4_mutations` M4's 392 and `tests.m5_mutations` 293 for the M5 fixes (`MUTATION_JOBS=4` runs
 four suites at a time).
 
 `tests.real_programs` is the only test that starts the real Claude Code and Codex. Its first command downloads both with `npm` (about
