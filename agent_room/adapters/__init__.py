@@ -9,6 +9,8 @@ import os
 import re
 from pathlib import Path
 
+from .process import Exact
+
 FAKES = Path(__file__).resolve().parents[2] / "tests" / "fakes"  # the only place a CLI may be launched from
 CLASSES = {"claude": ("claude", "ClaudeAdapter"), "codex": ("codex", "CodexAdapter"), "antigravity": ("acp", "AcpAdapter")}
 CONFIG_VARS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "antigravity": None}  # Antigravity has none (§6)
@@ -49,7 +51,9 @@ def adapter_for(hub, agent):
     run = hub.home / "run" / str(agent["id"])  # scratch HOME and default config dir of this agent's CLI
     for scratch in (run / "home", run / "config"):
         scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
-    cwd = hub.db.execute("SELECT project_path FROM rooms WHERE id=?", (agent["room_id"],)).fetchone()[0]
+    cwd = hub._workdir(agent)  # by its path: at a first start the worktree is made only after this
+    if hub._project(agent["room_id"])[1]:
+        cwd = Exact(cwd)
     module, name = CLASSES[agent["provider"]]
     adapter = getattr(importlib.import_module(f"{__name__}.{module}"), name)
     return adapter(binary=binary, run=run, config_dir=agent["config_dir"], cwd=cwd)

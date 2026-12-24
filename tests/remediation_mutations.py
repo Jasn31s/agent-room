@@ -252,7 +252,7 @@ CASES = [
     ("S01", SCHEMA, "  CHECK (typeof(auto_turn_budget) = 'integer' AND auto_turn_budget BETWEEN 1 AND 1000),\n", ""),
     ("S02", SCHEMA, "  CHECK (typeof(auto_turns_left) = 'integer' AND auto_turns_left BETWEEN 0 AND auto_turn_budget),\n", ""),
     ("S03", SCHEMA, "CHECK (paused IN (0, 1) AND NOT (paused = 1 AND auto_turns_left > 0))", "CHECK (paused IN (0, 1))"),
-    ("S04", SCHEMA, "PRAGMA user_version = 4;", "PRAGMA user_version = 3;"),
+    ("S04", SCHEMA, "PRAGMA user_version = 5;", "PRAGMA user_version = 3;"),
     ("S05", SCHEMA, "exit_confirmed INTEGER NOT NULL DEFAULT 1 CHECK", "exit_confirmed INTEGER NOT NULL DEFAULT 0 CHECK"),
     # --- stale approvals
     ("Q01a", "hub", "ruled = self._decide_by_rule(*call) if allow else None", "ruled = None"),

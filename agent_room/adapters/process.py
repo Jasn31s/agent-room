@@ -6,6 +6,13 @@ from contextlib import suppress
 
 log = logging.getLogger("agent_room")
 
+# For an Exact folder the process looks for itself where it is, once it is there and nobody can move it any more.
+ENTER = 'cd -P -- "$0" && [ "$(pwd -P)" = "$0" ] && unset OLDPWD && exec "$@"'
+
+
+class Exact(str):
+    """A folder that a process may start in only if no link has led it there: agents can swap theirs for one at any moment."""
+
 
 class NotRunning(ConnectionError):
     """Raised before anything is written: the CLI cannot have received the line."""
@@ -33,9 +40,10 @@ class Child:
     async def start(self):
         if self._stopping is not None:  # stopped first: never spawn afterwards
             raise NotRunning("the CLI was stopped before it started")
+        argv, cwd = (["/bin/sh", "-c", ENTER, self.cwd, *self.argv], None) if isinstance(self.cwd, Exact) else (self.argv, self.cwd)
         self._spawn = asyncio.ensure_future(asyncio.create_subprocess_exec(
-            *self.argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL, env=self.env, cwd=self.cwd))
+            *argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, env=self.env, cwd=cwd))
         self.proc = await asyncio.shield(self._spawn)  # a cancelled start leaves the process to stop(), never orphaned
         self._reader = asyncio.create_task(self._read())
 

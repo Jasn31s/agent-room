@@ -15,6 +15,7 @@ Steps, one JSON object per line:
                                          "$id:<method>" the id of the last request of that method
   {"line": text} / {"big": n}            write text as it is, or a line of n bytes (malformed lines)
   {"mcp": [server, tool, args], "expect": pattern}   call a tool on an MCP server the CLI was given
+  {"sh": command}                        what the agent does itself, in the folder the CLI was started in
   {"sleep": seconds} {"exit": code} {"ignore": "SIGTERM"} {"wait": "eof"}
 Patterns: "*" is any value; {"$re": regex} a text it matches whole; {"$json": pattern} a text whose JSON
 matches; a mapping must have exactly the pattern's keys; a list its length; anything else is equal in
@@ -25,6 +26,7 @@ import json
 import os
 import re
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -143,6 +145,10 @@ class Fake:
                 self.write(b'{"pad": "' + b"x" * value + b'"}')
             elif kind == "mcp":
                 self.expect(rest[0][1] if rest else "*", self.mcp(*value), f"the answer of {value[1]}")
+            elif kind == "sh":
+                done = subprocess.run(["/bin/sh", "-c", value], capture_output=True, text=True)
+                if done.returncode:
+                    self.fail(f"sh {value!r}: status {done.returncode}, {done.stderr[-300:]}")
             elif kind == "sleep":
                 time.sleep(value)
             elif kind == "exit":
