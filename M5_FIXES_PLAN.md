@@ -1,7 +1,7 @@
 # M5 fixes: what has to change before the first real chat
 
-Status: plan only, 2026-12-24, for M4's code at `3166b0b`. Nothing in it is built. Until it is built and checked, no real Claude
-or Codex may be started in Agent Room.
+Status: accepted on 2026-12-24, not built yet. For M4's code at `3166b0b`. Until it is built and checked, no real Claude or Codex
+may be started in Agent Room, except offline in the test of D3.
 
 ## In short
 
@@ -55,10 +55,7 @@ Claude does not find your login yet. The hub takes one exact version of each pro
 once a month. And M5 brings two AIs, not three: Antigravity starts a project's programs unasked, and I found no switch against
 that.
 
-**What I need from you:** two answers. Section 4 says what I advise, and what happens if not.
-
-1. All 24 corrections?
-2. May the project keep a test that starts the real programs, as I did?
+**Decided on 24 December:** all 24 corrections, and the project keeps a test that starts the real programs, as I did (section 4).
 
 Section 5 lists what you will still notice. The rest is for the AIs that build and check this.
 
@@ -151,11 +148,12 @@ that reason, and then comes the correction.
 | 2 | A | A1 to A10 |
 | 3 | C | C1 to C9 |
 | 4 | Mutation cases; ARCHITECTURE (the versions at its top, §3, §3.1, §3.2, §4, §7 to §9, §10.2, §11, §12, Appendix A); README; `M5_FIXES_IMPLEMENTATION.md`, which lists every edit to an accepted test | D2 |
-| 5 | The check with the real programs, if you say yes (section 4) | D3 |
+| 5 | The check with the real programs | D3 |
 
-Every step also needs D1. It is built on M4's branch, or on `main` once M4 is there. The code is in
-`agent_room/adapters/claude.py`, `codex.py` and `__init__.py`, about 170 new lines, with the briefing and the long yes in
-`server.py` and two lines in `sanitize.py`. The tests are in `tests/m5_fixes.py`, named after their row.
+Every step also needs D1. It is built on M4 at `3166b0b`, whose steps 1 to 4 Codex has accepted, or on `main` once M4 is there.
+The redesign of the page shares only the README with it. The code is in `agent_room/adapters/claude.py`, `codex.py` and
+`__init__.py`, about 170 new lines, with the briefing and the long yes in `server.py` and two lines in `sanitize.py`. The tests
+are in `tests/m5_fixes.py`, named after their row.
 
 **Accepted tests that must change.** These edits only. With the first three the baseline held on the throwaway copy.
 
@@ -173,9 +171,11 @@ Every step also needs D1. It is built on M4's branch, or on `main` once M4 is th
 |---|---|
 | D1 | **The baseline holds.** The thirteen M1 and M2 suites: 313 run, 303 passed, exactly the 10 superseded errors. `tests.m2_gate`, `tests.m3_ui` and `tests.m4_verify` pass unedited. `tests.superseded` and `tests.audit_mutations` exit 0. `simulated()`, `child_env()` and `loopback()` are as they were. Runtime as for M4. |
 | D2 | **Mutations.** `tests.m5_mutations`, built like M4's runner, takes away one at a time each thing that a row's "Change" names. `tests.m5_fixes` notices every case by an assertion about that thing. A chat that no longer starts has noticed nothing, and neither has a suite that hangs. The unmutated control passes, and every fragment of every catalogue matches exactly once. The report lists for each row its test and its cases. |
-| D3 | **The real programs,** if you say yes to question 2. `tests.real_programs` plays every row with them, once with the correction and once without it, so that it is seen to notice the fault. It refuses to run where there is a network, and first hides the computer's own logins, because Claude also looks for one at a fixed place (probed). It opens the live gate inside its own process only, and is the one exception to M2's AC-11. The report has its output and the SHA-256 of both programs. For twelve rows (A4 to A10, C2, C3, C6 to C8) the other tests can only see that the hub sends the setting. Only this one sees that it works. If the builder's computer cannot switch the network off, the report says so, and a Claude session in the cloud runs it, as I did. |
+| D3 | **The real programs,** which you allowed on 24 December (section 4). `tests.real_programs` plays every row with them, once with the correction and once without it, so that it is seen to notice the fault. It refuses to run where there is a network, and first hides the computer's own logins, because Claude also looks for one at a fixed place (probed). It opens the live gate inside its own process only, and is the one exception to M2's AC-11. The report has its output and the SHA-256 of both programs. For twelve rows (A4 to A10, C2, C3, C6 to C8) the other tests can only see that the hub sends the setting. Only this one sees that it works. The builder and the verifier both run it. If a computer cannot switch the network off, its report says so, and a Claude session in the cloud runs it, as I did. |
 
-## 4. What you need to decide
+## 4. What you decided
+
+**Yes to both, on 24 December 2026.** For question 2 that lifts M2's ban for the test in D3 and for nothing else.
 
 | # | Question | My advice | If not |
 |---|---|---|---|
