@@ -51,8 +51,56 @@ function sync(list, items, make, update) {
 
 function time(at) {
   const when = new Date(at);
-  return h("time", { dateTime: at, title: when.toLocaleString() }, when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+  return h("time", { dateTime: at, title: when.toLocaleString() }, when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
 }
+
+function icon(name) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", "svg"), use = document.createElementNS(el.namespaceURI, "use");
+  use.setAttribute("href", `#i-${name}`);
+  el.setAttribute("class", "icon");
+  el.setAttribute("aria-hidden", "true");
+  el.append(use);
+  return el;
+}
+
+function alertLine() {
+  const el = h("p", { className: "error" });
+  el.setAttribute("role", "alert");
+  return el;
+}
+
+// An agent's face: its provider is the shape, its place in the room the color, and its mood the eyes.
+function face(provider, seat, mood = "idle") {
+  const el = h("span", { className: "face", ariaHidden: "true" }, h("i"), h("i"), h("i"));
+  redraw(el, provider, seat, mood);
+  return el;
+}
+
+function redraw(el, provider, seat, mood) {
+  Object.assign(el.dataset, { provider, seat: color(seat), mood });
+}
+
+const color = (seat) => seat === null ? "none" : String(seat % 5);
+
+// ---- light and dark --------------------------------------------------------------------
+
+const LOOK = "agent-room-look", system = matchMedia("(prefers-color-scheme: dark)");
+
+function dress() {  // without a choice of the human's, the style sheet follows the system
+  const chosen = localStorage.getItem(LOOK);
+  if (["light", "dark"].includes(chosen)) document.documentElement.dataset.look = chosen;
+  else delete document.documentElement.dataset.look;
+}
+
+$("look").onclick = () => {
+  const own = system.matches ? "dark" : "light", now = document.documentElement.dataset.look ?? own;
+  const next = now === "dark" ? "light" : "dark";
+  if (next === own) localStorage.removeItem(LOOK);  // back to what the system has: follow it again
+  else localStorage.setItem(LOOK, next);
+  dress();
+};
+addEventListener("storage", dress);  // chosen in another tab
+dress();
 
 // ---- talking to the hub ----------------------------------------------------------------
 
@@ -76,6 +124,7 @@ function offline(why) {
   $("live").disabled = Boolean(why);
   $("offline").hidden = !why;
   put($("offline"), why);
+  if (why) for (const el of document.querySelectorAll("#live dialog[open]")) el.close();  // it would cover this; what was typed stays
 }
 
 const LOST = "Disconnected. What you see may be out of date, and nothing on this page can be used. "
@@ -104,13 +153,15 @@ async function refresh() {
   reading = true;
   while (again) {
     again = false;
-    const cards = [...$("cards").children].map((el) => el.dataset.key);
+    const asked = room, cards = [...$("cards").children].map((el) => el.dataset.key);
+    const lines = following || room !== state?.room ? limit : Math.max(limit, shown.lines.length);  // who reads back has more of them on the page
     let next = null;
     try {
-      const answer = await call(`state?room=${room}&limit=${limit}&cards=${cards}`);
+      const answer = await call(`state?room=${room}&limit=${lines}&cards=${cards}`);
       if (answer.ok) next = await answer.json();
     } catch { /* the end of the stream says so */ }
     if (!connected) continue;  // that has been shown; it reads again once the stream is back
+    if (asked !== room) continue;  // the human has opened another room meanwhile, and that one is read next
     if (next) render(next);
     else setTimeout(refresh, 2000);
     offline(next ? "" : LOST);
@@ -135,10 +186,10 @@ async function act(action, args, error) {
 // A button that does one thing, once at a time.
 function button(label, run, props = {}) {
   const el = h("button", { type: "button", ...props }, label);
-  el.onclick = async () => {
+  el.onclick = async (event) => {
     if (el.busy) return;
     el.busy = el.disabled = true;
-    try { await run(el); } finally {
+    try { await run(el, event); } finally {
       el.busy = false;
       el.disabled = Boolean(el.off);
     }
@@ -153,31 +204,70 @@ function enable(el, on) {
 
 // ---- the page ----------------------------------------------------------------------------
 
+const PROVIDER = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
+const ATTACHED = "attached: permissions enforced by Codex Desktop, not verified by Agent Room";
+const MODE = {  // in a few words, and in full
+  "read-only": ["can't change files", "Can't change files. Still asks you before running commands."],
+  "strict": ["asks before changes", "Reads freely. Asks before anything that could change something."],
+  "workspace": ["edits files in this project", "Edits and runs sandboxed commands in this project. Asks for anything outside it."],
+};
+const WANTS = {  // what a request is for: on the request, beside the agent, and in the conversation
+  command: ["run this", "run a command", "run"],
+  file_change: ["change this file", "change a file", "change"],
+  delete: ["delete this file", "delete a file", "delete"],
+  move: ["move this file", "move a file", "move"],
+  file_read: ["read this", "read something", "read"],
+  network: ["go online for this", "go online", "go online for"],
+};
+
+const wants = (r) => WANTS[r.kind === "file_change" && WANTS[r.tool] ? r.tool : r.kind];  // Antigravity asks for the last two by name
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const list = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+const here = () => state.rooms.find((r) => r.id === state.room);
+
 function render(next) {
-  const log = $("log"), moved = next.room !== state?.room;
-  const following = moved || log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  const moved = next.room !== state?.room;
   if (state && moved) drafts.set(state.room, $("text").value);
   state = next;
-  if (moved) $("text").value = drafts.get(state.room) ?? "";
+  if (moved) {
+    $("text").value = drafts.get(state.room) ?? "";
+    following = true;
+    was = "";
+  }
   room = state.room ?? 0;
-  const waiting = state.requests.filter((r) => r.waiting);
-
-  sync($("rooms"), state.rooms, makeRoom, (el, r) => {
-    const count = waiting.filter((w) => w.room === r.name).length;
-    put(el.firstChild, count ? `${r.name} (${count})` : r.name);
-    if (r.id === state.room) el.firstChild.setAttribute("aria-current", "true");
-    else el.firstChild.removeAttribute("aria-current");
-  });
+  renderCards(state.requests.filter((r) => r.waiting));
+  renderRooms();
   renderAgents();
   renderForms();
   renderMessages();
-  renderCards(waiting);
-  renderRecords();
-  if (following) log.scrollTop = log.scrollHeight;
+  renderComposer();
+  renderRecord();
+  offer();  // when everything around the requests has its size
+  follow();  // and last, when the conversation has its own
+}
+
+// ---- rooms
+
+function renderRooms() {
+  const r = here();
+  $("no-rooms").hidden = state.rooms.length > 0;
+  $("crew").hidden = !r;
+  put($("here"), r?.name ?? "Agent Room");
+  put($("path"), r?.project_path ?? "");
+  sync($("rooms"), state.rooms, makeRoom, (el, one) => {
+    const asks = state.requests.filter((w) => w.waiting && w.room === one.name).length;
+    const word = el.querySelector(".state"), from = { human: "You", hub: "Agent Room" }[one.last_from] ?? one.last_from;
+    word.dataset.mood = asks ? "wait" : one.working ? "work" : "idle";
+    put(word, asks ? `Needs you${asks > 1 ? ` (${asks})` : ""}` : one.working ? "Working" : "");
+    put(el.querySelector(".doing"), one.last !== null ? `${from}: ${one.last}` : one.members ? "Ready when you are" : "Nobody here yet");
+    if (one.id === state.room) el.setAttribute("aria-current", "true");
+    else el.removeAttribute("aria-current");
+  });
 }
 
 function makeRoom(r) {
-  return h("li", {}, h("button", { type: "button", onclick: () => show(r.id) }, r.name));
+  return h("button", { type: "button", className: "room", onclick: () => show(r.id) },
+    h("span", { className: "top" }, h("span", {}, r.name), h("span", { className: "state" })), h("span", { className: "doing" }));
 }
 
 function show(id) {
@@ -187,47 +277,59 @@ function show(id) {
   refresh();
 }
 
-// ---- agents, rooms and accounts
+// ---- agents
 
-const PROVIDER = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity" };
-const ATTACHED = "attached: permissions enforced by Codex Desktop, not verified by Agent Room";
-const MODE = {
-  "strict": "Reading is free. Every change, and every command that could change something, asks you.",
-  "read-only": "The agent cannot change files. Commands still ask you.",
-  "workspace": "Edits and sandboxed commands in the project run without asking. Anything that reaches outside it asks you.",
-};
+// Its eyes, its state in a word, and a line about it. All of it is what the hub knows.
+function stateOf(a) {
+  const asks = state.requests.find((r) => r.waiting && r.agent === a.name && r.room === here().name);
+  if (!a.exit_confirmed && !a.launched) return ["off", "Not confirmed",  // an earlier hub never saw this process end
+    "Agent Room could not see this agent's process end. Check that it is gone, then confirm it: only then can the agent start."];
+  if (asks) return ["wait", "Needs you", `Wants to ${(wants(asks) ?? ["", "use a tool"])[1]}`];
+  if (a.kind === "attached") return a.state === "attached" ? ["idle", "Attached", ATTACHED] : ["off", "Cut off", `${a.reason ?? ""} (${ATTACHED})`];
+  return {
+    starting: ["work", "Starting", "Its program is starting"],
+    idle: ["idle", "Idle", "Ready"],
+    running: ["work", "Working", "On its turn"],
+    stopping: ["work", "Stopping", a.reason ?? "Its program is ending"],
+    refused: ["off", "Refused", a.reason ?? ""],
+  }[a.state] ?? ["off", "Stopped", a.reason ?? "Not started yet"];
+}
+
+let opened = null;  // the one agent whose row is open
 
 function renderAgents() {
-  $("no-agents").hidden = state.agents.length > 0 || !state.room;
+  $("no-agents").hidden = state.agents.length > 0;
   sync($("agents"), state.agents, makeAgent, updateAgent);
 }
 
 function makeAgent(a) {
-  const error = h("p", { className: "error" });
-  error.setAttribute("role", "alert");
+  const error = alertLine();
   const on = (action, label, after) => button(label, async () => {
     const answer = await act(action, { agent_id: a.id }, error);
     if (answer && after) after(answer.result);
-  });
+  }, { className: "line" });
   const buttons = a.kind === "attached"
     ? { issue: on("issue_attach_token", "New token", showToken), revoke: on("revoke_attach_token", "Revoke token") }
     : { start: on("start_agent", "Start"), interrupt: on("interrupt_agent", "Interrupt"), stop: on("stop_agent", "Stop"),
         confirm: on("confirm_stopped", "Confirm it exited") };
-  const el = h("li", { className: "agent", ariaLabel: `Agent ${a.name}` },
-    h("h3", {}, a.name), h("span", { className: "state" }),
-    h("p", { className: "about" }, `${PROVIDER[a.provider]}, account ${a.profile}`, h("br"), a.kind === "attached" ? ATTACHED : `permission mode: ${a.mode}`),
-    h("p", { className: "reason" }), h("div", { className: "buttons" }, ...Object.values(buttons)), error);
+  const row = h("button", { type: "button", className: "row", onclick: () => { opened = opened === a.id ? null : a.id; renderAgents(); } },
+    face(a.provider, a.seat), h("span", {}, h("span", { className: "top" }, h("span", {}, a.name), h("span", { className: "state" })), h("span", { className: "doing" })));
+  const about = `${PROVIDER[a.provider]}, ${a.profile} account.${a.kind === "attached" ? "" : ` ${MODE[a.mode][1]}`}`;
+  const el = h("li", { className: `agent ${a.kind}`, ariaLabel: `Agent ${a.name}` }, row,
+    h("div", { className: "more" }, h("p", {}, about), h("div", { className: "buttons" }, ...Object.values(buttons))), error);
   el.buttons = buttons;
   return el;
 }
 
 function updateAgent(el, a) {
-  const lost = !a.exit_confirmed && !a.launched;  // an earlier hub never saw this process end
-  el.dataset.state = lost ? "lost" : a.state;
-  put(el.querySelector(".state"), lost ? "unconfirmed" : a.state === "attached" ? "attached" : a.kind === "attached" ? "cut off" : a.state);
-  put(el.querySelector(".reason"), lost
-    ? "Agent Room could not see this agent's process end. Check that it is gone, then confirm it: only then can the agent start."
-    : a.reason ?? "");
+  const [mood, word, doing] = stateOf(a), lost = !a.exit_confirmed && !a.launched, open = opened === a.id;
+  redraw(el.querySelector(".face"), a.provider, a.seat, mood);
+  put(el.querySelector(".state"), word);
+  el.querySelector(".state").dataset.mood = mood;
+  put(el.querySelector(".doing"), doing);
+  el.classList.toggle("open", open);
+  el.querySelector(".row").ariaExpanded = String(open);
+  el.querySelector(".more").hidden = !open;
   const { start, interrupt, stop, confirm, revoke } = el.buttons;
   if (revoke) return enable(revoke, a.has_token);
   enable(start, !a.launched && !lost && ["stopped", "refused"].includes(a.state));
@@ -246,34 +348,71 @@ const forget = () => { $("issued-config").textContent = ""; };
 $("issued").onclose = forget;  // Escape closes it too
 $("issued-done").onclick = () => { forget(); $("issued").close(); };  // the close event comes only later
 
+// ---- dialogs and their forms
+
+for (const el of document.querySelectorAll("[data-opens]")) el.onclick = () => $(el.dataset.opens).showModal();
+for (const el of document.querySelectorAll("[data-closes]")) el.onclick = () => el.closest("dialog").close();
+for (const el of document.querySelectorAll("#live dialog")) el.onclose = () => { for (const line of el.querySelectorAll(".error")) put(line, ""); };
+
+const agentForm = $("new-agent").querySelector("form");
+
 function renderForms() {
-  const locked = state.profiles.filter((p) => p.locked);
-  sync($("add-agent").querySelector("[name=account]"), locked, (p) => h("option", { value: `${p.provider}/${p.name}` }, `${PROVIDER[p.provider]}: ${p.name}`));
-  sync($("profiles"), state.profiles, (p) => {
-    const error = h("p", { className: "error" });
-    error.setAttribute("role", "alert");
-    const authorize = button("Authorize", () => act("lock_provider", { provider: p.provider, profile_name: p.name }, error),
-      { ariaLabel: `Authorize ${PROVIDER[p.provider]} ${p.name}` });
-    return h("li", { ariaLabel: `${PROVIDER[p.provider]} ${p.name}` }, h("b", {}, `${PROVIDER[p.provider]}: ${p.name}`),
-      h("span", { className: "authorized" }, "authorized"), authorize, h("small", {}, p.binary_path || "no CLI program set"), error);
+  const locked = Object.fromEntries(state.profiles.filter((p) => p.locked).map((p) => [p.provider, p]));
+  sync($("programs"), Object.keys(PROVIDER).map((id) => ({ id })),
+    ({ id }) => h("label", {}, h("input", { type: "radio", name: "account", required: true }), PROVIDER[id]),
+    (el, { id }) => {
+      el.firstChild.disabled = !locked[id];
+      el.firstChild.value = locked[id] ? `${id}/${locked[id].name}` : "";
+    });
+  $("no-programs").hidden = Object.keys(locked).length > 0;
+  renderNewAgent();
+
+  if (!state.profiles.length) $("add-account").open = true;
+  const order = Object.keys(PROVIDER), profiles = state.profiles.toSorted((a, b) => order.indexOf(a.provider) - order.indexOf(b.provider));
+  sync($("profiles"), profiles, (p) => {
+    const error = alertLine(), name = `${PROVIDER[p.provider]} ${p.name}`;
+    const approve = button("Approve", () => act("lock_provider", { provider: p.provider, profile_name: p.name }, error),
+      { ariaLabel: `Approve ${name}`, className: "line" });
+    return h("li", { ariaLabel: name }, face(p.provider, null, "none"), h("b", {}, PROVIDER[p.provider]), h("span", {}, p.name),
+      h("span", { className: "approved" }, "Approved"), approve, h("code", {}, p.binary_path || "no CLI program set"), error);
   }, (el, p) => {
-    el.querySelector(".authorized").hidden = !p.locked;
+    el.querySelector(".approved").hidden = !p.locked;
     el.querySelector("button").hidden = Boolean(p.locked);
   });
 }
 
-const modes = $("add-agent").querySelector("[name=mode]");
-modes.onchange = () => put($("mode-help"), MODE[modes.value]);
-modes.onchange();
+function renderNewAgent() {  // what the form would make, as it is filled in
+  const { account, kind, mode, name } = agentForm.elements, programs = [...account].filter((el) => el.value);
+  if (!account.value && programs.length) (programs.find((el) => el.value.startsWith("codex/")) ?? programs[0]).checked = true;
+  agentForm.querySelector(".solid").disabled = !account.value;  // no account is approved yet
+  const provider = account.value.split("/")[0] || "codex", called = name.value.trim() || "tester";
+  $("attached").hidden = provider !== "codex";
+  if (provider !== "codex") kind.checked = false;
+  $("modes").hidden = kind.checked;
+  $("attached-help").hidden = !kind.checked;
+  put($("new-line"), kind.checked ? `${called} is a Codex Desktop session that you open.` : `${called} runs on ${PROVIDER[provider]} and ${MODE[mode.value][0]}.`);
+  if (!$("new-face").firstChild) $("new-face").append(face(provider, 0));
+  redraw($("new-face").firstChild, provider, state.agents.length, "idle");  // the color it will have
+}
+
+for (const el of $("modes").querySelectorAll("label")) el.querySelector("span").append(MODE[el.querySelector("input").value][1]);
+agentForm.oninput = renderNewAgent;
 
 const GIVEN = {  // what each form gives its action
-  create_agent: ({ account, ...rest }) => ({ ...rest, room_id: state.room, provider: account.split("/")[0], profile_name: account.split("/")[1] }),
+  create_agent: ({ account, ...rest }) => ({ kind: "spawned", ...rest, room_id: state.room, provider: account.split("/")[0], profile_name: account.split("/")[1] }),
   create_room: (given) => ({ ...given, auto_turn_budget: Number(given.auto_turn_budget) }),
   add_profile: (given) => given,
 };
 const THEN = {
-  create_agent: ([, token]) => token && showToken(token),
-  create_room: show,
+  create_agent: ([, token]) => {
+    $("new-agent").close();
+    renderNewAgent();
+    if (token) showToken(token);
+  },
+  create_room: (id) => {
+    $("new-room").close();
+    show(id);
+  },
 };
 for (const form of document.querySelectorAll("form[data-action]")) {
   form.onsubmit = async (event) => {
@@ -285,7 +424,6 @@ for (const form of document.querySelectorAll("form[data-action]")) {
     form.busy = false;
     if (!answer) return;  // refused: what was typed stays
     form.reset();
-    modes.onchange();
     THEN[action]?.(answer.result);
   };
 }
@@ -293,116 +431,501 @@ for (const form of document.querySelectorAll("form[data-action]")) {
 // ---- the conversation
 
 const drafts = new Map(), skipped = new Set();  // skipped: agents the human took off the recipients
+const log = $("log");
+let following = true;  // the newest is in view, and is kept there
+let stood = 0, was = "";  // where the conversation stood, and what it was like, when the page last looked
+let shown = { lines: [], older: false };  // what the conversation shows
+
+for (const kind of ["scroll", "toggle"]) log.addEventListener(kind, ({ target }) => {
+  if (target.open) target.scrollIntoView({ block: "nearest" });  // a reasoning that the human has opened: all of it, or from its start
+  const end = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  if (end || kind === "toggle" || log.scrollTop < stood) following = end;  // it is not the human who leaves the end when there is less room for it
+  stood = log.scrollTop;
+}, true);
+
+function follow() {
+  const now = [log.scrollHeight, log.clientHeight, $("messages").lastElementChild?.dataset.key].join();  // one line may go for each that comes
+  if (following && now !== was) log.scrollTop = log.scrollHeight;  // only then: nothing else pulls back a human who begins to scroll up
+  was = now;
+}
+new ResizeObserver(follow).observe(log);
 
 function renderMessages() {
-  $("older").hidden = !state.older;
-  $("no-messages").hidden = state.messages.length > 0;
-  put($("no-messages"), !state.profiles.some((p) => p.locked) ? "Start under Accounts: add one for a provider and authorize it. Then make a room and add an agent."
-    : !state.rooms.length ? "Next, make a room for a project."
-    : !state.agents.length ? "Next, add an agent to this room." : "Start an agent, then write to it here.");
-  sync($("messages"), state.messages, makeMessage, (el, m) => {
-    const names = (wanted) => m.to.filter(([, is]) => is === wanted).map(([name]) => name).join(", ");
-    const queued = names("queued"), delivered = names("delivered");
-    put(el.querySelector(".delivery"), [delivered && `Delivered to ${delivered}`, queued && `Queued for ${queued}`].filter(Boolean).join(". "));
+  const lines = [], answers = [...state.answers];  // each says before which message it goes, in order
+  const answered = (before) => { while (answers[0]?.before === before) lines.push({ id: `a${answers[0].id}`, answer: answers.shift() }); };
+  for (const m of state.messages) {
+    answered(m.id);
+    lines.push({ id: `m${m.id}`, message: m });
+  }
+  answered(null);  // after the last message
+  // What is new pushes the oldest out of what the hub sends, but not from under the eyes of a human who reads back.
+  const kept = following ? 0 : Math.max(shown.lines.findIndex((line) => line.id === lines[0]?.id), 0);
+  if (kept) again = true;  // the next read has these, too, as they are now
+  shown = { lines: [...shown.lines.slice(0, kept), ...lines], older: kept ? shown.older : state.older };
+  shown.lines.forEach((line, i, all) => { line.follows = line.message?.kind === "reasoning" && all[i - 1]?.message?.sender === line.message.sender; });
+  const fresh = $("messages").children.length > 0 && !$("log").hidden;
+  sync($("messages"), shown.lines, (line) => {
+    const el = line.answer ? makeAnswer(line.answer) : makeMessage(line.message);
+    if (fresh) el.classList.add("new");
+    return el;
+  }, (el, line) => {
+    el.classList.toggle("follows", line.follows);
+    if (line.message) updateMessage(el, line.message);
   });
-  const r = state.rooms.find((one) => one.id === state.room);
-  $("composer").hidden = !r;
-  if (!r) return;
-  $("composer").dataset.paused = r.paused;
-  put($("credits-text"), r.paused ? `Paused: the agents used their ${r.auto_turn_budget} turns without you. Write to them or resume.`
-    : `${r.auto_turns_left} of ${r.auto_turn_budget} agent turns left before the room waits for you.`);
-  $("resume").hidden = !r.paused;
-  sync($("to"), state.agents, (a) => h("label", {},
-    h("input", { type: "checkbox", checked: !skipped.has(a.id), onchange: (e) => e.target.checked ? skipped.delete(a.id) : skipped.add(a.id) }), a.name));
+  $("older").hidden = !shown.older;
+  $("log").hidden = !lines.length;
+  $("start").hidden = lines.length > 0;
+  $("spacer").hidden = lines.length > 0 || cards().length > 0;  // a request is always at the bottom, so that its buttons stay put
+  if (!lines.length) renderStart();
 }
 
 function makeMessage(m) {
-  const from = m.sender ?? (m.sender_kind === "human" ? "You" : "Agent Room");
-  let body;
-  if (m.kind === "reasoning") {
-    const said = JSON.parse(m.body);
-    const part = (name, value) => value?.length ? [h("dt", {}, name), h("dd", {}, Array.isArray(value) ? h("ul", {}, ...value.map((v) => h("li", {}, v))) : value)] : [];
-    body = h("details", { className: "reasoning" }, h("summary", {}, "Reasoning", said.ask ? h("em", {}, " with an ask") : ""),
-      h("dl", {}, ...part("Summary", said.summary), ...part("Claim", said.claim), ...part("Why", said.why),
-        ...part("Evidence", said.evidence), ...part("Assumptions", said.assumptions), ...part("Ask", said.ask)));
-  } else {
-    body = h("p", { className: "body" }, m.body);
-  }
-  return h("li", { className: `message from-${m.sender_kind}` }, h("b", {}, from), time(m.created_at), body, h("p", { className: "delivery" }));
+  const mine = m.sender_kind === "human", by = state.agents.find((a) => a.name === m.sender);
+  const line = h("span", { className: "status" }, h("span", { className: "delivery" }), time(m.created_at));
+  if (mine) return h("li", { className: "message from-human" }, h("b", { className: "unseen" }, "You"), h("p", { className: "body" }, m.body), line);
+  if (!by) return h("li", { className: "message from-hub" }, h("b", {}, "Agent Room"), " ", h("p", { className: "body" }, m.body), " ", line);
+  const el = h("li", { className: "message from-agent" }, face(by.provider, by.seat),
+    h("div", { className: "head" }, h("b", { className: "who" }, m.sender), h("span", { className: "to-whom" }, `to ${list(m.to.map(([name]) => name)) || "you"}`), line),
+    m.kind === "reasoning" ? reasoning(JSON.parse(m.body)) : h("p", { className: "body" }, m.body));
+  el.dataset.seat = color(by.seat);
+  return el;
 }
 
-$("older").onclick = () => { limit += 200; refresh(); };
+function updateMessage(el, m) {
+  const names = (wanted) => m.to.filter(([, is]) => is === wanted).map(([name]) => name).join(", ");
+  const queued = names("queued"), delivered = names("delivered");
+  const said = !queued && delivered && m.sender_kind === "agent" ? "Delivered"
+    : [delivered && `Delivered to ${delivered}`, queued && `Queued for ${queued}`].filter(Boolean).join(". ");
+  put(el.querySelector(".delivery"), said && `${said}, `);
+}
+
+function reasoning(said) {
+  const part = (name, value) => value?.length ? [h("dt", {}, name), h("dd", {}, Array.isArray(value) ? h("ul", {}, ...value.map((v) => h("li", {}, v))) : value)] : [];
+  return h("details", { className: "reasoning" }, h("summary", {}, icon("more"), h("span", {}, `Reasoning${said.ask ? " with an ask" : ""}`)),
+    h("dl", {}, ...part("Summary", said.summary), ...part("Claim", said.claim), ...part("Why", said.why),
+      ...part("Evidence", said.evidence), ...part("Assumes", said.assumptions), ...part("Ask", said.ask)));
+}
+
+function makeAnswer(r) {
+  const { what, by, why } = said(r), asks = r.told && r.kind === "question", asked = h(asks ? "q" : "code", { title: r.what });
+  const server = r.tool.match(/^mcp__(.+)__elicitation$/)?.[1];  // whose question it is, if not the agent's own
+  asked.append(visible(r.what));
+  if (r.told) asked.style.minWidth = `min(${r.what.length}ch, 9em)`;  // so much of it can always be read
+  const el = h("li", { className: "entry" }, icon(r.status === "allowed" ? "run" : "no"), h("b", { className: "who", title: r.agent }, r.agent));
+  for (const part of [
+    ...asks ? [h("span", {}, "asked"), asked, server && h("span", { className: "from", title: server }, `from ${server}`)]
+      : r.told ? [h("span", {}, `asked to ${wants(r)[2]}`), asked] : [h("span", {}, "asked to use"), tool(r), r.what && asked],
+    h("span", { className: "by" }, `${what} ${by}${why && ":"}`), why && h("span", { className: "why", title: why }, why)]) if (part) el.append(" ", part);
+  el.dataset.seat = color(r.seat);
+  return el;
+}
+
+$("older").onclick = () => { limit = shown.lines.length + 200; refresh(); };
+
+// ---- a room where nothing has happened yet
+
+function renderStart() {
+  const r = here(), approved = Object.fromEntries(state.profiles.filter((p) => p.locked).map((p) => [p.provider, p.name]));
+  const names = state.agents.map((a) => a.name), awake = state.agents.filter((a) => a.launched || a.state === "attached");
+  sync($("seats"), r ? Object.keys(PROVIDER).map((id) => ({ id })) : [], ({ id }) => {
+    const el = button("", async () => {
+      const agent = state.agents.find((a) => a.provider === id);
+      if (!agent && !el.account) return $("accounts").showModal();
+      const made = agent ?? await act("create_agent", { room_id: state.room, name: id, provider: id, profile_name: el.account, mode: "strict" }, $("start-error"));
+      if (made) await act("start_agent", { agent_id: agent ? agent.id : made.result[0] }, $("start-error"));
+    }, { className: "seat" });
+    el.append(face(id, null, "off"), h("span", {}, PROVIDER[id]), h("span", { className: "small" }));
+    return el;
+  }, (el, { id }) => {
+    const a = state.agents.find((one) => one.provider === id), [mood, word] = a ? stateOf(a) : ["off", ""];
+    const asleep = !a || ["Stopped", "Refused"].includes(word);
+    el.account = approved[id];
+    redraw(el.querySelector(".face"), id, asleep ? null : a.seat, mood);
+    put(el.querySelector(".small"), !a && !approved[id] ? "Needs an account" : asleep ? "Click to wake up" : ["Idle", "Working", "Attached"].includes(word) ? "In the room" : word);
+    el.ariaPressed = String(!asleep);
+    enable(el, asleep);
+  });
+  const step = $("next-step");
+  step.hidden = Boolean(r);
+  if (!r) {
+    const first = !Object.keys(approved).length;
+    put($("hello"), first ? "First, an account" : "Next, a room");
+    put($("hello-more"), first ? "Start under Accounts: add one and approve it. Then make a room and add an agent." : "Make a room for a project. Then add agents to it.");
+    put(step, first ? "Accounts" : "New room");
+    step.dataset.opens = first ? "accounts" : "new-room";
+    return;
+  }
+  const careful = awake.every((a) => a.kind === "spawned" && a.mode !== "workspace"), many = awake.length > 1;
+  put($("hello"), !names.length ? `Who's working on ${r.name}?` : names.length === 1 ? `What should ${names[0]} do first?` : "What should they do first?");
+  put($("hello-more"), !names.length ? "Wake up one or more. They ask before they change anything."
+    : !awake.length ? `${list(names)} ${names.length > 1 ? "are" : "is"} not running yet. Start them here or in the sidebar.`
+    : `${list(awake.map((a) => a.name))} ${many ? "are" : "is"} ready${careful ? ", and will ask before changing anything" : ""}.`);
+}
+
+// ---- the composer
+
+const recipients = () => state.agents.filter((a) => !skipped.has(a.id)).map((a) => a.name);
+
+function renderComposer() {
+  const r = here();
+  $("composer").hidden = !r;
+  if (!r) return;
+  $("composer").dataset.paused = r.paused;
+  put($("credits-text"), r.paused ? `Paused: the agents took their ${plural(r.auto_turn_budget, "turn")} without you. Write to them or resume.`
+    : `Agents can take ${plural(r.auto_turns_left, r.auto_turns_left < r.auto_turn_budget ? "more turn" : "turn")} before they wait for you.`);
+  $("credits-text").title = `${r.auto_turns_left} of ${r.auto_turn_budget} left`;
+  $("resume").hidden = !r.paused;
+  put($("to-label"), state.agents.length ? "To" : "Nobody here yet");
+  sync($("to"), state.agents, (a) => h("label", { className: "chip" },
+    h("input", { type: "checkbox", checked: !skipped.has(a.id), onchange: (e) => { e.target.checked ? skipped.delete(a.id) : skipped.add(a.id); renderSend(); } }),
+    face(a.provider, a.seat), a.name), (el, a) => redraw(el.querySelector(".face"), a.provider, a.seat, stateOf(a)[0]));
+  renderSend();
+}
+
+function renderSend() {
+  const to = recipients();
+  $("text").placeholder = !state.agents.length ? "Add an agent first" : !to.length ? "Pick who this is for"
+    : `Message ${to.length > 1 && to.length === state.agents.length ? "everyone" : list(to)}`;
+  $("send").disabled = !to.length || !$("text").value.trim();
+}
+
 $("resume").onclick = () => act("resume_room", { room_id: state.room }, $("composer").querySelector(".error"));
+$("text").oninput = renderSend;
 $("text").onkeydown = (event) => {
   if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) $("composer").requestSubmit();
 };
 $("composer").onsubmit = async (event) => {
   event.preventDefault();
-  const form = event.target, box = $("text"), text = box.value, sentFrom = state.room;
-  if (form.busy || !text.trim()) return;
+  const form = event.target, box = $("text"), text = box.value, sentFrom = state.room, to = recipients();
+  if (form.busy || !text.trim() || !to.length) return;
   form.busy = true;
-  const to = state.agents.filter((a) => !skipped.has(a.id)).map((a) => a.name);
   const sent = await act("post", { room_id: sentFrom, to, text }, form.querySelector(".error"));
   form.busy = false;
   if (!sent) return;
   if (state.room !== sentFrom) drafts.delete(sentFrom);
-  else if (box.value === text) box.value = "";  // else more was typed meanwhile
+  else if (box.value === text) {  // else more was typed meanwhile
+    if (document.activeElement === $("send")) box.focus();  // it is about to be off
+    box.value = "";
+    renderSend();
+  }
 };
 
 // ---- permission requests
+//
+// One request is in view, above the composer, the oldest first. The others wait out of sight, and what is in them is inert.
+// "Show next" leads to them, and so does Tab, on from the one in view: the keyboard is then on the request, and its Allow
+// still a few keys away.
+// Scrolling does not: a request that is higher than there is room for scrolls in itself. An arrival moves nothing. A decided
+// request keeps its place and its size, and leaves later, while nobody is at the requests.
+//
+// No answer goes to a request that the human does not see:
+// - A press of Allow or Deny counts only if the button and its request were on the screen already when it was made, and have
+//   not moved until it is carried out. A press can be made long before the page hears of it, so it goes by the time of the press.
+// - If scrolling hides what the keyboard is on, the keyboard lets go of it.
+// - No Allow or Deny comes to a mouse that rests: both go to the other end of their row. And a press of the mouse counts only
+//   on a button that the human brought it to.
 
-const announced = new Set();
+const announced = new Set(), strips = $("strips");
+const GAP = 10, STAYS = 4000;  // px under a request, and around a button; ms a decided one is shown at least
+const BEHIND = 60, FRAMES = 5;  // ms and frames after which the screen shows what the page has
+let viewed = null;     // the request in view, or null if there is none
+let inSight = [];      // those of its buttons that were in view when the page last looked
+let still = 0;         // from when on a press counts, or Infinity while the screen may be behind
+let since = 0, frames = 0;  // the first frame since then, and how many there have been
+let armed = null;      // the button that the last press of a mouse or a finger went down on, if that press counts
+let turned = -Infinity;  // when the human last turned the wheel, or scrolled with a finger
+let held = null;       // the request that was in view when the human took hold of its scroll bar, or of the page's
+let pressing = false;  // a button of the mouse is down, or a finger: nothing may move under it now
+let written = null;    // the note that the keyboard was on when its request went out of view, until it goes elsewhere
+let mouse = null;      // where the browser last said that it is, on the page and on the screen, when, and where the window was then:
+                       // { x, y, at, since, left, foot, high, on }. `on` is the button that the human brought it to
+let gone = false;      // it may have been over something else than the page since: a list, a menu, another program's window
+
+const PLACE = "agent-room-mouse";  // a page that is loaded, or shown again, is not told: it goes by the last one, in this tab or another
+const recall = () => {
+  const last = JSON.parse(localStorage.getItem(PLACE));
+  if (last && !(mouse?.since > last.since)) mouse = last;  // another window of the page may know less than this one
+};
+recall();
+
+const pane = () => ({ left: screenX, foot: screenY + outerHeight, high: innerHeight });  // where the window is. A page that gets higher or lower in it does so at its top
+
+const cards = () => [...$("cards").children];
+const waits = (el) => !el.dataset.outcome;
+const keys = (el) => el && waits(el) ? [...el.querySelectorAll(".allow, .deny")] : [];
+const over = (el, by = 0) => {
+  // The page may have moved under the mouse since, and the browser does not say so: full screen, a bar of the browser's, another place of the window.
+  const { left, right, top, bottom } = el.getBoundingClientRect(), now = pane();
+  const x = mouse.x + mouse.left - now.left, y = mouse.y + mouse.foot - now.foot + now.high - mouse.high;
+  return x >= left - by && x < right + by && y >= top - by && y < bottom + by;
+};
+const under = (by) => mouse && viewed && over(viewed) ? keys(viewed).filter((key) => over(key, by)) : [];  // the mouse
+
+function inView(el) {  // all of it, or so much that it fills most of the view: zoomed in with two fingers, there may be no room for more
+  const at = el.getBoundingClientRect(), eye = visualViewport, edge = el === viewed ? 18 : 2;  // nothing is written on the edge of a request: 16px and its border
+  const box = viewed.getBoundingClientRect();  // a long one scrolls in itself, and what is beyond its own edge cannot be seen either
+  const fits = (from, to, first, last, start, room) => Math.min(to, last, start + room) - Math.max(from, first, start) >= Math.min(to - from - edge, room * .75);
+  return fits(at.left, at.right, box.left, box.right, eye.offsetLeft, eye.width) && fits(at.top, at.bottom, box.top, box.bottom, eye.offsetTop, eye.height);
+}
+
+const sighted = () => viewed && inView(viewed) ? keys(viewed).filter(inView) : [];
+
+function seen(key) {  // this button and its request are on the screen, as far as the page knows, and nothing covers it
+  const at = key.getBoundingClientRect();
+  return sighted().includes(key) && viewed.contains(document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2));
+}
+
+function view(el) {
+  viewed = el ?? null;
+  strips.hidden = !viewed;
+  for (const one of cards()) {
+    one.classList.toggle("viewed", one === viewed);
+    for (const part of one.children) part.inert = one !== viewed;
+  }
+  if (!viewed) return;
+  viewed.classList.remove("left");
+  for (const key of keys(viewed)) key.inert = true;  // the keyboard does not get to them before the screen shows them
+  if (mouse) mouse.on = undefined;  // whatever comes to it now, the page has brought
+  turned = -Infinity;
+  fit();
+  steer(GAP);
+  wait();
+}
+
+function wait() {  // what is pressed until the screen has caught up was meant for something else
+  if (still < Infinity) requestAnimationFrame(tick);
+  [armed, still, frames] = [null, Infinity, 0];
+  strips.classList.add("coming");  // no pointer gets to the buttons
+}
+
+function tick() {
+  if (++frames === 1) since = performance.now();
+  if (frames < FRAMES || performance.now() - since < BEHIND) return requestAnimationFrame(tick);
+  still = performance.now();
+  strips.classList.remove("coming");
+  for (const key of keys(viewed)) key.inert = false;
+  retire();
+}
+
+function fit() {  // the area is as high as the request in view, if there is room for that
+  if (!viewed) return;
+  strips.style.height = `${viewed.scrollHeight + viewed.offsetHeight - viewed.clientHeight + GAP}px`;
+}
+
+function steer(near) {
+  if (under(near).some((key) => key !== mouse.on)) viewed.classList.toggle("left");
+}
+
+function retire() {  // something may have scrolled or moved: the keyboard lets go of what is out of view now
+  const on = document.activeElement, writes = on.matches("input");  // a note: the next letter brings it back
+  if (viewed?.contains(on)) {
+    if (!inView(viewed) && !(writes && inView(on))) {
+      written = writes ? on : null;
+      strips.focus({ preventScroll: true });
+    } else if (!inView(on) && !writes) viewed.focus({ preventScroll: true });
+  } else if (on === strips && viewed?.contains(written) && inView(viewed)) written.focus({ preventScroll: true });  // back to the request, and so to the note
+  inSight = sighted();
+}
+
+function settle() {
+  const waiting = cards().filter(waits), more = waiting.filter((el) => el !== viewed).length;
+  const long = viewed !== null && viewed.scrollHeight > viewed.clientHeight + 1;
+  $("queue").hidden = cards().length < 2 && !long;
+  put($("queue-text"), [more && `${plural(more, "more request")} ${more > 1 ? "wait" : "waits"} for you.`, long && "Scroll to see all of this one."].filter(Boolean).join(" "));
+  $("next").hidden = !more;
+  $("clear").hidden = waiting.length === cards().length;
+}
+
+function offer() {  // the next one, if the one in view has gone
+  if (!viewed?.isConnected) view(cards().find(waits) ?? cards()[0]);
+  settle();
+}
 
 function renderCards(waiting) {
   document.title = waiting.length ? `(${waiting.length}) Agent Room` : "Agent Room";
-  put($("count"), String(waiting.length));
-  $("no-cards").hidden = state.requests.length > 0;
-  $("clear").hidden = waiting.length === state.requests.length;
-  sync($("cards"), state.requests, makeCard, updateCard);  // by id: a new one is always last
+  const onScreen = new Set(cards().map((el) => el.dataset.key));
+  sync($("cards"), state.requests.filter((r) => r.waiting || onScreen.has(String(r.id))), makeCard, updateCard);  // by id: a new one is always last
   const fresh = waiting.filter((r) => !announced.has(r.id));
   fresh.forEach((r) => announced.add(r.id));
   if (fresh.length) put($("news"), fresh.map((r) => `Request ${r.id}: ${r.agent} in ${r.room} asks to use ${r.tool}.`).join(" "));
 }
 
-function inputList(r) {
-  const list = h("dl", { className: "input" });
-  for (const [name, text] of r.input) {
+function clear(done) {
+  done.forEach((el) => el.remove());
+  offer();
+  refresh();
+}
+
+setInterval(() => {
+  const done = cards().filter((el) => !waits(el) && performance.now() - el.decided > STAYS);
+  const inUse = strips.matches(":hover") || strips.querySelector(":focus-visible");
+  if (done.length && !inUse) clear(done);
+}, 500);
+
+$("clear").onclick = () => {
+  clear(cards().filter((el) => !waits(el)));
+  strips.focus({ preventScroll: true });  // this button is gone, and the keyboard goes to no request
+};
+$("next").onclick = () => {
+  const all = cards(), next = [...all.slice(all.indexOf(viewed) + 1), ...all].find((el) => waits(el) && el !== viewed);
+  if (!next) return;
+  view(next);
+  settle();
+  next.focus({ preventScroll: true });
+};
+
+// Whatever changes the size of something here can move the request in view.
+const layout = new ResizeObserver(() => { fit(); settle(); steer(); retire(); });
+for (const el of document.querySelectorAll("aside, main, main > *, #dock > *")) layout.observe(el);
+
+$("cards").onscroll = () => {  // no human scrolls the ones that wait. A tool can, and what it looks for is then the request in view
+  const list = $("cards"), at = list.getBoundingClientRect().top, there = list.scrollTop && cards().find((el) => el !== viewed && el.getBoundingClientRect().bottom > at);
+  if (!there) return;
+  view(there);
+  list.scrollTop = 0;
+  settle();
+};
+
+addEventListener("scroll", ({ target }) => {  // the request in view, or the whole page in a narrow window
+  if (target !== viewed && !target.contains(strips)) return;
+  if (mouse && performance.now() - turned < 500) mouse.on = under()[0];  // the human brings it there. Else the page has scrolled by itself
+  else steer();
+  retire();
+}, true);
+for (const kind of ["scroll", "resize"]) visualViewport.addEventListener(kind, retire);
+strips.addEventListener("focusin", ({ target }) => {
+  if (!viewed?.contains(target)) return;
+  if (!pressing) for (const one of [viewed, target]) one.scrollIntoView({ block: "nearest", inline: "nearest" });  // the browser does it only for that button
+  const before = inSight;
+  inSight = sighted();
+  if (inSight.some((key) => !before.includes(key))) wait();  // the keyboard has brought it into view just now
+});
+
+function turn({ timeStamp }) {
+  turned = performance.now();
+  if (turned - timeStamp > 100) wait();  // the page was busy, and the screen has scrolled without it: there and back, for all it knows
+}
+for (const kind of ["wheel", "touchmove"]) addEventListener(kind, turn, { capture: true, passive: true });
+for (const kind of ["keydown", "focusin"]) addEventListener(kind, () => { turned = -Infinity; }, true);
+for (const kind of ["mouseup", "keydown"]) addEventListener(kind, () => { pressing = false; }, true);
+addEventListener("focusin", ({ target }) => { if (target !== strips) written = null; }, true);
+addEventListener("keydown", (event) => {  // a key that went down too early, or is only held down, presses neither
+  if (["Enter", " "].includes(event.key) && (event.repeat || event.timeStamp < still) && event.target.matches(".allow, .deny")) event.preventDefault();
+}, true);
+
+for (const kind of ["pointerover", "pointermove", "pointerdown", "pointerup"]) addEventListener(kind, (event) => {
+  if (!event.isTrusted) return;  // a script's says nothing about where the mouse is
+  const { clientX: x, clientY: y, target } = event, last = mouse, at = `${event.screenX} ${event.screenY}`, stays = last?.at === at;
+  const rests = event.pointerType === "mouse";  // a finger or a pen does not
+  if (kind === "pointerover" && !stays) return;  // if it moves, that is told next
+  if (kind === "pointerup" && stays) return;  // nothing new
+  if (kind === "pointermove") held = null;  // no word of it comes while a scroll bar is held
+  if (kind === "pointerdown") {
+    const key = target.closest?.(".allow, .deny");
+    armed = key && event.timeStamp >= still && (!rests || last?.on === key) ? key : null;
+    inSight = sighted();
+    held = [viewed, $("live")].includes(target) ? viewed : null;  // on a scroll bar
+    if (held) turn(event);
+  }
+  if (!rests) mouse = null;
+  else if (!stays || x !== last.x || y !== last.y) mouse = { ...pane(), x, y, at, since: Date.now(), on: last?.on };  // else the browser repeats what it knew, although the page may have moved since
+  const on = viewed?.contains(target) ? under()[0] : undefined;
+  if (rests && kind === "pointerup") {  // it lets go of a scroll bar, and nothing was told on the way. With the request's own, or the page's, the human has brought the buttons here
+    mouse.on = held && held === viewed ? under()[0] : undefined;
+    steer();
+  } else if (stays || kind === "pointerdown") requestAnimationFrame(() => steer());  // something else has come under it. In a frame the page knows if it was scrolled there
+  else if (gone && on !== last?.on) {  // nobody knows how it came to this one. It rests there, unless more is heard of it
+    mouse.on = undefined;
+    setTimeout(() => { if (mouse?.at === at) steer(); }, 100);
+  } else if (rests) mouse.on = on;  // the human moves it
+  gone = target.matches?.("select") && (gone || kind === "pointerdown");
+}, true);
+addEventListener("mousedown", (event) => {  // a press that does not count does not take the keyboard to the button either
+  pressing = true;
+  if (!armed && event.target.closest?.(".allow, .deny")) event.preventDefault();
+}, true);
+addEventListener("blur", () => { gone = true; });
+for (const [where, kind] of [[document.documentElement, "pointerleave"], [window, "contextmenu"]]) where.addEventListener(kind, () => {
+  gone = !mouse || mouse.x < innerWidth && mouse.y < innerHeight;  // else it is the window that has got smaller, and the mouse has not moved
+  if (mouse) mouse.on = undefined;
+});
+for (const kind of ["pagehide", "visibilitychange"]) addEventListener(kind, () => {
+  if (kind === "pagehide" || document.hidden) return localStorage.setItem(PLACE, JSON.stringify(mouse && { ...mouse, on: undefined }));
+  recall();
+  gone = true;
+  steer(GAP);
+  wait();  // the screen is behind again
+});
+addEventListener("storage", ({ key }) => {  // the tab before this one was slower to say where it is
+  if (key !== PLACE || document.hidden) return;
+  recall();
+  steer(GAP);
+});
+
+function fields(input, main, kind) {
+  const el = h("dl", { className: "input" });
+  for (const [name, text] of input) {
     const key = h("dt"), value = h("dd");
     key.append(visible(name));
     value.append(text ? visible(text) : h("i", {}, "empty"));
-    list.append(key, value);
+    if (name === main) value.className = "main";  // what it is about needs no label for the eye
+    else if (name === "description" && kind === "command") value.className = "reason";
+    if (value.className) key.className = "unseen";
+    el.append(key, value);
   }
-  return list;
+  return el;
 }
 
 function tool(r) {
-  const el = h("code", { className: "tool" });
+  const el = h("code", { className: "tool", title: r.tool });
   el.append(visible(r.tool));
   return el;
 }
 
 function makeCard(r) {
-  const note = h("input", { maxLength: 500, autocomplete: "off" });
-  const remember = h("select", {}, h("option", { value: "" }, "this once"), h("option", { value: "agent" }, `for ${r.agent}`),
-    h("option", { value: "room" }, `in ${r.room}`), h("option", { value: "global" }, "everywhere"));
-  const error = h("p", { className: "error" });
-  error.setAttribute("role", "alert");
-  const outcome = h("p", { className: "outcome", tabIndex: -1 });
-  const decide = (allow) => async () => {
+  const note = h("input", { maxLength: 500, autocomplete: "off" }), noting = h("label", { className: "note", hidden: true }, `Note to ${r.agent}`, note);
+  const remember = h("select", {}, h("option", { value: "" }, "just this one"), h("option", { value: "agent" }, `every time ${r.agent} asks`),
+    h("option", { value: "room" }, `every time in ${r.room}`), h("option", { value: "global" }, "every time, everywhere"));
+  const error = alertLine(), outcome = h("p", { className: "outcome", tabIndex: -1 });
+  const decide = (allow) => async (key, { detail }) => {
+    const place = () => { const { x, y } = key.parentElement.getBoundingClientRect(), eye = visualViewport; return `${x - eye.offsetLeft} ${y - eye.offsetTop} ${eye.scale}`; };
+    const counts = () => still < Infinity && seen(key) && (!detail || armed === key), before = place();
+    // While the page is busy, the screen scrolls on without it. The second frame from now tells: the first may have been on its way before.
+    for (let frame = 0; frame < 2 && counts(); frame++) await new Promise(requestAnimationFrame);
+    if (!counts() || place() !== before) return el.focus({ preventScroll: true });  // this decides nothing. The request comes into view, for another press
     const scope = allow && r.redacted ? null : remember.value || null;
     el.mine = true;
     await act("decide", { rid: r.id, allow, remember: scope, note: note.value }, error);
   };
-  const buttons = [button("Deny", decide(false), { className: "deny" }), button("Allow", decide(true), { className: "allow" })];
-  const el = h("li", { className: "strip", ariaLabel: `Request ${r.id} from ${r.agent}` },
-    h("div", { className: "strip-head" }, h("b", {}, r.agent), h("span", {}, r.room), h("span", {}, r.mode), h("span", {}, PROVIDER[r.provider]), time(r.created_at)),
-    h("p", { className: "asks" }, "asks to use ", tool(r)), inputList(r),
+  const add = h("button", { type: "button", className: "plain", ariaExpanded: "false", onclick: () => {
+    noting.hidden = !noting.hidden;
+    note.value = "";
+    add.ariaExpanded = String(!noting.hidden);
+    put(add, noting.hidden ? "Add a note" : "Remove note");
+    if (!noting.hidden) note.focus();
+  } }, "Add a note");
+  const el = h("li", { className: "strip", tabIndex: 0 },
+    h("div", { className: "strip-head" }, face(r.provider, r.seat, "wait"),
+      h("h3", {}, h("span", { className: "who" }, r.agent), h("span", { className: "elsewhere" }), ` wants to ${r.main && wants(r)?.[0] || "use this tool"}`), h("span", {}, `${PROVIDER[r.provider]}, ${MODE[r.mode][0]}`)),
+    fields(r.input, r.main, r.kind), h("p", { className: "how" }, tool(r), ` in ${r.room}, `, time(r.created_at)),
+    r.redacted ? h("p", { className: "redacted" },
+      "Part of this looked like a credential and is hidden. An allow counts for this one request only, because the hidden part could differ next time.") : "",
+    noting, error,
     h("div", { className: "strip-foot" },
-      h("div", { className: "choice" }, h("label", {}, "Note to the agent", note),
-        h("label", {}, r.redacted ? "Remember a denial" : "Remember", remember), ...buttons),
-      outcome, error));
-  if (r.redacted) el.querySelector(".strip-foot").before(h("p", { className: "redacted" },
-    "Part of this looked like a credential and is hidden. An allow counts for this one request only, because the hidden part could differ next time."));
+      h("div", { className: "choice" }, h("label", {}, r.redacted ? "Remember a denial" : "Answer for", h("span", { className: "select" }, remember, icon("down"))), add,
+        button("Deny", decide(false), { className: "deny" }), button("Allow", decide(true), { className: "allow solid" })), outcome));
+  for (const part of el.children) part.inert = true;  // until it is in view
+  el.onfocus = ({ relatedTarget }) => {  // the keyboard goes on from one request to another. From elsewhere it comes to the one in view
+    if (el === viewed) return;
+    const list = $("cards"), back = relatedTarget && list.compareDocumentPosition(relatedTarget) & Node.DOCUMENT_POSITION_FOLLOWING;
+    if (list.contains(relatedTarget)) view(el);
+    else if (back) keys(viewed).at(-1)?.focus({ preventScroll: true });  // backwards, to its end
+    if (el !== viewed && document.activeElement === el) viewed.focus({ preventScroll: true });
+    list.scrollTop = 0;  // the browser has scrolled to this one
+    settle();
+  };
+  el.dataset.seat = color(r.seat);
+  layout.observe(el);
   return el;
 }
 
@@ -413,31 +936,35 @@ function said(r) {
 }
 
 function updateCard(el, r) {
+  // From a room that is not open: say which. It may have an agent of the same name and face as this one.
+  const away = r.room !== here()?.name, elsewhere = el.querySelector(".elsewhere");
+  el.ariaLabel = `Request ${r.id} from ${r.agent}${away ? ` in ${r.room}` : ""}`;
+  if (away !== elsewhere.hasChildNodes()) elsewhere.replaceChildren(...(away ? [" in ", h("b", {}, r.room)] : []));
   if (r.waiting || el.dataset.outcome) return;
   const { what, by, why } = said(r), outcome = el.querySelector(".outcome");
   el.dataset.outcome = r.status;
-  el.querySelector(".choice").inert = true;  // it keeps its place, so nothing below it moves
-  outcome.append(h("strong", {}, what), ` ${by}${why ? `: ${why}` : ""}`);
+  el.decided = performance.now();
+  for (const part of el.querySelectorAll(".choice, .note input")) part.inert = true;  // they keep their place, so nothing moves
+  outcome.append(h("span", {}, h("b", {}, what), ` ${by}${why ? `: ${why}` : ""}`));
   if (el.mine && [document.body, null].includes(document.activeElement)) outcome.focus({ preventScroll: true });  // where the pressed button was
 }
 
-$("clear").onclick = () => {
-  for (const el of [...$("cards").children]) if (el.dataset.outcome) el.remove();
-  refresh();
-};
+// ---- decisions and rules
 
-function renderRecords() {
+function renderRecord() {
+  $("no-decisions").hidden = state.decisions.length > 0;
   sync($("decisions"), state.decisions, (r) => {
-    const { what, by, why } = said(r);
-    return h("li", {}, h("details", {}, h("summary", {}, h("strong", { className: r.status }, what), ` ${by}: ${r.agent}, `, tool(r), " ", time(r.decided_at)),
-      inputList(r), why ? h("p", { className: "why" }, why) : ""));
+    const { what, by, why } = said(r), code = h("code");
+    code.append(visible(r.what || r.tool));
+    return h("li", {}, h("details", {}, h("summary", {}, icon("more"), h("span", {}, code, `${what} ${by}, ${r.agent}, `, tool(r)), time(r.decided_at)),
+      fields(r.input, r.main, r.kind), why ? h("p", { className: "why" }, why) : ""));
   });
+  $("no-rules").hidden = state.rules.length > 0;
   sync($("rules"), state.rules, (r) => {
-    const scope = r.scope === "global" ? "everywhere" : r.scope === "room" ? `in ${r.name}` : `for ${r.name} in ${r.home}`;
-    const subject = h("code", { className: "subject" });
-    subject.append(visible(r.subject));
-    return h("li", { ariaLabel: `Rule ${r.id}` }, h("p", {}, h("strong", { className: r.decision }, r.decision === "allow" ? "Allow" : "Deny"), ` ${scope}: `, tool(r)),
-      subject, button("Revoke", () => act("revoke_rule", { rule_id: r.id }, $("rules-error"))));
+    const scope = r.scope === "global" ? "Everywhere" : r.scope === "room" ? `In ${r.name}` : `For ${r.name} in ${r.home}`;
+    return h("li", { ariaLabel: `Rule ${r.id}` }, h("b", { className: r.decision }, r.decision === "allow" ? "Allow" : "Deny"),
+      h("div", { className: "subject" }, fields(r.input, r.main, r.kind), h("p", {}, `${scope}, `, tool(r))),
+      button("Remove", () => act("revoke_rule", { rule_id: r.id }, $("rules-error")), { className: "line" }));
   });
 }
 
