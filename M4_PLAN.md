@@ -171,6 +171,7 @@ run again by itself. Only `passed` and `failed` have an exit status.
 ## 6. Last and separate: what M4 needs from the page
 
 Not started until the redesign (branch `claude/serene-ramanujan-f97d00`) is on main, and the hub part is accepted without it.
+(Both are accepted, and you had the redesign, `ce7349a`, merged into this branch. What was built: M4_IMPLEMENTATION.md, "Step 5".)
 Steps 1 to 4 share no file with that branch but README. Its page and today's both show an agent's `verify` request with every
 field, and the result as a message (probed). Neither can set a room's commands, so until this step only tests use runs.
 

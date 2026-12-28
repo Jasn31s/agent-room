@@ -8,8 +8,8 @@ was corrected ([M1_REMEDIATION.md](M1_REMEDIATION.md)), failed re-verification
 ([M1_REMEDIATION_3.md](M1_REMEDIATION_3.md)), which also removed the migration of experimental
 databases (§7). It passed independent functional acceptance at `1b4e33c`; the two follow-ups that review raised
 (F1, F2) are addressed in [M1_FOLLOWUP.md](M1_FOLLOWUP.md). M2, the adapters, is accepted at `8bfb7bf`. M3, the web UI, is
-implemented ([M3_IMPLEMENTATION.md](M3_IMPLEMENTATION.md)). M4, worktrees and the verifier, is implemented except for its
-page ([M4_IMPLEMENTATION.md](M4_IMPLEMENTATION.md)). M5 is design only. Nothing here has been run against
+implemented ([M3_IMPLEMENTATION.md](M3_IMPLEMENTATION.md)). M4, worktrees and the verifier, is implemented
+([M4_IMPLEMENTATION.md](M4_IMPLEMENTATION.md)). M5 is design only. Nothing here has been run against
 a logged-in CLI or a model. [Appendix A](#appendix-a--what-was-verified-and-how) sorts every vendor
 claim into three groups: checked against the real binary in the cloud, read in vendor docs
 only, or still to be confirmed on the Mac once Remote Control is connected.
@@ -1114,13 +1114,13 @@ Two different things, both in scope. If only one was meant, see §13 D2.
 An agent saying "tests pass" is a claim. A `test_runs` row is a fact the hub produced.
 
 - The human sets `test_command` (and optionally `setup_command`) on the room. Agents cannot change them.
-- An agent calls `request_verification(ref)`, or the human asks (`Hub.verify`; its control on the page is M4's last
-  step). The hub looks the commit up in the project's repository, so a result names an exact SHA. It does not look for
-  uncommitted work, because it never runs git inside an agent's worktree (below): the tool's answer and the result name
-  the commit instead.
+- An agent calls `request_verification(ref)`, or the human asks, on the page. The hub looks the commit up in the project's
+  repository, so a result names an exact SHA. It does not look for uncommitted work, because it never runs git inside an
+  agent's worktree (below): the tool's answer and the result name the commit instead.
 - An agent's run executes code that an agent wrote, so it is itself a supervised action: a request for the tool `verify`.
   The human can allow one run, or remember an allow for the agent or the room, which then covers the room's two commands on
-  any commit. The human's own request needs no other approval. Only the hub can ask for `verify`.
+  any commit. The human's own request needs no other approval, and the page's action for it cannot name an agent. Only the hub
+  can ask for `verify`.
 - One run at a time in the whole hub, and one unfinished run per agent. When its turn comes, an agent's approval is
   judged again. Until then the run ends with its agent's launch or interrupt; after that it does not depend on it.
 - A name means a branch, a tag, a remote branch, a full SHA or the beginning of one (7 digits or more), exactly. The hub
@@ -1138,7 +1138,8 @@ An agent saying "tests pass" is a claim. A `test_runs` row is a fact the hub pro
   killed, whatever its process group (`timeout` makes one of its own), the folder deleted, and the ending stored, in that order.
   A hub that dies takes the run with it: a watcher in the session does that killing.
 - The ending is stored together with one `test` message, addressed to the agent that asked. The hub's verdict is its first
-  and last line. Between them stand the last 4,000 characters of output, redacted, each line marked `| `.
+  and last line. Between them stand the last 4,000 characters of output, redacted, each line marked `| `. The page tells a
+  result from the run's row, which names its message, and not from that text.
 - Only the verifier writes `test_runs`. No MCP tool does.
 
 | Ending | When |
@@ -1203,6 +1204,7 @@ tiers 1 and 2 exercise production code only.
 | `unittest tests.m2_remediation` | regressions for the M2 corrections |
 | `unittest tests.m3_ui` | M3: the page, in a headless Chromium |
 | `unittest tests.m4_verify` | M4: worktrees and the verifier |
+| `unittest tests.m4_ui` | M4: the verifier's controls and results on the page, in a headless Chromium |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |
 | `tests.remediation_mutations` | one mutation per correction and per M2 rule, against the thirteen M1 and M2 suites |
