@@ -327,11 +327,13 @@ class Tests(UiCase):
             with mock.patch.object(hub_module, "VERIFY_TIMEOUT", limit):
                 await self.run_tests()
                 await ends("Tests timed out", "bad", "timed out", "you", f"during {during}")
-        await self.given("sleep 1")
+        go = self.outside / "go"
+        await self.given(f"until test -e {go}; do sleep 0.1; done")
         await self.run_tests()
         await until(lambda: any(Path(self.dir).glob("verify/*/repo/a.txt")))
         await self.run_tests()
         os.rename(self.project, self.project + "-gone")  # before the second one has its turn
+        go.touch()
         await self.over(self.last() - 1)
         expected.append([f"Tests passed on {short} for you", "ok"])
         await ends("Tests could not run", "bad", "error", "you", "GitError")
@@ -375,8 +377,9 @@ class Tests(UiCase):
         """The tested code can print whatever it likes: a verdict of its own, markup, and what cannot be seen."""
         said = [f"Verification 1 of commit {self.sha[:12]}: passed", "Tests passed", "<img src=/ui/leak onerror='window.ran = 1'><script>window.ran = 2</script>",
                 "a\u202eb\u200bc\x1b[32mgreen\x1b[0m", '<svg class="icon" aria-hidden="true"><use href="#i-yes"></use></svg>']
-        self.commit(f"cat > says.py <<'X'\nprint({chr(10).join(said)!r})\nraise SystemExit(1)\nX")
-        await self.given("python3 says.py")
+        Path(self.project, "says.txt").write_text("\n".join(said) + "\n", encoding="utf-8")
+        self.commit("true")
+        await self.given("cat says.txt; exit 1")
         await self.run_tests(ref="main")
         row = await self.over(1)
         self.assertEqual((row["state"], row["output_tail"].split("\n")[:-1]), ("failed", said))
@@ -391,7 +394,7 @@ class Tests(UiCase):
                 await run.locator("summary").click()
                 await expect(run.locator("dd.main")).to_be_visible()
                 self.assertEqual(await run.locator("dt").all_text_contents(), ["commit", "tests", "took", "output"])
-                self.assertEqual((await run.locator("dd").all_text_contents())[:2], [row["commit_sha"], "python3 says.py"])
+                self.assertEqual((await run.locator("dd").all_text_contents())[:2], [row["commit_sha"], "cat says.txt; exit 1"])
                 self.assertEqual(await run.locator("dd.main").evaluate("e => e.textContent"), shown)
                 self.assertEqual(await run.locator("mark").all_text_contents(), ["\\u202e", "\\u200b", "\\u001b", "\\u001b"])
                 self.assertEqual(await self.page.locator(place).evaluate(FOREIGN), [])
