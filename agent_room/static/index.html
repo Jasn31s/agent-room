@@ -15,6 +15,7 @@
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v5.5c0 4.4-2.9 7.9-7 9.5-4.1-1.6-7-5.1-7-9.5V6l7-3Z"/><path d="m9 12 2.2 2.2L15.2 10"/></symbol>
+  <symbol id="i-tests" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6.5L4.8 18a2 2 0 0 0 1.7 3h11a2 2 0 0 0 1.7-3L14 9.5V3M7.5 14.5h9"/></symbol>
   <symbol id="i-look" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
@@ -44,6 +45,7 @@
 
     <div class="side-foot">
       <button type="button" class="plain" data-opens="accounts"><svg class="icon" aria-hidden="true"><use href="#i-person"/></svg>Accounts</button>
+      <button type="button" class="plain" data-opens="tests" id="open-tests" hidden><svg class="icon" aria-hidden="true"><use href="#i-tests"/></svg>Tests<span class="state" data-mood="work" id="testing"></span></button>
       <button type="button" class="plain" data-opens="record"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Decisions and rules</button>
       <p id="simulated">Only simulated agents can start. Live ones are off.</p>
     </div>
@@ -122,6 +124,9 @@
       <label>Name <input name="name" required maxlength="32" autocomplete="off" spellcheck="false" placeholder="parser"></label>
       <label>Project directory <input name="project_path" required pattern="/.*" title="An absolute path, such as /Users/me/project" autocomplete="off" spellcheck="false" placeholder="/Users/me/Projects/parser"></label>
       <label>Turns the agents can take before they wait for you <input name="auto_turn_budget" type="number" min="1" max="1000" value="10" required></label>
+      <label>Setup command (optional) <input name="setup_command" autocomplete="off" spellcheck="false" placeholder="npm ci"></label>
+      <label>Test command (optional) <input name="test_command" autocomplete="off" spellcheck="false" placeholder="npm test" aria-describedby="commands-help"></label>
+      <p id="commands-help" class="small">Agent Room can run these on a commit, so that you need not take an agent's word for it. You can change them later under Tests.</p>
       <p class="error" role="alert"></p>
       <div class="ends"><button type="button" class="line" data-closes>Cancel</button><button class="solid">Create room</button></div>
     </form>
@@ -148,6 +153,34 @@
         <div class="ends"><button class="solid">Add account</button></div>
       </form>
     </details>
+  </dialog>
+
+  <dialog id="tests" aria-labelledby="tests-title">
+    <div class="dialog-head"><h2 id="tests-title">Tests</h2><button type="button" class="line" data-closes>Done</button></div>
+    <p id="no-repository" class="small">This room's project was not a git repository when the room was made. There is no commit here that could be tested.</p>
+    <form data-action="verify" aria-label="Test a commit" id="verify">
+      <fieldset id="what"><legend>Test a commit</legend>
+        <div id="branches"></div>
+        <label><input type="radio" name="what" value=""><b>Another commit</b><span>By its SHA, or the name of a branch or a tag</span><svg class="icon" aria-hidden="true"><use href="#i-yes"/></svg></label>
+      </fieldset>
+      <label id="ref">Commit <input name="ref" autocomplete="off" spellcheck="false" placeholder="main"></label>
+      <div><p class="small">Agent Room checks it out in a folder of its own and runs this there, as you and outside any sandbox.</p>
+        <div id="what-runs"></div></div>
+      <p class="error" role="alert"></p>
+      <div class="ends"><button class="solid">Run the tests</button></div>
+    </form>
+    <details id="commands">
+      <summary><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg><span></span></summary>
+      <form data-action="set_commands" aria-label="Commands">
+        <label>Setup command (optional) <input name="setup_command" autocomplete="off" spellcheck="false" placeholder="npm ci"></label>
+        <label>Test command <input name="test_command" autocomplete="off" spellcheck="false" placeholder="npm test"></label>
+        <p class="error" role="alert"></p>
+        <div class="ends"><button class="solid">Save</button></div>
+      </form>
+    </details>
+    <section id="past"><h3>Recent runs</h3>
+      <p id="no-runs" class="small">None in this room yet.</p>
+      <ol id="runs"></ol><p class="error" role="alert" id="runs-error"></p></section>
   </dialog>
 
   <dialog id="record" aria-labelledby="record-title">

@@ -102,6 +102,7 @@ aside .small { margin: 0 10px; }
 .buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-left: -42px; }
 .agent > .error:not(:empty) { padding: 0 10px 10px; }
 .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 2px; }
+.side-foot .state { margin-left: auto; }
 .side-foot button { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; text-align: left; }
 #simulated { margin: 8px 10px 0; font-size: 12px; line-height: 16px; color: var(--faint); }
 
@@ -115,8 +116,8 @@ main:has(#queue:not([hidden])) #log { min-height: 112px; }  /* that line takes i
 .column { flex: none; width: 100%; max-width: 768px; margin: auto auto 0; padding: 22px 24px 26px; font-size: 15px; line-height: 23px; }
 #older { display: block; margin: 0 auto 22px; }
 #messages > li + li { margin-top: 26px; }
-#messages > li:is(.entry, .follows) { margin-top: 6px; }
-#messages > .entry + li.entry { margin-top: 0; }
+#messages > li:is(.entry, .follows, .result) { margin-top: 6px; }
+#messages > :is(.entry, .result) + li:is(.entry, .result) { margin-top: 0; }
 .body { white-space: pre-wrap; }
 .status { font-size: 12px; line-height: 16px; color: var(--faint); }
 .from-human { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
@@ -145,11 +146,23 @@ summary::-webkit-details-marker { display: none; }
 summary:hover { background: var(--hover); }
 summary .icon { width: 12px; height: 12px; stroke-width: 2.4; }
 [open] > summary .icon { transform: rotate(90deg); }
-.reasoning { scroll-margin-block: 22px 26px; }  /* clear of the edges, which fade */
+.reasoning, .run { scroll-margin-block: 22px 26px; }  /* clear of the edges, which fade */
 .reasoning summary { margin-left: -8px; }
 .reasoning dl { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 6px 12px; margin-top: 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--code); font-size: 13.5px; line-height: 20px; }
 .reasoning dt { color: var(--dim); }
 .reasoning dd { white-space: pre-wrap; }
+
+/* one run of the tests, in the conversation and in its dialog: what became of it, and folded away what ran and what that printed */
+.result { padding-left: 44px; }
+.run > summary { width: auto; gap: 8px; margin: 0 -8px; }
+.run > summary > :nth-child(2) { flex: 1; min-width: 0; }
+.run b[data-mood=ok] { color: var(--ok); }
+.run b[data-mood=bad] { color: var(--bad); }
+.run b[data-mood=wait] { color: var(--wait); }
+.run b[data-mood=work] { color: var(--work); }
+.run b[data-mood=off], .run code { color: var(--ink); }
+.run .input { padding: 4px 0 10px 20px; color: var(--ink); }
+.run .input dd.main { max-height: 40vh; margin-top: 4px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
 
 /* a room where nothing has happened yet */
 #start { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 20px; padding: 24px 24px 28px; text-align: center; }
@@ -192,9 +205,9 @@ summary .icon { width: 12px; height: 12px; stroke-width: 2.4; }
 .input dd.reason { font: 13px/18px var(--text); color: var(--dim); }
 .input dd.reason::before { content: "Its reason: "; }
 .strip .input { margin-top: 12px; }
-.strip .input dd.main { margin-bottom: 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--code); font-size: 13.5px; line-height: 20px; }
+:is(.strip, .run) .input dd.main { margin-bottom: 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--code); font-size: 13.5px; line-height: 20px; }
 .how { margin-top: 4px; font-size: 12.5px; line-height: 18px; color: var(--faint); }
-.redacted { margin-top: 10px; padding: 8px 12px; border: 1px solid var(--waitline); border-radius: 12px; font-size: 13px; line-height: 18px; }
+:is(.redacted, .risk) { margin-top: 10px; padding: 8px 12px; border: 1px solid var(--waitline); border-radius: 12px; font-size: 13px; line-height: 18px; }
 .note { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; font-size: 13px; line-height: 18px; color: var(--dim); }
 .note input:not([type=radio]) { height: 38px; border-radius: 10px; font-size: 14px; }
 .strip .error:not(:empty) { margin-top: 10px; }
@@ -230,8 +243,8 @@ mark { padding: 0 2px; border-radius: 3px; background: var(--bad); color: var(--
 .chip .face { --size: 20px; }
 .chip:not(:has(:checked)) .face { opacity: .4; }
 .chip:has(:checked) .face { opacity: 1; }
-:is(.chip, #programs label, #modes label) input { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-:is(.chip, #programs label, #modes label):has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+:is(.chip, #programs label, #modes label, #what label) input { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+:is(.chip, #programs label, #modes label, #what label):has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 #send { margin-left: auto; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 50%; }
 #send .icon { width: 17px; height: 17px; stroke-width: 2.4; }
 #send:disabled { background: var(--sel); color: var(--dim); opacity: 1; }
@@ -269,15 +282,15 @@ dialog form > .error:empty { margin-top: -18px; }
 #no-programs { margin-top: 6px; }
 dialog form > .tick { flex-direction: row; align-items: center; margin-top: -8px; }
 .tick input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
-#modes { margin: 0 -8px; }
-#modes legend { padding-left: 8px; }
-#modes label { position: relative; display: grid; grid-template-columns: 1fr 16px; align-items: center; column-gap: 12px; margin-top: 2px; padding: 9px 12px 9px 8px; border-radius: 12px; }
-#modes label:hover { background: var(--hover); }
-#modes label:has(:checked) { background: var(--sel); }
-#modes b { font-weight: 500; }
-#modes span { grid-column: 1; font-size: 13px; line-height: 18px; color: var(--dim); }
-#modes .icon { grid-area: 1 / 2 / span 2; stroke-width: 2.6; opacity: 0; }
-#modes :checked ~ .icon { opacity: 1; }
+:is(#modes, #what) { margin: 0 -8px; }
+:is(#modes, #what) legend { padding-left: 8px; }
+:is(#modes, #what) label { position: relative; display: grid; grid-template-columns: 1fr 16px; align-items: center; column-gap: 12px; margin-top: 2px; padding: 9px 12px 9px 8px; border-radius: 12px; }
+:is(#modes, #what) label:hover { background: var(--hover); }
+:is(#modes, #what) label:has(:checked) { background: var(--sel); }
+:is(#modes, #what) b { font-weight: 500; }
+:is(#modes, #what) span { grid-column: 1; font-size: 13px; line-height: 18px; color: var(--dim); }
+:is(#modes, #what) .icon { grid-area: 1 / 2 / span 2; stroke-width: 2.6; opacity: 0; }
+:is(#modes, #what) :checked ~ .icon { opacity: 1; }
 #accounts { max-width: 440px; gap: 14px; }
 #profiles li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; line-height: 18px; color: var(--dim); }
 #profiles .face { --size: 26px; }
@@ -287,6 +300,12 @@ dialog form > .tick { flex-direction: row; align-items: center; margin-top: -8px
 #profiles .error:empty { display: contents; }
 #add-account summary { margin-left: -8px; }
 #add-account form { margin-top: 10px; }
+#tests { max-width: 540px; }
+#what-runs { margin-top: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--code); }
+#commands summary { margin-left: -8px; }
+#commands form { margin-top: 10px; }
+#runs li { scroll-margin-block: 22px; display: flex; align-items: flex-start; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 18px; color: var(--dim); }
+#runs .run { flex: 1; min-width: 0; }
 #record { max-width: 540px; }
 #rules li, #decisions li { border-top: 1px solid var(--line); font-size: 12.5px; line-height: 18px; color: var(--dim); }
 #rules li { display: flex; align-items: center; gap: 12px; padding: 8px 0; }

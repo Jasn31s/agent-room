@@ -218,6 +218,7 @@ const WANTS = {  // what a request is for: on the request, beside the agent, and
   move: ["move this file", "move a file", "move"],
   file_read: ["read this", "read something", "read"],
   network: ["go online for this", "go online", "go online for"],
+  verify: ["use this tool", "run the tests", "test"],
 };
 
 const wants = (r) => WANTS[r.kind === "file_change" && WANTS[r.tool] ? r.tool : r.kind];  // Antigravity asks for the last two by name
@@ -239,6 +240,7 @@ function render(next) {
   renderRooms();
   renderAgents();
   renderForms();
+  renderTests();
   renderMessages();
   renderComposer();
   renderRecord();
@@ -259,7 +261,7 @@ function renderRooms() {
     const word = el.querySelector(".state"), from = { human: "You", hub: "Agent Room" }[one.last_from] ?? one.last_from;
     word.dataset.mood = asks ? "wait" : one.working ? "work" : "idle";
     put(word, asks ? `Needs you${asks > 1 ? ` (${asks})` : ""}` : one.working ? "Working" : "");
-    put(el.querySelector(".doing"), one.last !== null ? `${from}: ${one.last}` : one.members ? "Ready when you are" : "Nobody here yet");
+    put(el.querySelector(".doing"), one.last_run ? `${from}: ${verdict({ state: one.last_run, reason: one.last_reason })[0]}` : one.last !== null ? `${from}: ${one.last}` : one.members ? "Ready when you are" : "Nobody here yet");
     if (one.id === state.room) el.setAttribute("aria-current", "true");
     else el.removeAttribute("aria-current");
   });
@@ -295,6 +297,12 @@ function stateOf(a) {
   }[a.state] ?? ["off", "Stopped", a.reason ?? "Not started yet"];
 }
 
+function workplace(a) {
+  if (a.kind === "attached") return "Works in the folder that you opened it in.";
+  if (a.branch) return `Works on a branch of its own, ${a.branch}.`;
+  return here().repository ? "Gets a branch of its own when it first starts." : "Shares the project folder with you and with the others here.";
+}
+
 let opened = null;  // the one agent whose row is open
 
 function renderAgents() {
@@ -316,7 +324,7 @@ function makeAgent(a) {
     face(a.provider, a.seat), h("span", {}, h("span", { className: "top" }, h("span", {}, a.name), h("span", { className: "state" })), h("span", { className: "doing" })));
   const about = `${PROVIDER[a.provider]}, ${a.profile} account.${a.kind === "attached" ? "" : ` ${MODE[a.mode][1]}`}`;
   const el = h("li", { className: `agent ${a.kind}`, ariaLabel: `Agent ${a.name}` }, row,
-    h("div", { className: "more" }, h("p", {}, about), h("div", { className: "buttons" }, ...Object.values(buttons))), error);
+    h("div", { className: "more" }, h("p", {}, about), h("p", { className: "workplace" }), h("div", { className: "buttons" }, ...Object.values(buttons))), error);
   el.buttons = buttons;
   return el;
 }
@@ -327,6 +335,7 @@ function updateAgent(el, a) {
   put(el.querySelector(".state"), word);
   el.querySelector(".state").dataset.mood = mood;
   put(el.querySelector(".doing"), doing);
+  put(el.querySelector(".workplace"), workplace(a));
   el.classList.toggle("open", open);
   el.querySelector(".row").ariaExpanded = String(open);
   el.querySelector(".more").hidden = !open;
@@ -400,8 +409,10 @@ agentForm.oninput = renderNewAgent;
 
 const GIVEN = {  // what each form gives its action
   create_agent: ({ account, ...rest }) => ({ kind: "spawned", ...rest, room_id: state.room, provider: account.split("/")[0], profile_name: account.split("/")[1] }),
-  create_room: (given) => ({ ...given, auto_turn_budget: Number(given.auto_turn_budget) }),
+  create_room: ({ name, project_path, auto_turn_budget }) => ({ name, project_path, auto_turn_budget: Number(auto_turn_budget) }),
   add_profile: (given) => given,
+  set_commands: (given) => ({ ...given, room_id: state.room }),
+  verify: ({ what, ref }) => ({ room_id: state.room, ref: what || ref.trim() }),
 };
 const THEN = {
   create_agent: ([, token]) => {
@@ -409,24 +420,120 @@ const THEN = {
     renderNewAgent();
     if (token) showToken(token);
   },
-  create_room: (id) => {
+  create_room: async (room_id, { setup_command, test_command }) => {
     $("new-room").close();
-    show(id);
+    show(room_id);
+    if (!(setup_command + test_command).trim() || await act("set_commands", { room_id, setup_command, test_command }, commands.querySelector(".error"))) return;
+    commands.dataset.room = room_id;  // refused: the room is there, and what was typed stays, where it can be put right
+    for (const [name, typed] of Object.entries({ setup_command, test_command })) commands.elements[name].value = typed;
+    $("tests").showModal();
   },
+  set_commands: () => { $("commands").open = false; },
+  verify: ({ run }) => { begun = run; renderTests(); },
 };
 for (const form of document.querySelectorAll("form[data-action]")) {
   form.onsubmit = async (event) => {
     event.preventDefault();
     if (form.busy) return;
     form.busy = true;
-    const action = form.dataset.action;
-    const answer = await act(action, GIVEN[action](Object.fromEntries(new FormData(form))), form.querySelector(".error"));
+    const action = form.dataset.action, given = Object.fromEntries(new FormData(form));
+    const answer = await act(action, GIVEN[action](given), form.querySelector(".error"));
     form.busy = false;
     if (!answer) return;  // refused: what was typed stays
-    form.reset();
-    THEN[action]?.(answer.result);
+    if (action !== "verify") form.reset();  // that one often tests the same branch again
+    THEN[action]?.(answer.result, given);
   };
 }
+
+// ---- tests: what Agent Room runs itself, on a commit
+
+const UNFINISHED = ["waiting", "queued", "running"], RECENT = 20;
+const commands = $("commands").querySelector("form"), test = $("verify");
+let picked = false;  // the human has said what to test. Else it is the first agent's branch, and that does not change while they look at it
+let begun = null;  // the run that the human has just started: it comes into view when it is on the list
+
+// How a run stands or has ended: in words, in what color, and why. It is told by the run alone: what the tested code printed may say anything.
+function verdict({ state: is, reason, exit_code: code }) {
+  return {
+    waiting: ["Tests wait for you", "wait"],
+    queued: ["Tests queued", "work"],
+    running: ["Tests running", "work"],
+    passed: ["Tests passed", "ok"],
+    failed: reason === "setup" ? ["Setup failed", "bad", `exit status ${code}, so the tests did not run`] : ["Tests failed", "bad", `exit status ${code}`],
+    "timed out": ["Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[reason]],
+    error: ["Tests could not run", "bad", reason],
+    denied: ["Tests not allowed", "off", reason === "denied by the human" ? "denied by you" : reason],
+    cancelled: ["Tests cancelled by you", "off"],
+    interrupted: ["Tests interrupted", "off", reason],
+  }[is];
+}
+
+function makeRun(r, ...beside) {  // the output is folded away
+  const el = h("details", { className: "run" }, h("summary", {}, icon("more"), h("span", {}, h("b"), " on ", h("code", { title: r.commit_sha }, r.commit_sha.slice(0, 12)),
+    ` for ${r.agent ?? "you"}`, h("span", { className: "why" })), ...beside), h("div"));
+  updateRun(el, r);
+  return el;
+}
+
+function updateRun(el, r) {
+  if (el.dataset.run === r.state) return;  // so that nothing that is read, or that the keyboard is on, is built anew
+  const [word, mood, why] = verdict(r), took = r.duration_ms === null ? [] : [["took", `${(r.duration_ms / 1000).toFixed(1)} s`]];
+  el.dataset.run = r.state;
+  el.querySelector("b").dataset.mood = mood;
+  put(el.querySelector("b"), word);
+  put(el.querySelector(".why"), why ? `: ${why}` : "");
+  el.lastChild.replaceChildren(fields([["commit", r.commit_sha], ...ran(r), ...took, ...r.output_tail === null ? [] : [["output", r.output_tail]]], "output"));
+}
+
+const ran = (r) => [["setup", r.setup_command], ["tests", r.test_command]].filter(([, command]) => command.trim());
+
+function renderTests() {
+  const r = here(), git = Boolean(r?.repository), ready = git && Boolean(r.test_command.trim());
+  $("open-tests").hidden = !r;
+  $("no-repository").hidden = git;
+  $("commands").hidden = $("past").hidden = !git;
+  if (!ready || $("verify").hidden) $("commands").open = !ready;  // it asks for a test command until there is one
+  $("verify").hidden = !ready;
+  if (!r) return;
+  put($("testing"), state.runs.some((run) => ["queued", "running"].includes(run.state)) ? "Running" : "");
+
+  if (commands.dataset.room !== String(r.id)) {  // what was typed and picked was for another room
+    for (const form of [commands, test]) form.reset();
+    $("commands").open = !ready;
+    picked = false;
+  }
+  commands.dataset.room = r.id;
+  for (const name of ["setup_command", "test_command"]) commands.elements[name].defaultValue = r[name];  // it shows, unless something has been typed
+  put($("commands").querySelector("summary > span"), ready ? "Change the commands" : "Which command runs the tests?");
+  const saved = JSON.stringify(ran(r));
+  if ($("what-runs").dataset.of !== saved) $("what-runs").replaceChildren(fields(ran(r)));
+  $("what-runs").dataset.of = saved;
+
+  // By its full name: git would take a tag of the same name first.
+  sync($("branches"), state.agents.filter((a) => a.branch), (a) => h("label", {}, h("input", { type: "radio", name: "what", value: `refs/heads/${a.branch}` }),
+    h("b", {}, a.name), h("span", {}, a.branch), icon("yes")));
+  const options = [...test.querySelectorAll("[name=what]")];
+  if (!options.some((el) => el.checked) || !picked && !$("tests").open) options[0].checked = true;
+  const other = options.at(-1).checked;
+  $("ref").hidden = !other;
+  test.elements.ref.required = other;
+
+  const recent = state.runs.filter((run, i) => i < RECENT || UNFINISHED.includes(run.state));
+  $("no-runs").hidden = recent.length > 0;
+  sync($("runs"), recent, (run) => {
+    const el = makeRun(run, time(run.created_at));
+    return h("li", { ariaLabel: `Run ${run.id}` }, el, button("Cancel", async () => {
+      if (await act("cancel_run", { run_id: run.id }, $("runs-error"))) el.firstChild.focus({ preventScroll: true });  // this button is about to go
+    }, { className: "line" }));
+  }, (el, run) => {
+    updateRun(el.firstChild, run);
+    el.lastChild.hidden = !UNFINISHED.includes(run.state);
+    if (run.id !== begun) return;
+    el.scrollIntoView({ block: "nearest" });
+    begun = null;
+  });
+}
+test.oninput = () => { picked = true; renderTests(); };
 
 // ---- the conversation
 
@@ -482,6 +589,8 @@ function renderMessages() {
 function makeMessage(m) {
   const mine = m.sender_kind === "human", by = state.agents.find((a) => a.name === m.sender);
   const line = h("span", { className: "status" }, h("span", { className: "delivery" }), time(m.created_at));
+  const run = m.kind === "test" && state.runs.find((r) => r.message_id === m.id);
+  if (run) return h("li", { className: "message result" }, makeRun(run, line));
   if (mine) return h("li", { className: "message from-human" }, h("b", { className: "unseen" }, "You"), h("p", { className: "body" }, m.body), line);
   if (!by) return h("li", { className: "message from-hub" }, h("b", {}, "Agent Room"), " ", h("p", { className: "body" }, m.body), " ", line);
   const el = h("li", { className: "message from-agent" }, face(by.provider, by.seat),
@@ -883,9 +992,10 @@ function tool(r) {
 }
 
 function makeCard(r) {
+  const tests = r.tool === "verify";  // an allow for everywhere is refused: agents' code would run unasked in every project with the same commands
   const note = h("input", { maxLength: 500, autocomplete: "off" }), noting = h("label", { className: "note", hidden: true }, `Note to ${r.agent}`, note);
   const remember = h("select", {}, h("option", { value: "" }, "just this one"), h("option", { value: "agent" }, `every time ${r.agent} asks`),
-    h("option", { value: "room" }, `every time in ${r.room}`), h("option", { value: "global" }, "every time, everywhere"));
+    h("option", { value: "room" }, `every time in ${r.room}`), h("option", { value: "global" }, tests ? "everywhere, only to deny" : "every time, everywhere"));
   const error = alertLine(), outcome = h("p", { className: "outcome", tabIndex: -1 });
   const decide = (allow) => async (key, { detail }) => {
     const place = () => { const { x, y } = key.parentElement.getBoundingClientRect(), eye = visualViewport; return `${x - eye.offsetLeft} ${y - eye.offsetTop} ${eye.scale}`; };
@@ -904,16 +1014,20 @@ function makeCard(r) {
     put(add, noting.hidden ? "Add a note" : "Remove note");
     if (!noting.hidden) note.focus();
   } }, "Add a note");
+  const allow = button("Allow", decide(true), { className: "allow solid" });
+  if (tests) remember.onchange = () => enable(allow, remember.value !== "global");
   const el = h("li", { className: "strip", tabIndex: 0 },
     h("div", { className: "strip-head" }, face(r.provider, r.seat, "wait"),
       h("h3", {}, h("span", { className: "who" }, r.agent), h("span", { className: "elsewhere" }), ` wants to ${r.main && wants(r)?.[0] || "use this tool"}`), h("span", {}, `${PROVIDER[r.provider]}, ${MODE[r.mode][0]}`)),
     fields(r.input, r.main, r.kind), h("p", { className: "how" }, tool(r), ` in ${r.room}, `, time(r.created_at)),
     r.redacted ? h("p", { className: "redacted" },
       "Part of this looked like a credential and is hidden. An allow counts for this one request only, because the hidden part could differ next time.") : "",
+    tests ? h("p", { className: "risk" },
+      "This runs the agent's code as you, outside any sandbox. If you remember an allow, it covers these commands on any commit that an agent names, not only this one.") : "",
     noting, error,
     h("div", { className: "strip-foot" },
       h("div", { className: "choice" }, h("label", {}, r.redacted ? "Remember a denial" : "Answer for", h("span", { className: "select" }, remember, icon("down"))), add,
-        button("Deny", decide(false), { className: "deny" }), button("Allow", decide(true), { className: "allow solid" })), outcome));
+        button("Deny", decide(false), { className: "deny" }), allow), outcome));
   for (const part of el.children) part.inert = true;  // until it is in view
   el.onfocus = ({ relatedTarget }) => {  // the keyboard goes on from one request to another. From elsewhere it comes to the one in view
     if (el === viewed) return;

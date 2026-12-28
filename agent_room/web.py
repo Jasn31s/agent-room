@@ -13,7 +13,7 @@ from pathlib import Path
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 
-from .hub import REDACTED, Hub, HubError, _action, _hash, _new_token
+from .hub import REDACTED, UNFINISHED, Hub, HubError, _action, _hash, _new_token
 from .sanitize import scrub
 
 log = logging.getLogger("agent_room")
@@ -42,9 +42,13 @@ ACTIONS = {
     "resume_room": {"room_id"},
     "decide": {"rid", "allow", "remember", "note"},
     "revoke_rule": {"rule_id"},
+    "set_commands": {"room_id", "test_command", "setup_command"},
+    "verify": {"room_id", "ref"},  # and no agent_id: here it is always the human who asks, and whose call is its own approval
+    "cancel_run": {"run_id"},
 }
 POLL = 0.2  # seconds between two looks at whether anything changed
 DECISIONS = 50
+RUNS = 20  # the last ones in a room
 LINE = ("id", "agent", "seat", "tool", "status", "decided_by", "reason", "decided_at", "before")  # what a decision's line in the conversation needs
 QUESTION = {"serverName", "mode", "message", "requestedSchema", "url", "elicitationId", "_meta"}  # an MCP server's question to the human, as Codex passes it on
 QUESTIONS = {"question", "header", "options", "multiSelect"}  # each of an agent's own, as Claude Code asks them with its tool for that
@@ -184,12 +188,14 @@ class Ui:
             value = query.get(name, "")
             return int(value) if value.isascii() and value.isdigit() and len(value) < 19 else default
 
-        rooms = rows("SELECT o.id, o.name, o.project_path, o.auto_turn_budget, o.auto_turns_left, o.paused, "
+        rooms = rows("SELECT o.id, o.name, o.project_path, o.repository, o.setup_command, o.test_command, "
+                     "o.auto_turn_budget, o.auto_turns_left, o.paused, "
                      "(SELECT COUNT(*) FROM agents WHERE room_id=o.id) AS members, "
                      "EXISTS(SELECT 1 FROM agents WHERE room_id=o.id AND state='running') AS working, "
-                     "substr(m.body, 1, 200) AS last, COALESCE(a.name, m.sender_kind) AS last_from FROM rooms o "
+                     "substr(m.body, 1, 200) AS last, COALESCE(a.name, m.sender_kind) AS last_from, "
+                     "t.state AS last_run, t.reason AS last_reason FROM rooms o "
                      "LEFT JOIN messages m ON m.id=(SELECT id FROM messages WHERE room_id=o.id AND kind!='reasoning' ORDER BY id DESC LIMIT 1) "
-                     "LEFT JOIN agents a ON a.id=m.sender_agent_id ORDER BY o.id")
+                     "LEFT JOIN agents a ON a.id=m.sender_agent_id LEFT JOIN test_runs t ON t.message_id=m.id ORDER BY o.id")
         room = number("room", 0)
         if room not in [r["id"] for r in rooms]:
             room = rooms[0]["id"] if rooms else None
@@ -220,9 +226,16 @@ class Ui:
                              "FROM profiles p LEFT JOIN provider_locks l ON l.profile_id=p.id ORDER BY p.provider, p.id"),
             "agents": [{**a, "launched": a["id"] in self.hub.launches} for a in rows(
                 "SELECT a.id, a.name, a.kind, a.permission_mode AS mode, a.state, a.state_reason AS reason, a.exit_confirmed, "
-                f"a.attach_token_hash IS NOT NULL AS has_token, {SEAT}, p.provider, p.name AS profile FROM agents a "
+                f"a.attach_token_hash IS NOT NULL AS has_token, a.branch, {SEAT}, p.provider, p.name AS profile FROM agents a "
                 "JOIN profiles p ON p.id=a.profile_id WHERE a.room_id=? ORDER BY a.id", room)],
             "messages": shown, "older": len(lines) > limit,
+            # The newest first: the last ones, whatever has not ended, and the one behind each message that is shown.
+            "runs": rows(
+                "SELECT t.id, a.name AS agent, t.commit_sha, t.setup_command, t.command AS test_command, t.state, t.reason, "
+                "t.exit_code, t.duration_ms, t.output_tail, t.message_id, t.created_at FROM test_runs t "
+                "LEFT JOIN agents a ON a.id=t.requested_by_agent_id WHERE t.room_id=? AND (t.id IN "
+                f"(SELECT id FROM test_runs WHERE room_id=? ORDER BY id DESC LIMIT ?) OR t.state IN {UNFINISHED} OR t.message_id>=?) "
+                "ORDER BY t.id DESC", room, room, RUNS, shown[0]["id"] if shown else None),
             "answers": [{k: r[k] for k in LINE} | self._asked(r["tool"], r["input_json"]) for r in answers],
             "requests": [self._request(r) for r in rows(f"{REQUESTS} WHERE r.id IN ({ids}) ORDER BY r.id")],
             "decisions": [self._asked(r["tool"], r["input_json"]) | self._request(r) for r in rows(
@@ -252,10 +265,10 @@ class Ui:
         return [(k, v if isinstance(v, str) else json.dumps(v, indent=2, ensure_ascii=False)) for k, v in fields.items()]
 
     def _rule_input(self, rule):
-        """What a rule matches, as a request shows it. A command's subject is JSON; a path, URL or query is that text."""
+        """What a rule matches, as a request shows it. A command's subject is JSON, and so are a verification's commands; a path, URL or query is that text."""
         kind, main = _action(rule["tool"]) or (None, None)
         try:
-            fields = json.loads(rule["subject"]) if kind in ("command", "mcp_tool") else None
+            fields = json.loads(rule["subject"]) if kind in ("command", "mcp_tool", "verify") else None
             fields = self._fields(fields) if isinstance(fields, dict) else None
         except (ValueError, RecursionError):
             fields = None
@@ -270,7 +283,7 @@ class Ui:
         try:
             fields = json.loads(stored)
             fields = fields if isinstance(fields, dict) else {}
-            what = fields.get(main)
+            what = str(fields.get("commit"))[:12] if kind == "verify" else fields.get(main)  # as beside its result
             if tool.endswith("__elicitation") and fields.keys() <= QUESTION and isinstance(fields.get("message"), str):
                 kind, what = "question", " ".join(v for v in (fields["message"], fields.get("url")) if isinstance(v, str))
             own = fields.get("questions") if tool == "AskUserQuestion" and len(fields) == 1 else None

@@ -1,15 +1,15 @@
-"""Undo one of M4's rules at a time and show that tests/m4_verify.py notices (M4_PLAN.md, AC-21).
+"""Undo one of M4's rules at a time and show that tests/m4_verify.py notices, or tests/m4_ui.py for the page (M4_PLAN.md, AC-21).
 
-    uv run --locked python -m tests.m4_mutations
-    MUTATION_JOBS=4 uv run --locked python -m tests.m4_mutations        # several suites at a time
-    uv run --locked python -m tests.m4_mutations A5c A8b                # some cases, without the rest
+    uv run --locked --group ui python -m tests.m4_mutations
+    MUTATION_JOBS=4 uv run --locked --group ui python -m tests.m4_mutations        # several suites at a time
+    uv run --locked --group ui python -m tests.m4_mutations A5c A22b               # some cases, without the rest
 
-A case is named after its criterion. The method, the catalogue and the thirteen suites are those of
+A case is named after its criterion; those of AC-22 are about the page. The method, the catalogue and the thirteen suites are those of
 tests/remediation_mutations.py. The nine cases of the catalogue that decide an approval or a turn credit, in functions
 that M4 changed, run against the thirteen suites. A suite that hangs has not noticed anything.
 
 For AC-5, AC-7, AC-9 and AC-15, M4_IMPLEMENTATION.md lists the case for each protection that they name, and what notices it.
-Behind each test that failed stand the lines of tests/m4_verify.py that led there. The last is the assertion; `(waited)`
+Behind each test that failed stand the lines of its file that led there. The last is the assertion; `(waited)`
 means that none failed: something that the test waited for did not come.
 """
 import importlib
@@ -24,7 +24,8 @@ from pathlib import Path
 
 from . import m3_mutations, remediation_mutations as catalogue
 
-SUITE_TIMEOUT = 600  # seconds; unmutated, m4_verify takes about 105 alone
+SUITE_TIMEOUT = 600  # seconds; unmutated, m4_verify takes about 105 alone, and m4_ui about 60
+JS = "static/app.js"
 # Fragments that several cases change.
 CHECKOUT = 'await _git("checkout", "--quiet", "--detach", sha, cwd=repo, limit=left())'
 LOOK_UP = 'sha = await (git.head(self.home, project, a["branch"]) if own else git.commit(self.home, project, ref))'
@@ -794,6 +795,68 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A18d", "verify", "cat <&3; {KILLER} $$; kill", "cat <&3; kill"),
     ("A19", "hub", "        self._open()\n        self._settle_runs()\n        run = self._runs.get", "        self._open()\n        run = self._runs.get"),
     ("A19b", "hub", SETTLED, "a or " + SETTLED),
+    # AC-22: the page. 1. the commands
+    ("A22a", JS, 'if (!(setup_command + test_command).trim() || await act("set_commands", { room_id, setup_command, test_command }, commands.querySelector(".error"))) return;', "return;"),
+    ("A22b", JS, "    commands.dataset.room = room_id;  // refused", "    return;  // refused"),
+    ("A22c", JS, "for (const [name, typed] of Object.entries({ setup_command, test_command })) commands.elements[name].value = typed;", ""),
+    ("A22d", JS, "for (const form of [commands, test]) form.reset();", "test.reset();"),
+    ("A22e", JS, "for (const form of [commands, test]) form.reset();", "commands.reset();"),
+    ("A22f", JS, '$("what-runs").replaceChildren(fields(ran(r)))', '$("what-runs").replaceChildren(h("dl", {}, ...ran(r).flatMap(([name, text]) => [h("dt", {}, name), h("dd", {}, text)])))'),
+    ("A22g", JS, '$("verify").hidden = !ready;', '$("verify").hidden = !git;'),
+    ("A22h", JS, 'const saved = JSON.stringify(ran(r));', 'const saved = "";'),
+    ("A22i", JS, "commands.elements[name].defaultValue = r[name];", ""),
+    ("A22j", JS, '$("no-repository").hidden = git;', '$("no-repository").hidden = true;'),
+    # 2. a click tests a commit
+    ("A22k", JS, "value: `refs/heads/${a.branch}`", "value: a.branch"),
+    ("A22l", JS, 'if (action !== "verify") form.reset();', "form.reset();"),
+    ("A22m", JS, '|| !picked && !$("tests").open) options[0]', ") options[0]"),
+    ("A22n", JS, '|| !picked && !$("tests").open) options[0]', "|| !picked) options[0]"),
+    ("A22o", JS, "ref: what || ref.trim()", "ref: what || ref"),
+    ("A22p", JS, "    if (run.id !== begun) return;\n", "    return;\n"),
+    ("A22q", "web", '"verify": {"room_id", "ref"},', '"verify": {"room_id", "ref", "agent_id"},'),
+    # 3. cancel
+    ("A22r", JS, "    el.lastChild.hidden = !UNFINISHED.includes(run.state);", '    el.lastChild.hidden = run.state !== "running";'),
+    ("A22s", JS, "    el.lastChild.hidden = !UNFINISHED.includes(run.state);", ""),
+    ("A22t", JS, '{ run_id: run.id }, $("runs-error")', '{ run_id: state.runs[0].id }, $("runs-error")'),
+    ("A22u", JS, 'el.firstChild.focus({ preventScroll: true });  // this button', "{}  // this button"),
+    ("A22v", JS, '["queued", "running"].includes(run.state)) ? "Running" : ""', '["queued", "running"].includes(run.state)) ? "" : ""'),
+    ("A22w", "web", "OR t.state IN {UNFINISHED} OR", "OR"),
+    ("A22x", JS, "i < RECENT || UNFINISHED.includes(run.state)", "i < RECENT"),
+    # 4. the result
+    ("A22y", JS, 'const run = m.kind === "test" &&', "const run = false &&"),
+    ("A22z", JS, "function verdict({ state: is, reason, exit_code: code }) {\n", 'function verdict({ state: is, reason, exit_code: code, output_tail: says }) {\n  if (/: passed/.test(says)) is = "passed";\n'),
+    ("A22aa", JS, 'reason === "setup" ? ["Setup failed", "bad", `exit status ${code}, so the tests did not run`] : ["Tests failed", "bad", `exit status ${code}`]', '["Tests failed", "bad", `exit status ${code}`]'),
+    ("A22ab", JS, ': ["Tests failed", "bad", `exit status ${code}`]', ': ["Tests failed", "bad"]'),
+    ("A22ac", JS, '"Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[reason]', '"Tests timed out", "bad"'),
+    ("A22ad", JS, '["Tests could not run", "bad", reason]', '["Tests failed", "bad", reason]'),
+    ("A22ae", JS, '["Tests not allowed", "off", reason === "denied by the human" ? "denied by you" : reason]', '["Tests not allowed", "off"]'),
+    ("A22af", JS, 'cancelled: ["Tests cancelled by you", "off"]', 'cancelled: ["Tests failed", "bad"]'),
+    ("A22ag", JS, '["Tests interrupted", "off", reason]', '["Tests cancelled by you", "off"]'),
+    ("A22ah", JS, 'passed: ["Tests passed", "ok"]', 'passed: ["Tests passed", "bad"]'),
+    ("A22ai", JS, 'h("details", { className: "run" }', 'h("details", { className: "run", open: true }'),
+    ("A22aj", JS, '[["output", r.output_tail]]], "output"));\n', '[["output", r.output_tail]]], "output"));\n  if (r.output_tail) el.querySelector("dd.main").textContent = r.output_tail;\n'),
+    ("A22ak", JS, '[["output", r.output_tail]]], "output"));\n', '[["output", r.output_tail]]], "output"));\n  if (r.output_tail) el.querySelector("dd.main").replaceChildren(document.createRange().createContextualFragment(r.output_tail));\n'),
+    ("A22al", "web", "RUNS = 20", "RUNS = 10"),
+    ("A22am", "web", " OR t.message_id>=?) ", " OR t.message_id<0*?) "),
+    ("A22an", "web", '"ORDER BY t.id DESC", room, room, RUNS', '"ORDER BY t.id", room, room, RUNS'),
+    ("A22ao", JS, "one.last_run ? `", "false ? `"),
+    ("A22ap", "web", 'what = str(fields.get("commit"))[:12] if kind == "verify" else fields.get(main)', "what = fields.get(main)"),
+    # 5. a request to run the tests
+    ("A22aq", JS, 'tests ? h("p", { className: "risk" }', 'false ? h("p", { className: "risk" }'),
+    ("A22ar", JS, 'const tests = r.tool === "verify";', "const tests = true;"),
+    ("A22as", JS, " If you remember an allow, it covers these commands on any commit that an agent names, not only this one.", ""),
+    ("A22at", JS, 'if (tests) remember.onchange = () => enable(allow, remember.value !== "global");', ""),
+    ("A22au", JS, 'tests ? "everywhere, only to deny" : "every time, everywhere"', '"every time, everywhere"'),
+    ("A22av", JS, 'verify: ["use this tool", "run the tests", "test"],', ""),
+    ("A22aw", "web", '("command", "mcp_tool", "verify")', '("command", "mcp_tool")'),
+    # 6. where an agent works
+    ("A22ax", JS, "  if (a.branch) return `Works on a branch of its own, ${a.branch}.`;\n", ""),
+    ("A22ay", JS, "return here().repository ? ", "return true ? "),
+    ("A22az", JS, '  if (a.kind === "attached") return "Works in the folder that you opened it in.";\n', ""),
+    # the look
+    ("A22ba", "static/app.css", ".run > summary > :nth-child(2) { flex: 1; min-width: 0; }", ".run > summary > :nth-child(2) { flex: none; }"),
+    ("A22bb", "static/app.css", ".run b[data-mood=bad] { color: var(--bad); }", ".run b[data-mood=bad] { color: var(--line2); }"),
+    ("A22bc", "static/index.html", '<input name="ref" autocomplete="off" spellcheck="false" placeholder="main"></label>', '</label><input name="ref" autocomplete="off" spellcheck="false" placeholder="main">'),
 ]
 EXISTING = ("H01a", "H02a", "H02c", "H03a", "XCMD", "R08a", "R08b", "V01e", "W03")
 THIRTEEN = list(catalogue.SUITES)
@@ -813,7 +876,7 @@ def unmatched():
     root = Path(__file__).parent.parent / "agent_room"
     files = {"adapters": "adapters/__init__.py", "adapters.process": "adapters/process.py", "schema.sql": "schema.sql"}
     return m3_mutations.unmatched() + [label for label, short, old, _ in CASES
-                                       if (root / files.get(short, f"{short}.py")).read_text().count(old) != 1]
+                                       if (root / files.get(short, short if short.startswith("static/") else f"{short}.py")).read_text().count(old) != 1]
 
 
 def in_this_process(label, suite):
@@ -827,12 +890,17 @@ def in_this_process(label, suite):
 
     unittest.TestResult = Kept
     catalogue.CASES += CASES
-    catalogue.SUITES["m4_verify"] = "tests.m4_verify"
+    catalogue.SUITES |= {"m4_verify": "tests.m4_verify", "m4_ui": "tests.m4_ui"}
+    if static := [case for case in CASES if case[0] == label and case[1].startswith("static/")]:  # nothing here loads it: the browser is given it
+        (_, short, old, new), label, read = static[0], CONTROL, (Path.read_bytes, Path.read_text)
+        changed = Path(__file__).parent.parent / "agent_room" / short
+        Path.read_bytes = lambda self: read[0](self).replace(old.encode(), new.encode()) if self == changed else read[0](self)
+        Path.read_text = lambda self, *args, **kwargs: read[1](self, *args, **kwargs).replace(old, new) if self == changed else read[1](self, *args, **kwargs)
     catalogue.run_suite(label, suite)
     names = set()
     for case, text in kept[0].failures + kept[0].errors:
         if case.id() not in catalogue.SUPERSEDED:
-            lines = ">".join(re.findall(r'm4_verify\.py", line (\d+)', text))
+            lines = ">".join(re.findall(rf'{suite}\.py", line (\d+)', text))
             names.add(getattr(case, "test_case", case).id().rsplit(".", 1)[1] + (lines and ":" + lines)
                       + "(waited)" * ("condition not met in time" in text or "\nTimeoutError" in text))
     print("NAMES " + " ".join(sorted(names)), flush=True)
@@ -857,7 +925,7 @@ def run(job):
 def main(only):
     if wrong := unmatched():
         sys.exit(f"these fragments do not match exactly once: {wrong}")
-    cases = [(case[0], "m4_verify") for case in CASES] + [(label, suite) for label in EXISTING for suite in THIRTEEN]
+    cases = [(case[0], "m4_ui" if case[0].startswith("A22") else "m4_verify") for case in CASES] + [(label, suite) for label in EXISTING for suite in THIRTEEN]
     cases = [case for case in cases if not only or case[0] in only]
     print(f"every fragment matches exactly once; {len({label for label, _ in cases})} cases, {len(cases)} suite runs", flush=True)
     with ThreadPoolExecutor(int(os.environ.get("MUTATION_JOBS", "1"))) as pool:
