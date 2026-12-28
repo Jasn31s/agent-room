@@ -411,7 +411,7 @@ const GIVEN = {  // what each form gives its action
   create_agent: ({ account, ...rest }) => ({ kind: "spawned", ...rest, room_id: state.room, provider: account.split("/")[0], profile_name: account.split("/")[1] }),
   create_room: ({ name, project_path, auto_turn_budget }) => ({ name, project_path, auto_turn_budget: Number(auto_turn_budget) }),
   add_profile: (given) => given,
-  set_commands: (given) => ({ ...given, room_id: state.room }),
+  set_commands: (given) => ({ ...given, room_id: Number(commands.dataset.room) }),  // a room just made may not be on the page yet
   verify: ({ what, ref }) => ({ room_id: state.room, ref: what || ref.trim() }),
 };
 const THEN = {
@@ -428,7 +428,10 @@ const THEN = {
     for (const [name, typed] of Object.entries({ setup_command, test_command })) commands.elements[name].value = typed;
     $("tests").showModal();
   },
-  set_commands: () => { $("commands").open = false; },
+  set_commands: () => {
+    $("commands").open = false;
+    $("commands").firstElementChild.focus({ preventScroll: true });  // the button is folded away
+  },
   verify: ({ run }) => { begun = run; renderTests(); },
 };
 for (const form of document.querySelectorAll("form[data-action]")) {
@@ -462,7 +465,7 @@ function verdict({ state: is, reason, exit_code: code }) {
     failed: reason === "setup" ? ["Setup failed", "bad", `exit status ${code}, so the tests did not run`] : ["Tests failed", "bad", `exit status ${code}`],
     "timed out": ["Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[reason]],
     error: ["Tests could not run", "bad", reason],
-    denied: ["Tests not allowed", "off", reason === "denied by the human" ? "denied by you" : reason],
+    denied: ["Tests not allowed", "off", reason === "denied by the human" ? "denied by you" : reason === "remembered rule" ? "denied by a remembered rule" : reason],
     cancelled: ["Tests cancelled by you", "off"],
     interrupted: ["Tests interrupted", "off", reason],
   }[is];

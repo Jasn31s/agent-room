@@ -799,6 +799,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A22a", JS, 'if (!(setup_command + test_command).trim() || await act("set_commands", { room_id, setup_command, test_command }, commands.querySelector(".error"))) return;', "return;"),
     ("A22b", JS, "    commands.dataset.room = room_id;  // refused", "    return;  // refused"),
     ("A22c", JS, "for (const [name, typed] of Object.entries({ setup_command, test_command })) commands.elements[name].value = typed;", ""),
+    ("A22bg", JS, "room_id: Number(commands.dataset.room)", "room_id: state.room"),
     ("A22d", JS, "for (const form of [commands, test]) form.reset();", "test.reset();"),
     ("A22e", JS, "for (const form of [commands, test]) form.reset();", "commands.reset();"),
     ("A22f", JS, '$("what-runs").replaceChildren(fields(ran(r)))', '$("what-runs").replaceChildren(h("dl", {}, ...ran(r).flatMap(([name, text]) => [h("dt", {}, name), h("dd", {}, text)])))'),
@@ -819,6 +820,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A22s", JS, "    el.lastChild.hidden = !UNFINISHED.includes(run.state);", ""),
     ("A22t", JS, '{ run_id: run.id }, $("runs-error")', '{ run_id: state.runs[0].id }, $("runs-error")'),
     ("A22u", JS, 'el.firstChild.focus({ preventScroll: true });  // this button', "{}  // this button"),
+    ("A22bd", JS, '    $("commands").firstElementChild.focus({ preventScroll: true });  // the button', "    // the button"),
     ("A22v", JS, '["queued", "running"].includes(run.state)) ? "Running" : ""', '["queued", "running"].includes(run.state)) ? "" : ""'),
     ("A22w", "web", "OR t.state IN {UNFINISHED} OR", "OR"),
     ("A22x", JS, "i < RECENT || UNFINISHED.includes(run.state)", "i < RECENT"),
@@ -829,7 +831,9 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A22ab", JS, ': ["Tests failed", "bad", `exit status ${code}`]', ': ["Tests failed", "bad"]'),
     ("A22ac", JS, '"Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[reason]', '"Tests timed out", "bad"'),
     ("A22ad", JS, '["Tests could not run", "bad", reason]', '["Tests failed", "bad", reason]'),
-    ("A22ae", JS, '["Tests not allowed", "off", reason === "denied by the human" ? "denied by you" : reason]', '["Tests not allowed", "off"]'),
+    ("A22ae", JS, 'reason === "denied by the human" ? "denied by you" : reason', "reason"),
+    ("A22be", JS, ': reason === "remembered rule" ? "denied by a remembered rule" : reason]', ": reason]"),
+    ("A22bf", JS, '"denied by a remembered rule" : reason]', '"denied by a remembered rule" : ""]'),
     ("A22af", JS, 'cancelled: ["Tests cancelled by you", "off"]', 'cancelled: ["Tests failed", "bad"]'),
     ("A22ag", JS, '["Tests interrupted", "off", reason]', '["Tests cancelled by you", "off"]'),
     ("A22ah", JS, 'passed: ["Tests passed", "ok"]', 'passed: ["Tests passed", "bad"]'),
@@ -902,7 +906,7 @@ def in_this_process(label, suite):
         if case.id() not in catalogue.SUPERSEDED:
             lines = ">".join(re.findall(rf'{suite}\.py", line (\d+)', text))
             names.add(getattr(case, "test_case", case).id().rsplit(".", 1)[1] + (lines and ":" + lines)
-                      + "(waited)" * ("condition not met in time" in text or "\nTimeoutError" in text))
+                      + "(waited)" * bool(re.search(r"condition not met in time|^([\w.]+\.)?TimeoutError\b", text, re.M)))
     print("NAMES " + " ".join(sorted(names)), flush=True)
 
 

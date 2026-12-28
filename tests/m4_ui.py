@@ -2,8 +2,8 @@
 
     uv run --locked --group ui python -m unittest -v tests.m4_ui
 
-The human acts through the page alone, in a headless Chromium. Agents are the simulated CLIs, and ask for a run as their room
-tool does. Every run is a real one, of commands that the test gives, on a git repository that is made here.
+The human gives commands, starts and cancels runs and answers requests on the page alone, in a headless Chromium. Agents are the
+simulated CLIs, and ask for a run as their room tool does. Every run is a real one, on a git repository that is made here.
 """
 import asyncio
 import json
@@ -24,6 +24,7 @@ from .m4_verify import OPEN, Repository, running
 from .util import until
 
 NAP = f"sleep 61.{os.getpid()}"  # a command that takes a minute, and can be told from those of another suite that runs at the same time
+TOLD = ("turn", 0, 3), ("turn", 8, None)  # a turn in which the simulated Codex takes in a message, and says nothing. Without a script for it, it exits
 ALLOW_MEANS = ("This runs the agent's code as you, outside any sandbox. If you remember an allow, it covers these commands on any commit "
                "that an agent names, not only this one.")
 
@@ -67,11 +68,15 @@ class Tests(UiCase):
         return await self.page.locator("#what-runs").evaluate("e => [...e.querySelectorAll('dt')].map((dt) => [dt.textContent, dt.nextSibling.textContent])")
 
     async def given(self, test, setup=""):
-        """These are the room's commands, and the dialog says so. (That the human gives them on the page is the first test.)"""
-        self.hub.set_commands(self.room, test, setup)
+        """The human gives the room these commands. The dialog stays open."""
         await expect(self.page.locator("#branches label")).to_have_count(self.q("SELECT COUNT(branch) FROM agents WHERE room_id=?", self.room)[0][0])
-        await self.tests()  # what is chosen in it does not change while it is open
-        await expect(self.page.locator("#what-runs dd").last).to_have_text(test)
+        dialog = await self.tests()  # what is chosen in it does not change while it is open
+        commands = dialog.get_by_role("form", name="Commands", exact=True)
+        if not await commands.is_visible():
+            await dialog.get_by_text("Change the commands").click()
+        await self.fill(commands, Setup_command=setup, Test_command=test)
+        await self.press(commands, "Save")
+        await expect(self.page.locator("#what-runs dd")).to_have_text([setup, test] if setup else [test])
 
     def row(self, run):
         return self.page.locator("#runs").get_by_role("listitem", name=f"Run {run}", exact=True)
@@ -104,9 +109,12 @@ class Tests(UiCase):
         return self.record_of(run)
 
     async def asks(self, agent_id):
-        """An agent asks for a run of its own commit. Returns the request that the human gets."""
+        """An agent asks for a run of its own commit. Returns the request that the human gets, with nothing in front of it."""
+        if await (dialog := self.page.get_by_role("dialog", name="Tests", exact=True)).is_visible():
+            await self.press(dialog, "Done")
+        before = max(self.hub.pending, default=0)
         await self.hub.verify(self.room, None, agent_id)
-        await until(lambda: self.hub.pending)
+        await until(lambda: max(self.hub.pending, default=0) > before)
         return self.card(max(self.hub.pending))
 
     async def told(self, place="#messages"):
@@ -150,15 +158,21 @@ class Tests(UiCase):
         self.assertEqual((saved("code"), saved("given")), (("", "make test"), ("", "npm run 'a\u202eb'")))
 
     async def test_ac22_a_refused_command_is_said_and_can_be_put_right(self):
+        """The room is there by then, so the dialog for it opens. The page is slow here: it still shows the room from before."""
         secret, why = "TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789 make", "a command must be text, and must not contain a credential"
+        read = asyncio.Event()
+
+        async def later(route):
+            await read.wait()
+            await route.continue_()
+
+        await self.page.route("**/state?*", later)
         rooms = (await self.open("New room")).get_by_role("form", name="New room")
         await self.fill(rooms, Name="refused", Project_directory=self.project, Setup_command="npm ci", Test_command=secret)
         await self.press(rooms, "Create room")
-        dialog = self.page.get_by_role("dialog", name="Tests", exact=True)  # the room is there, and this opens by itself
-        commands = dialog.get_by_role("form", name="Commands", exact=True)
+        commands = self.page.get_by_role("dialog", name="Tests", exact=True).get_by_role("form", name="Commands", exact=True)
         await self.seen(commands.get_by_role("alert"), why)
-        await expect(self.in_the_list("refused")).to_have_attribute("aria-current", "true")
-        saved = lambda: self.q("SELECT setup_command, test_command FROM rooms WHERE name='refused'")[0][:]
+        saved = lambda room="refused": self.q("SELECT setup_command, test_command FROM rooms WHERE name=?", room)[0][:]
         typed = lambda: asyncio.gather(*(commands.get_by_label(label).input_value() for label in ("Setup command", "Test command")))
         self.assertEqual((saved(), await typed()), (("", ""), ["npm ci", secret]))
         await self.press(commands, "Save")  # the same again
@@ -166,8 +180,11 @@ class Tests(UiCase):
         self.assertEqual((saved(), await typed()), (("", ""), ["npm ci", secret]))
         await self.fill(commands, Test_command="make")
         await self.press(commands, "Save")
-        await expect(self.page.locator("#what-runs dd").last).to_have_text("make")
-        self.assertEqual(saved(), ("npm ci", "make"))
+        await until(lambda: "make" in saved() + saved("code"))
+        self.assertEqual((saved(), saved("code")), (("npm ci", "make"), ("", "")))
+        read.set()
+        await expect(self.page.locator("#what-runs dd")).to_have_text(["npm ci", "make"])
+        await expect(self.in_the_list("refused")).to_have_attribute("aria-current", "true")
 
     # ---- 2. a click tests a commit
 
@@ -220,7 +237,7 @@ class Tests(UiCase):
         await self.given("true")
         chosen = self.page.locator("#what label:has(:checked) b")
         await expect(chosen).to_have_text("bob")
-        await self.hub.start_agent(first)
+        await self.hub.start_agent(first)  # from another tab
         await expect(self.page.locator("#what label")).to_have_count(6)
         await expect(chosen).to_have_text("bob")
         await self.press(self.page.get_by_role("form", name="Test a commit"), "Run the tests")
@@ -277,7 +294,7 @@ class Tests(UiCase):
     # ---- 4. the result
 
     async def test_ac22_every_ending_is_told_in_words(self):
-        agents = {name: await self.launch(name, "codex") for name in ("ann", "bob", "cat")}
+        agents = {name: await self.launch(name, "codex", *TOLD) for name in ("ann", "bob", "cat")}
         short, expected = self.sha[:12], []
 
         async def ends(words, mood, state, whose="you", why=""):
@@ -307,13 +324,19 @@ class Tests(UiCase):
         await ends("Tests could not run", "bad", "error", "you", "GitError")
         os.rename(self.project + "-gone", self.project)
 
-        await self.press(await self.tests(), "Done")
-        for name, note, why in (("ann", None, "denied by you"), ("bob", "not before the review", "not before the review")):
-            card = await self.asks(agents[name])
-            if note:
-                await self.note(card, name, note)
-            await self.press(card, "Deny")
-            await ends("Tests not allowed", "off", "denied", name, why)
+        anns, bobs = await self.asks(agents["ann"]), await self.asks(agents["bob"])
+        await anns.get_by_label("Answer for").select_option(label="everywhere, only to deny")
+        await self.press(anns, "Deny")
+        await self.over(self.last() - 1)
+        expected.append([f"Tests not allowed on {short} for ann: denied by you", "off"])
+        await self.press(bobs, "Allow")  # but that came too late
+        await ends("Tests not allowed", "off", "denied", "bob", "denied by a remembered rule")
+        await self.press((await self.open("Decisions and rules")).get_by_role("listitem", name="Rule 1"), "Remove")
+        await self.page.keyboard.press("Escape")
+        card = await self.asks(agents["bob"])
+        await self.note(card, "bob", "not before the review")
+        await self.press(card, "Deny")
+        await ends("Tests not allowed", "off", "denied", "bob", "not before the review")
         await self.hub.verify(self.room, None, agents["cat"])
         await self.control("cat", "Stop")
         await ends("Tests not allowed", "off", "denied", "cat", "agent stopped")
@@ -387,8 +410,9 @@ class Tests(UiCase):
     # ---- 5. a request to run the tests
 
     async def test_ac22_a_request_says_what_an_allow_means(self):
-        ann = await self.launch("ann", "codex")
-        self.hub.set_commands(self.room, "make test", "make deps")
+        ann = await self.launch("ann", "codex", *TOLD, *TOLD)
+        await self.given("cat a.txt", "true")
+        await self.press(await self.tests(), "Done")
         rules = lambda: [tuple(row) for row in self.q("SELECT scope, scope_id, tool, decision FROM permission_rules")]
         _, rid, other = await self.request(ann, command="make")
         await expect(other.locator(".risk")).to_have_count(0)  # it is about this one tool
@@ -403,7 +427,7 @@ class Tests(UiCase):
         await self.press(self.page.locator("#queue"), "Clear decided")
         await expect(card.get_by_role("button", name="Allow")).to_be_in_viewport(ratio=1)
         self.assertEqual(await card.locator(".risk").all_text_contents(), [ALLOW_MEANS])
-        self.assertEqual(await card.locator("dd").all_text_contents(), [self.sha, "make deps", "make test"])
+        self.assertEqual(await card.locator("dd").all_text_contents(), [self.sha, "true", "cat a.txt"])
         await self.seen(self.agent_box("ann"), "Wants to run the tests")
         answer, allow, deny = card.get_by_label("Answer for"), card.get_by_role("button", name="Allow"), card.get_by_role("button", name="Deny")
         self.assertEqual(await answer.locator("option").all_text_contents(), ["just this one", "every time ann asks", "every time in code", "everywhere, only to deny"])
@@ -419,15 +443,26 @@ class Tests(UiCase):
         await self.open("Decisions and rules")
         rule = self.page.get_by_role("listitem", name="Rule 1")
         await expect(rule.locator("dd")).to_have_count(2)
-        self.assertEqual((await rule.locator("dt").all_text_contents(), await rule.locator("dd").all_text_contents()), (["setup_command", "test_command"], ["make deps", "make test"]))
+        self.assertEqual((await rule.locator("dt").all_text_contents(), await rule.locator("dd").all_text_contents()), (["setup_command", "test_command"], ["true", "cat a.txt"]))
         await self.press(rule, "Remove")
         await self.page.keyboard.press("Escape")
-        await expect(self.page.locator("#messages .entry").last).to_have_text(f"ann asked to test {self.sha[:12]} Denied by you")
+        line = self.page.locator("#messages .entry").last
+        await expect(line).to_have_text(f"ann asked to test {self.sha[:12]} Denied by you")
+
+        card = await self.asks(ann)
+        await card.get_by_label("Answer for").select_option(label="every time ann asks")
+        await self.press(card, "Allow")
+        await self.over(2)
+        sha = self.commit("echo two > a.txt", self.hub.agent(ann)["worktree_path"])
+        await self.hub.verify(self.room, None, ann)  # it is as the page has said: also on another commit
+        row = await self.over(3)
+        self.assertEqual((row["commit_sha"], row["state"], row["output_tail"], self.hub.pending), (sha, "passed", "two\n", {}))
+        await expect(line).to_have_text(re.compile(f"^ann asked to test {sha[:12]} Allowed by rule"))
 
     async def test_ac22_the_page_cannot_allow_everywhere(self):
         """Not even past its own button: the request goes on waiting, and the hub says why."""
         ann = await self.launch("ann", "codex")
-        self.hub.set_commands(self.room, "true")
+        await self.given("true")
         card = await self.asks(ann)
         await card.get_by_label("Answer for").select_option(label="everywhere, only to deny")
         await card.get_by_role("button", name="Allow").evaluate("e => { e.disabled = false }")
@@ -459,7 +494,7 @@ class Tests(UiCase):
 
     async def test_ac22_a_verify_action_that_names_an_agent_is_refused(self):
         ann = await self.launch("ann", "codex")
-        self.hub.set_commands(self.room, "true")
+        await self.given("true")
         good = {"Cookie": f"{COOKIE}={await self.cookie()}", "Origin": self.hub.base_url, SECRET: await self.secret()}
         ask = lambda action, headers=good, **data: self.attacker.post(self.ui + f"api/{action}", headers=headers, data=data)
         before = self.dump()
@@ -479,12 +514,12 @@ class Tests(UiCase):
         name, long = "m" * 32, "x" * 300
         for who in (name, "documentationintegrationreviewer"):
             await self.launch(who, "codex")
-        self.hub.set_commands(self.room, f"echo {long}; exit 1", f"echo {long}")
-        agent = self.q("SELECT id FROM agents WHERE name=?", name)[0][0]
-        await self.over((await self.hub.verify(self.room, "main"))["run"])
-        await self.press(await self.asks(agent), "Allow")
+        await self.given(f"echo {long}; exit 1", f"echo {long}")
+        await self.over(await self.run_tests("Another commit", "main"))
+        agents = [agent for agent, in self.q("SELECT id FROM agents WHERE room_id=? ORDER BY id", self.room)]
+        await self.press(await self.asks(agents[0]), "Allow")
         await self.over(2)
-        await self.asks(self.q("SELECT id FROM agents WHERE name!=? AND room_id=?", name, self.room)[0][0])
+        await self.asks(agents[1])
         await self.open_row(name)
         wide = """() => [document.documentElement, ...document.querySelectorAll('aside, main, #log, #dock, .strip, dialog[open]')].filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.id || e.className || e.tagName)"""
         faint = """(root) => { const parse = (c) => { const n = c.match(/[\\d.]+/g).map(Number); return n.length < 4 ? [...n, 1] : n }, out = [], walk = document.createTreeWalker(document.querySelector(root), NodeFilter.SHOW_TEXT);
@@ -510,12 +545,13 @@ class Tests(UiCase):
                             self.assertEqual([one for one in seen if one[0] < 4.5], [], place)
                             self.assertGreater(len(seen), 0, place)
                     await self.press(dialog, "Done")
+
+    async def test_ac22_every_control_has_a_name(self):
         self.assertEqual(await self.page.locator("#tests, #new-room").locator("button, input, summary").evaluate_all(
             "all => all.filter((e) => !(e.labels?.length || e.textContent.trim() || e.ariaLabel)).map((e) => e.outerHTML)"), [])
 
     async def test_ac22_by_keyboard_alone(self):
         await self.launch("ann", "codex")
-        self.hub.set_commands(self.room, NAP)
 
         async def to(locator, key):
             for _ in range(60):
@@ -526,6 +562,11 @@ class Tests(UiCase):
 
         await expect(self.agent_box("ann")).to_be_visible()
         await to(self.page.locator("#open-tests"), "Enter")
+        await to(self.page.get_by_role("form", name="Commands", exact=True).get_by_label("Test command"), "End")
+        await self.page.keyboard.type(NAP)
+        await self.page.keyboard.press("Enter")
+        await expect(self.page.get_by_role("button", name="Run the tests")).to_be_visible()
+        await expect(self.page.locator("#commands summary")).to_be_focused()  # the form is folded away, and the keyboard is still there
         await to(self.page.get_by_role("radio", name="ann"), "ArrowDown")
         await to(self.page.locator("[name=ref]"), "End")
         await self.page.keyboard.type("main")
