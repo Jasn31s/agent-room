@@ -25,6 +25,7 @@ from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
+from . import verify as git
 from .sanitize import REDACTED, TOKEN_PREFIX, persistable, sanitize, scrub
 
 log = logging.getLogger("agent_room")
@@ -39,8 +40,8 @@ TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}")
 MCP_TOOL = re.compile(r"mcp__[A-Za-z0-9][A-Za-z0-9.:-]*(?:_[A-Za-z0-9.:-]+)*__[A-Za-z0-9][A-Za-z0-9_.:-]*")
 # The room's own tools and the arguments each takes (server.py). ROOM_TEXT are the ones that are text.
 ROOM_ARGS = {"send_message": ("to", "text"), "read_messages": ("include_reasoning",),
-             "share_reasoning": ("claim", "why", "evidence", "assumptions", "ask")}
-ROOM_TEXT = ("text", "claim", "why", "ask")
+             "share_reasoning": ("claim", "why", "evidence", "assumptions", "ask"), "request_verification": ("ref",)}
+ROOM_TEXT = ("text", "claim", "why", "ask", "ref")
 ROOM_TOOLS = tuple(ROOM_ARGS)
 ROOM = frozenset(f"mcp__room__{t}" for t in ROOM_TOOLS)
 DB_NAME = "agent-room.db"
@@ -50,6 +51,9 @@ NOTE_LIMIT = 500
 STOP_TIMEOUT = 10  # seconds close() waits for adapters to confirm they stopped
 INTERRUPT_TIMEOUT = 10  # seconds an interrupted turn has to end
 INTERRUPTED = "the human interrupted the turn"
+VERIFY_TIMEOUT = 900  # seconds for a run's checkout, setup and tests. shortcut: one limit; a room setting when a project needs more
+UNFINISHED = "('waiting', 'queued', 'running')"
+CANCELLED = ("cancelled", None)
 REASONING_LIMITS = {"claim": 500, "why": 2000, "ask": 1000}
 LIST_LIMIT, ITEM_LIMIT = 10, 1000
 PEER_REASONING = 5
@@ -79,13 +83,14 @@ ACTIONS = {
     "read": ("file_read", "path"),
     "search": ("file_read", None),
     "fetch": ("network", "url"),
+    "verify": ("verify", None),                        # only the hub itself asks this: run a room's commands on a commit (§10.1)
 }
 # The only command fields whose meaning is known well enough to leave out of a command's identity:
 # labels that describe or bound it, and flags whose value False is the documented default.
 COMMAND_LABELS = ("description", "timeout")
 COMMAND_FLAGS = ("run_in_background", "dangerouslyDisableSandbox")
 _SLASHES = re.compile(r"/(?:\.?/)+")  # `//` and `/./` spell the same path as `/`
-REASONING = {"sender_kind": "agent"}  # stands for peers' reasoning where the pause policy decides a hand-over (§4)
+REASONING = {"sender_kind": "agent", "kind": "reasoning"}  # stands for peers' reasoning where the pause policy decides a hand-over (§4)
 IN_FORCE = "kind='attached' AND state='attached' AND attach_token_hash IS NOT NULL"  # the rows that hold an attach token
 
 
@@ -115,7 +120,19 @@ class Launch:
         self.ending = None      # task confirming exit; None again after a failed stop so it can be retried
         self.requests = set()   # ids of its pending permission requests
         self.offering = False   # a new turn is being sent to it right now
+        self.interrupts = 0     # how often the human has ended a turn of it
         self.interrupting = False  # the human is ending its turn: it is allowed nothing and delivered nothing
+
+
+class Run:
+    """One verification that has not ended (§10.1). `launch` asked for it; None means the human did."""
+
+    def __init__(self, launch):
+        self.launch = launch
+        self.begun = False  # from then on it does not depend on its agent any more
+        self.stopped = None  # (state, reason) once the human, or the end of its launch, has ended it
+        self.told = True    # whether its agent is told how it ended
+        self.task = None
 
 
 def _failed(e) -> bool:
@@ -183,6 +200,8 @@ def _subject(action, field, clean):
     the JSON of everything that can change what it does; a path, URL or query is that text; any
     other tool is the JSON of its whole input.
     """
+    if action == "verify":  # the commands: a rule is for whatever commit they are run on
+        return json.dumps({k: v for k, v in clean.items() if k != "commit"}, sort_keys=True)
     if field is None:
         return json.dumps(clean, sort_keys=True)
     if action == "command":  # a sandbox override or extra network hosts make it a different action
@@ -209,7 +228,7 @@ def _room_call(tool, args):
             value = value if isinstance(parsed, (str, int, float)) else parsed  # as the MCP SDK reads it
         if name == "to" and isinstance(value, str):
             value = [value]
-        if value is not None and value is not False:
+        if value is not None and value is not False and (name, value) != ("ref", "HEAD"):  # that is its default
             call[name] = value
     return call
 
@@ -309,6 +328,9 @@ def _private_home(home: Path):
     info = home.stat()
     if not home.is_dir() or info.st_uid != os.geteuid():
         raise HubError(f"{home} is not a directory owned by this user")
+    for name in git.FOLDERS:
+        if os.path.lexists(home / name) and not (home / DB_NAME).exists():  # it would be deleted
+            raise HubError(f"{home} is not an Agent Room directory, and {name} in it is in the way")
     if info.st_mode & 0o077:
         if any(home.iterdir()) and not (home / DB_NAME).exists():
             raise HubError(f"{home} is open to other users and is not an Agent Room directory")
@@ -432,6 +454,8 @@ class Hub:
         self._held = defaultdict(set)    # room_id -> inboxes the pause turned away, offered a returned credit once
         self._relaunch = set()           # agent_ids whose CLI exited because of an interrupt, and that nobody stopped since
         self._attached = {}              # sha256(attach token) -> agent_id, for the attach tokens in force
+        self._runs = {}                  # test_runs id -> Run, for the runs this hub has not seen end
+        self._turn = asyncio.Lock()      # one run at a time: they share a folder, and must not disturb each other
         self._db = None
         try:
             self._db = connect(self.home / DB_NAME)
@@ -444,6 +468,8 @@ class Hub:
                 self.db.execute("UPDATE agents SET state='stopped', state_reason='hub restarted before this agent "
                                 f"was confirmed stopped' WHERE kind='spawned' AND state IN {ACTIVE}")
             self._attached = {row[0]: row[1] for row in self.db.execute(f"SELECT attach_token_hash, id FROM agents WHERE {IN_FORCE}")}
+            self._settle_runs()
+            git.tidy(self.home)
         except BaseException:
             if self._closed is not None:  # a quarantine in here scheduled a close of what is released right now:
                 self._closed.cancel()     # run later, it would close this descriptor's number under whoever has it then
@@ -680,8 +706,19 @@ class Hub:
             raise HubError(f"auto_turn_budget must be a whole number from 1 to {MAX_BUDGET}")
         if self.db.execute("SELECT 1 FROM rooms WHERE name=?", (name,)).fetchone():
             raise HubError(f"room {name} already exists")
-        return self._write("INSERT INTO rooms(name, project_path, auto_turn_budget, auto_turns_left) VALUES (?,?,?,?)",
-                           (name, project_path, auto_turn_budget, auto_turn_budget)).lastrowid
+        # Settled here for good: agents that share a plain folder can make a .git in it themselves (§11).
+        repository = os.path.lexists(os.path.join(os.path.expanduser(project_path), ".git"))
+        return self._write(
+            "INSERT INTO rooms(name, project_path, auto_turn_budget, auto_turns_left, repository) VALUES (?,?,?,?,?)",
+            (name, project_path, auto_turn_budget, auto_turn_budget, repository)).lastrowid
+
+    def set_commands(self, room_id, test_command, setup_command=""):
+        """Human action: what a verification runs in this room (§10.1). Agents cannot change it."""
+        self._open()
+        self._room(room_id)
+        if not (_plain(test_command) and _plain(setup_command)):
+            raise HubError("a command must be text, and must not contain a credential")
+        self._write("UPDATE rooms SET test_command=?, setup_command=? WHERE id=?", (test_command, setup_command, room_id))
 
     def create_agent(self, room_id, name, provider, profile_name, mode="strict", kind="spawned"):
         """Bind an agent to the provider's locked profile, named explicitly. Returns (id, attach token or None)."""
@@ -765,7 +802,7 @@ class Hub:
         halted = HubError(f"agent {a['name']} was halted while starting")
         try:  # one cleanup scope from registration on: whatever fails in it ends the launch through _end()
             self._set_state(agent_id, "starting", exit_confirmed=0)  # the account is reserved before a process exists
-            launch.starter = asyncio.create_task(launch.adapter.start(
+            launch.starter = asyncio.create_task(self._bring_up(launch, a,
                 mode=a["permission_mode"], resume_id=a["provider_session_id"], token=token, base_url=self.base_url,
                 emit=partial(self.emit, agent_id, launch=launch),
                 ask=partial(self.request_permission, agent_id, asking=launch)))
@@ -790,6 +827,11 @@ class Hub:
             if asyncio.current_task().cancelling():
                 raise              # our caller was cancelled: cleaned up first, now let it propagate
             raise halted from None
+        except git.GitError as e:  # about its worktree, in words for the human
+            if launch.halted:
+                raise halted from None
+            await asyncio.shield(self._end(launch, "stopped", f"start failed: {e}"))
+            raise HubError(f"agent {a['name']} failed to start: {e}") from None
         except Exception as e:
             if launch.halted:
                 raise halted from None
@@ -800,6 +842,29 @@ class Hub:
             reason = "native permission enforcement not verified: " + problem
             await asyncio.shield(self._end(launch, "refused", reason))
             raise HubError(reason)
+
+    def _project(self, room_id):
+        """A room's project folder, and whether its agents work in git worktrees."""
+        path, repository = self.db.execute("SELECT project_path, repository FROM rooms WHERE id=?", (room_id,)).fetchone()
+        return (os.path.abspath(os.path.expanduser(path)), True) if repository else (path, False)
+
+    def _workdir(self, a):
+        """The folder an agent's CLI works in: its own worktree, also before that has been made, or the shared project."""
+        project, repository = self._project(a["room_id"])
+        room = self.db.execute("SELECT name FROM rooms WHERE id=?", (a["room_id"],)).fetchone()[0]
+        return a["worktree_path"] or (git.place(self.home, room, a["name"]) if repository else project)
+
+    async def _bring_up(self, launch, a, **how):
+        """A launch's start, in the one task that ending the launch cancels: first the agent's worktree, then its CLI."""
+        project, repository = self._project(a["room_id"])
+        path = self._workdir(a)
+        if a["worktree_path"] and not (os.path.isdir(path) and os.path.realpath(path) == path):
+            raise git.GitError(f"its worktree {path} is gone, or a link leads elsewhere from there; its commits are still on the branch {a['branch']}")
+        if repository and not a["worktree_path"]:
+            branch = "room/" + "/".join(Path(path).parts[-2:])
+            await git.make_worktree(self.home, project, path, branch, record=lambda: self._write(
+                "UPDATE agents SET worktree_path=?, branch=? WHERE id=?", (path, branch, a["id"])))
+        return await launch.adapter.start(**how)
 
     async def stop_agent(self, agent_id, reason="stopped by the human"):
         """Human action. Returns once the adapter has confirmed the stop; raises if it did not."""
@@ -835,6 +900,8 @@ class Hub:
             raise HubError(f"agent {a['name']} is " + ("being interrupted already" if launch.interrupting else
                                                        "only being handed its turn; try again in a moment"))
         launch.interrupting, problem = True, None
+        launch.interrupts += 1
+        self._withdraw(launch, INTERRUPTED)
         try:
             for rid in list(launch.requests):
                 self._deny(rid, INTERRUPTED, "expired")
@@ -876,6 +943,7 @@ class Hub:
         if launch.ending is None or launch.ending.cancelled():
             launch.ending = self._background(self._confirm_exit(launch))
         if fenced_here:
+            self._withdraw(launch, f"agent {final}")
             for rid in list(launch.requests):
                 self._deny(rid, f"agent {final}")
             self._best_effort("that a launch ended", self._record_end, launch)
@@ -1062,11 +1130,14 @@ class Hub:
     def _release(self, room_id, rows):
         """The one pause policy, for push and pull alike (§4): which queued rows may be handed over now.
 
-        Handing an agent messages written by other agents costs one turn credit. Without a credit
+        Handing an agent messages written by other agents costs one turn credit, and so does the result of a
+        verification: an agent that asks for the next one each time would never stop. Without a credit
         the room pauses and those messages stay queued. Returns (rows, reservation to refund).
         Callers run it in the transaction that records the hand-over.
         """
-        if not any(r["sender_kind"] == "agent" for r in rows):
+        def costs(r):
+            return r["sender_kind"] == "agent" or r["kind"] == "test"
+        if not any(map(costs, rows)):
             return rows, None
         credit, paused = self.db.execute("SELECT auto_turns_left, paused FROM rooms WHERE id=?", (room_id,)).fetchone()
         if credit > 0 and not paused:  # read first: a debit that stored nothing is a failed write, not an empty budget
@@ -1078,7 +1149,7 @@ class Hub:
             self._write("UPDATE rooms SET paused=1 WHERE id=?", (room_id,))
             self._system(room_id, "Paused: agents used the turn budget without a human message. "
                                   "Send a message or resume the room to continue.")
-        return [r for r in rows if r["sender_kind"] != "agent"], None
+        return [r for r in rows if not costs(r)], None
 
     def _refund(self, room_id):
         """Return a credit that was reserved for a turn nobody received.
@@ -1260,6 +1331,148 @@ class Hub:
             "claim": claim, "why": why, "evidence": evidence, "assumptions": assumptions, "ask": ask})
         return self._insert_message(a["room_id"], agent_id, "agent", "reasoning", "self", json.dumps(sanitize(record)))
 
+    # ---- the verifier (§10.1) ---------------------------------------------------------------
+
+    def _asker(self, agent_id, room_id, ref):
+        """The launch of an agent that may ask for a verification right now. Its call is judged like any room tool's (§9)."""
+        a, launch = self._permit(self.agent(agent_id), "request_verification", {"ref": ref}), self.launches.get(agent_id)
+        if a["kind"] != "spawned" or a["room_id"] != room_id:
+            raise HubError("only an agent that Agent Room started can ask for a verification, and only in its own room")
+        if launch is None or not launch.verified or launch.halted or launch.interrupting:
+            raise HubError("the agent has been stopped or interrupted")
+        return a, launch
+
+    async def verify(self, room_id, ref=None, agent_id=None):
+        """Have the hub run the room's commands on a commit. Returns {"run", "commit"} once that is on record.
+
+        agent_id None means the human, whose call is its own approval. An agent's run waits for one. Either way
+        the result comes later, as a `test` message.
+        """
+        self._open()
+        self._room(room_id)
+        a, launch = (None, None) if agent_id is None else self._asker(agent_id, room_id, ref)
+        turn = launch and launch.interrupts
+        project, repository = self._project(room_id)
+        if not repository:
+            raise HubError("nothing can be verified here: the project was not a git repository when the room was made")
+        if not (ref is None and a) and not (isinstance(ref, str) and 0 < len(ref) <= 200):
+            raise HubError("name a branch or a commit")
+        if ref and ref.startswith("-"):  # it reads like an option, whatever somebody has called a branch
+            raise HubError("a ref that starts with - is refused; write the branch in full (refs/heads/...), or a full SHA")
+        own = a and ref in (None, "HEAD")
+        if a and not own and ref.startswith(("HEAD", "@")):  # the project would read it as its own checkout
+            raise HubError("of the refs that begin with HEAD or @, only HEAD itself can be used; name a branch or a commit")
+        try:  # in the project's repository, never in the agent's worktree
+            sha = await (git.head(self.home, project, a["branch"]) if own else git.commit(self.home, project, ref))
+        except (git.GitError, OSError) as e:
+            raise HubError(str(e) if isinstance(e, git.GitError) else f"git could not read this room's project ({type(e).__name__})") from None
+        self._open()
+        if a and (self._asker(agent_id, room_id, ref)[1] is not launch or launch.interrupts != turn):  # git took its time
+            raise HubError("the agent has been stopped or interrupted")
+        if sha is None:
+            raise HubError("that is no commit of this project")
+        self._settle_runs()
+        setup, tests = self.db.execute("SELECT setup_command, test_command FROM rooms WHERE id=?", (room_id,)).fetchone()
+        if not tests.strip():
+            raise HubError("the human has not set a test command for this room")
+        if a and self.db.execute(f"SELECT 1 FROM test_runs WHERE requested_by_agent_id=? AND state IN {UNFINISHED}",
+                                 (agent_id,)).fetchone():
+            raise HubError("the agent's last verification has not ended yet")
+        run_id = self._write(
+            "INSERT INTO test_runs(room_id, requested_by_agent_id, commit_sha, setup_command, command, state) "
+            "VALUES (?,?,?,?,?,?)", (room_id, agent_id, sha, setup, tests, "waiting" if a else "queued")).lastrowid
+        run = self._runs[run_id] = Run(launch)
+        run.task = self._background(self._carry_out(run_id, run, a, project, {
+            "commit": sha, "setup_command": setup, "test_command": tests}))
+        run.task.add_done_callback(lambda task: self._ended(run_id, run, task))
+        return {"run": run_id, "commit": sha}
+
+    async def _carry_out(self, run_id, run, a, project, call):
+        """A run from its approval to the end of its commands. Returns (state, reason) or a git.Ended."""
+        if a:
+            action, subject, _, _, judged = _identify("verify", call)
+            judged = a, action, "verify", subject, judged
+            ruled = self._decide_by_rule(*judged)  # as request_permission() is about to find it
+            allowed, reason = await self.request_permission(a["id"], "verify", call, asking=run.launch, own=True)
+            if not allowed:
+                return "denied", reason
+            self._write("UPDATE test_runs SET state='queued' WHERE id=?", (run_id,))
+        async with self._turn:
+            if a:  # it may have waited long, so the allow is judged as of now
+                stale = self._stale(run.launch, judged)
+                if not stale and ruled and not self._decide_by_rule(*judged):
+                    stale = "the rule that allowed it was revoked"
+                if stale:
+                    return "denied", stale
+            run.begun = True
+            self._write("UPDATE test_runs SET state='running', started_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (run_id,))
+            return await git.run(self.home, project, call["commit"], call["setup_command"], call["test_command"], VERIFY_TIMEOUT)
+
+    def _withdraw(self, launch, why):
+        """What a launch waits for ends with it, or with its interrupt: also a run that has not begun.
+        Its agent is not told, because the message would start the very turn that was just ended."""
+        for run in self._runs.values():
+            if run.launch is launch and not run.begun and run.stopped is None:
+                run.stopped, run.told = ("denied", why), False
+                run.task.cancel()
+
+    def _ended(self, run_id, run, task):
+        """The task of a run is over, whatever ended it. This is the one place where that is given its name."""
+        self._runs.pop(run_id, None)
+        failure = None if task.cancelled() else task.exception()
+        result = None if task.cancelled() or failure else task.result()
+        if isinstance(result, git.Ended):
+            ending = result.state, None if result.state == "passed" else result.step
+        elif run.stopped and (run.stopped == CANCELLED or not self.closing):
+            result, ending = None, run.stopped
+        elif self.closing or task.cancelled():
+            result, ending, run.told = None, ("interrupted", "the hub was shut down"), False
+        elif failure:
+            log.error("verification %s could not be run: %s", run_id, scrub(repr(failure)))
+            ending = "error", type(failure).__name__
+        else:
+            result, ending = None, result
+        self._best_effort(f"the end of verification {run_id}", self._finish, run_id, *ending, result, run.told)
+
+    def _finish(self, run_id, state, reason, result=None, told=False):
+        """Record how a run ended, once, together with the message that says so."""
+        reason, output = _reason(reason), result.output if result else ""
+        code = result and result.exit_code
+        with self._tx():
+            row = self.db.execute("SELECT * FROM test_runs WHERE id=?", (run_id,)).fetchone()
+            verdict = f"Verification {run_id} of commit {row['commit_sha'][:12]}: {state}" + (
+                f" ({' '.join(reason.split())})" if reason else "") + (f", exit status {code}" if code is not None else "")
+            body = verdict
+            if output.strip():  # the verdict once more at the end, and a mark on each line that the hub did not write
+                body = "\n".join([verdict, "The tested code printed:", *("| " + line for line in output.splitlines()),
+                                  "End of what it printed.", verdict])  # that line keeps scrub() from joining the output and the verdict
+            message_id = self._insert_message(row["room_id"], None, "hub", "test", None, body)
+            self._write(f"UPDATE test_runs SET state=?, reason=?, exit_code=?, duration_ms=?, output_tail=?, message_id=? "
+                        f"WHERE id=? AND state IN {UNFINISHED}",
+                        (state, reason, code, result and int(result.seconds * 1000), result and output, message_id, run_id))
+            told = told and row["requested_by_agent_id"]
+            if told:
+                self._write("INSERT INTO deliveries(message_id, agent_id) VALUES (?,?)", (message_id, told))
+        if told:
+            self._deliver_soon(told)
+
+    def _settle_runs(self):
+        """A run that is on record as unfinished, and that this hub is not running, has ended without a result (§7)."""
+        for (run_id,) in self.db.execute(f"SELECT id FROM test_runs WHERE state IN {UNFINISHED} ORDER BY id").fetchall():
+            if run_id not in self._runs:
+                self._finish(run_id, "interrupted", "the hub ended before it did, or could not store its result")
+
+    def cancel_run(self, run_id):
+        """Human action: end a verification that has not ended, whether it waits, is queued or is running."""
+        self._open()
+        self._settle_runs()
+        run = self._runs.get(run_id) if type(run_id) is int else None
+        if run is None:
+            raise HubError(f"no verification {run_id!r} that has not ended")
+        if run.stopped is None:
+            run.stopped = CANCELLED
+            run.task.cancel()
+
     # ---- permission broker (§9) -----------------------------------------------------------
 
     def _touches_protected(self, tool_input):
@@ -1288,6 +1501,18 @@ class Hub:
         named = re.compile("(?:" + "|".join(map(re.escape, needles)) + r")(?![\w-])")  # not a longer name
         return any(named.search(_SLASHES.sub("/", _norm(text))) for text in _strings(tool_input))
 
+    def _leads_to_protected(self, a, tool, tool_input):
+        """Whether the path a file tool is given leads there from the agent's worktree, through `..` or a symbolic link.
+
+        Judged twice, because tools differ: with `..` shortened in the text, and as the file system resolves it.
+        shortcut: a path only. A search pattern, and a search of a folder above, still reach the human.
+        """
+        path = tool_input.get(ACTIONS[tool][1] or "path")
+        if not isinstance(path, str):
+            return False
+        path = os.path.join(a["worktree_path"], os.path.expanduser(path))
+        return self._touches_protected([os.path.normpath(path), os.path.realpath(path)])
+
     def _decide_by_rule(self, a, action, tool, subject, tool_input):
         """(allowed, reason, decided_by) without the human, or None when only the human can decide.
 
@@ -1297,6 +1522,8 @@ class Hub:
         if action == "file_change" and a["permission_mode"] == "read-only":
             return False, "read-only agents cannot change files", "builtin"
         if self._touches_protected(tool_input):
+            return False, "touches Agent Room or provider credential storage", "builtin"
+        if a["worktree_path"] and action in ("file_change", "file_read") and self._leads_to_protected(a, tool, tool_input):
             return False, "touches Agent Room or provider credential storage", "builtin"
         rule = self.db.execute(
             "SELECT id, decision FROM permission_rules WHERE tool=? AND subject=? AND (scope='global' "
@@ -1311,12 +1538,14 @@ class Hub:
             return True, "remembered rule", f"rule:{rule['id']}"
         return None
 
-    async def request_permission(self, agent_id, tool, tool_input, asking=None) -> tuple[bool, str]:
+    async def request_permission(self, agent_id, tool, tool_input, asking=None, own=False) -> tuple[bool, str]:
         """Block until the request is decided. Whatever cannot be classified, stored or decided is denied.
 
         An adapter that asks on its CLI's behalf uses the `ask` it was given at start, which is
         bound to its launch as `emit` is: a launch that has been replaced is not answered for its
         successor. The gate needs no such binding, because a fenced launch has no token.
+        `own` is the hub asking for a verification. Nobody else may ask for one: the human would be shown a
+        request that names a run which does not exist.
         """
         rid = launch = fut = None
         granted = False
@@ -1329,6 +1558,8 @@ class Hub:
             if asking not in (None, launch):
                 launch = None
             action, subject, clean, problem, tool_input = _identify(tool, tool_input)
+            if tool == "verify" and not own:
+                problem = "the request could not be classified"
             if not (launch and launch.verified and not launch.halted):
                 problem = "the agent has no verified launch"
             elif launch.interrupting:
@@ -1426,6 +1657,8 @@ class Hub:
             self._deny(rid, "request abandoned", "expired")
             raise HubError(f"request {rid} was abandoned before it was decided")
         call = a, _, tool, subject, _ = self._asked[rid]  # as it was judged: nothing of it is read back from storage
+        if allow and remember == "global":
+            self._not_everywhere(tool)  # nothing has been decided: the request goes on waiting
         reason, by = scrub(note)[:NOTE_LIMIT] or ("allowed by the human" if allow else "denied by the human"), "human"
         rule_id = stale = None
         try:  # everything that can fail is in here, so a failure always answers the waiter with a deny
@@ -1450,6 +1683,10 @@ class Hub:
             raise HubError(f"request {rid} can no longer be allowed and was denied: {stale}")
         return rule_id
 
+    def _not_everywhere(self, tool):
+        if tool == "verify":  # else agents' code would run unasked in every project that has the same commands
+            raise HubError("a verification can be allowed for an agent or a room, not everywhere")
+
     def add_rule(self, scope, scope_id, tool, subject, decision):
         """Human action: an exact-match rule (§9), stored in the form requests are compared in.
 
@@ -1462,6 +1699,8 @@ class Hub:
         if (scope not in SCOPES or decision not in ("allow", "deny") or (scope == "global") != (scope_id is None)
                 or not isinstance(tool, str) or not isinstance(subject, (str, dict))):
             raise HubError("bad rule")
+        if decision == "allow" and scope == "global":
+            self._not_everywhere(tool)
         if scope != "global" and (not _ref(scope_id) or not self.db.execute(
                 f"SELECT 1 FROM {scope}s WHERE id=?", (scope_id,)).fetchone()):
             raise HubError(f"no {scope} {scope_id}: a rule must be scoped to one that exists")

@@ -8,7 +8,8 @@ was corrected ([M1_REMEDIATION.md](M1_REMEDIATION.md)), failed re-verification
 ([M1_REMEDIATION_3.md](M1_REMEDIATION_3.md)), which also removed the migration of experimental
 databases (§7). It passed independent functional acceptance at `1b4e33c`; the two follow-ups that review raised
 (F1, F2) are addressed in [M1_FOLLOWUP.md](M1_FOLLOWUP.md). M2, the adapters, is accepted at `8bfb7bf`. M3, the web UI, is
-implemented ([M3_IMPLEMENTATION.md](M3_IMPLEMENTATION.md)). M4 and M5 are design only. Nothing here has been run against
+implemented ([M3_IMPLEMENTATION.md](M3_IMPLEMENTATION.md)). M4, worktrees and the verifier, is implemented except for its
+page ([M4_IMPLEMENTATION.md](M4_IMPLEMENTATION.md)). M5 is design only. Nothing here has been run against
 a logged-in CLI or a model. [Appendix A](#appendix-a--what-was-verified-and-how) sorts every vendor
 claim into three groups: checked against the real binary in the cloud, read in vendor docs
 only, or still to be confirmed on the Mac once Remote Control is connected.
@@ -117,10 +118,13 @@ not leak into the design.
 agent-room.db            SQLite (+ -wal, -shm)
 profiles/<provider>/<name>/   vendor-owned config dirs (see §6); the hub never reads inside
 run/<agent-id>/          per-launch MCP config file; contains no secret
-worktrees/<room>/<agent>/     one git worktree per agent
-worktrees/<room>/_verify/     the verifier's own worktree
+git/<project>/           the hub's view of a project: its commits and branches, under a config no agent can write (§10.1)
+verify/                  the one run of the verifier that is going on, in a new folder; deleted before and after each (§10.1)
+new/                     where a new worktree is filled before it is moved to its place; emptied at each start of the hub (§11)
 logs/
 ```
+
+Agents' worktrees are beside it, in `~/.agent-room-worktrees/<room>/<agent>/`, because the home is closed to them (§9).
 
 ## 3. Provider adapters
 
@@ -437,7 +441,8 @@ from 1 to 1,000 (default 10), enforced by the hub and again by the database (`CH
 agent messages written by other agents costs one credit, whether they are pushed as a turn or
 pulled with `read_messages`: one policy for both. Peers' reasoning is written by other agents
 too, so a pull that returns any of it costs a credit like a pull that returns their messages
-(one credit covers both). With no credit left the room pauses. Those messages stay queued, pulls
+(one credit covers both). So does the result of a verification (§10.1), although the hub writes it: an agent
+that answers every result with the next request would otherwise go on for ever. With no credit left the room pauses. Those messages stay queued, pulls
 return neither them nor peers' reasoning, and the UI asks the human to continue. Messages
 from the human are never held. A human message, or an explicit resume, resets the budget and
 wakes every idle inbox in the room, not only the one addressed. This is the only cost control in V1.
@@ -569,7 +574,7 @@ others is repaired if it is Agent Room's own and refused otherwise. `journal_mod
 
 **One schema, no migrations (V1).** Agent Room has not been deployed, so V1 does not carry
 databases forward. The schema is one file, `agent_room/schema.sql`, and its number is in
-`PRAGMA user_version` (4; the numbers 1 to 3 were experimental schemas). At startup the hub does
+`PRAGMA user_version` (5; the numbers 1 to 3 were experimental schemas, and 4 was M1 to M3's). At startup the hub does
 exactly one of three things:
 
 - There is no database file, or it is empty: it creates the schema in one transaction. A crash
@@ -583,7 +588,7 @@ exactly one of three things:
   it. What is compared is the schema, not the rows: a database that carries this schema and
   other content is this version's.
 - Anything else is refused with an error that says why and what to do: an experimental schema
-  (1 to 3), a later one, another program's database, a file that is not a database (also one
+  (1 to 3) or M3's (4), a later one, another program's database, a file that is not a database (also one
   too short to be one, which SQLite would take for empty). Nothing is
   migrated, repaired, scrubbed or deleted, and the refusal releases the home.
 
@@ -621,12 +626,14 @@ when the first database that must survive exists.`
 ```sql
 profiles(id, provider, name, config_dir, binary_path, created_at,  UNIQUE(provider, name))
 provider_locks(provider PRIMARY KEY, profile_id, locked_at)   -- the one authorized account
-rooms(id, name, project_path, test_command, setup_command,
+rooms(id, name, project_path, repository,        -- whether it had a .git when the room was made (§11)
+      test_command, setup_command,
       auto_turn_budget, auto_turns_left, paused, created_at)   -- budget 1..1000, by CHECK
 agents(id, room_id, profile_id, name, kind,      -- spawned | attached
        permission_mode,                          -- read-only | strict | workspace
        attach_token_hash,                        -- attached only; SHA-256, never the token
-       worktree_path, branch, provider_session_id,
+       worktree_path, branch,                    -- NULL until its worktree has been made
+       provider_session_id,
        state,           -- stopped | starting | idle | running | stopping | refused | attached
        state_reason,    -- an error type or a hub-written reason, never an exception's text
        exit_confirmed,  -- 0 from a launch's start until its exit is confirmed: the account reservation (§6)
@@ -642,8 +649,11 @@ permission_requests(id, agent_id, tool, subject, input_json, status,   -- pendin
                     reason, created_at, decided_at)
 permission_rules(id, scope, scope_id,            -- global | room | agent; revoked: agent with a NULL scope_id
                  tool, subject, decision, created_at)
-test_runs(id, room_id, requested_by_agent_id, commit_sha, command,
-          exit_code, duration_ms, output_tail, started_at)
+test_runs(id, room_id, requested_by_agent_id,    -- NULL = the human
+          commit_sha, setup_command, command,
+          state,           -- waiting | queued | running, then one ending (§10.1); passed only with exit_code 0, by CHECK
+          reason, exit_code, duration_ms, output_tail, message_id, created_at, started_at)
+          -- at most one unfinished run per agent, by a unique index
 events(id, agent_id, type, payload_json, created_at)   -- sanitized adapter events
 ```
 
@@ -791,7 +801,8 @@ text is not caught. Upgrade by adding patterns found in live fixtures.`
 `expired` (the CLI call that was waiting on it is gone, so the safe answer is "not approved") and
 marks every spawned agent `stopped`. It relaunches nothing: automatic crash recovery is a V2
 feature. An agent whose exit the last hub did not confirm stays reserved until the human confirms
-it (§6); an agent that was stopped normally starts as before. Queued deliveries stay queued. When the human starts an agent again, the adapter
+it (§6); an agent that was stopped normally starts as before. A verification that had not ended is recorded as
+`interrupted`; it is not run again, and no agent is given a turn for it. Queued deliveries stay queued. When the human starts an agent again, the adapter
 resumes its provider session (`claude --resume`, `thread/resume`, `session/load`) and the queue
 is delivered. Provider transcripts stay where the vendors put them, inside each profile
 directory.
@@ -850,14 +861,14 @@ cannot be confirmed is not one. The call itself is then judged by the broker's
 policy (§9), whoever makes it. An agent is told why a call was refused in the hub's own words; an
 unexpected failure is reported to it only as `internal error`.
 
-**Tools.** Four, all returning immediately:
+**Tools.** Four. None waits for the human or for a run (`request_verification` waits for a look at the repository):
 
 | Tool | Arguments | Effect |
 |---|---|---|
 | `send_message` | `to` (agent names, `"all"` or `"human"`), `text` | Stores a `chat` message and queues deliveries. |
 | `read_messages` | `include_reasoning?` | Returns room members with their state, the caller's queued messages (marking them delivered), and optionally peers' recent reasoning. |
 | `share_reasoning` | `claim`, `why`, `evidence?`, `assumptions?`, `ask?` | Stores a structured `reasoning` record, source `self` (§5). |
-| `request_verification` | `ref?` | Asks the hub to test a commit (§10.1). Returns a run id; the result arrives as a `test` message. Spawned agents only. Added in M4. |
+| `request_verification` | `ref?` | Asks the hub to test a commit (§10.1): the one the agent's worktree is on, or a branch or commit it names. Returns the run's id and commit; the result arrives as a `test` message. Spawned agents only. |
 
 No room tool blocks. Tool-call time limits differ widely (Codex 60 seconds by default,
 Antigravity 180, Claude Code about 28 hours), and Claude Code can move a slow MCP call to the
@@ -1001,6 +1012,7 @@ register, receive a turn or overwrite a later one, however late its startup comp
   | `file_read` | Claude `Read`, `Glob`, `Grep` | the file path, or the whole input |
   | `network` | Claude `WebFetch`, `WebSearch` | the URL or the query |
   | `mcp_tool` | any `mcp__server__tool` | the whole input |
+  | `verify` | none: only the hub asks this, for a verification (§10.1) | the room's two commands, without the commit |
 
   A tool that is not listed, a name that is not an identifier, an MCP name that does not give
   both a server and a tool (`mcp__<server>__<tool>`), or a request without its identifying field
@@ -1018,11 +1030,10 @@ register, receive a turn or overwrite a later one, however late its startup comp
   name that only begins like a protected one (`~/.codex-notes`) is not it. Because the comparison is on text, the hub's home and
   every profile directory are stored as absolute paths. Room messages are not exempt: a message that names
   such a path is refused, and the agent can rephrase.
-  **Open for M4:** the hard deny covers the whole home, and §2 places agent worktrees inside it.
-  As written, no agent could ever be allowed to touch, or even name, a file in its own worktree
-  by its absolute path. M4 must either move worktrees out of the home or define an exemption that
-  cannot be used to reach the hub's own state (`worktrees/../agent-room.db`). M1 has no worktrees,
-  so nothing is exempted yet.
+  The deny covers the whole home and exempts nothing. That is why agents' worktrees are beside the home and not in
+  it ([M4_PLAN.md](M4_PLAN.md) §1 compares the options). The path that a file tool is given is also judged by where it
+  leads from the agent's worktree, through `..` or a symbolic link. `shortcut: a path only. A search pattern, a search
+  of a folder above the home and a relative path in a command are not caught; the last is the provider's sandbox's job.`
 - **The room's own tools are judged where they act.** A call to `send_message`, `read_messages`
   or `share_reasoning` passes through the same policy function as a permission request for it
   before it does anything: the hard denies and every remembered deny bind the call itself, for
@@ -1034,7 +1045,8 @@ register, receive a turn or overwrite a later one, however late its startup comp
   An attached session has no way to ask: its calls are judged, and that is all. A refused call
   is recorded as a denied request. This check never waits for the human, so no room tool blocks.
 - "Allow and remember" creates a rule that matches the **exact** subject only, scoped to an
-  agent, a room, or globally.
+  agent, a room, or globally. An allow for `verify` cannot be global: it would run agents' code unasked in every
+  project that has the same commands.
   `shortcut: exact match only; upgrade to provider-native pattern grants (Claude updatedPermissions, Codex execpolicy amendments) if prompts become the bottleneck.`
   Prefix or glob matching on shell commands is unsafe without a real shell parser
   (`npm test; rm -rf ~` starts with `npm test`).
@@ -1102,18 +1114,59 @@ Two different things, both in scope. If only one was meant, see §13 D2.
 An agent saying "tests pass" is a claim. A `test_runs` row is a fact the hub produced.
 
 - The human sets `test_command` (and optionally `setup_command`) on the room. Agents cannot change them.
-- An agent calls `request_verification(ref)`, or the human clicks Verify on a commit.
-- The work must be committed. A dirty worktree is refused with "commit first", so a result always
-  names an exact SHA.
-- The verifier checks that SHA out, detached, in the room's own `_verify` worktree, runs
-  `git clean -fd` (keeping ignored dependency caches for speed), then runs setup and tests as a
-  plain subprocess with a timeout and a clean environment: no agent token, no agent process in the chain.
-- It records exit code, duration and the output tail, and posts a `test` message to the room.
+- An agent calls `request_verification(ref)`, or the human asks (`Hub.verify`; its control on the page is M4's last
+  step). The hub looks the commit up in the project's repository, so a result names an exact SHA. It does not look for
+  uncommitted work, because it never runs git inside an agent's worktree (below): the tool's answer and the result name
+  the commit instead.
+- An agent's run executes code that an agent wrote, so it is itself a supervised action: a request for the tool `verify`.
+  The human can allow one run, or remember an allow for the agent or the room, which then covers the room's two commands on
+  any commit. The human's own request needs no other approval. Only the hub can ask for `verify`.
+- One run at a time in the whole hub, and one unfinished run per agent. When its turn comes, an agent's approval is
+  judged again. Until then the run ends with its agent's launch or interrupt; after that it does not depend on it.
+- A name means a branch, a tag, a remote branch, a full SHA or the beginning of one (7 digits or more), exactly. The hub
+  does not leave it to git's rules, because under those a tag called `main`, which any agent can make, comes before the
+  branch. A name that means two different things is refused, and so is one that is counted from another (`main~1`), or that
+  starts with `-`, even if a branch has that name.
+- Each run has a new folder in `verify/`, with a name that nobody can guess. So a process that outlived an earlier run does not
+  find these files where its own were. One that goes looking for them on purpose still can, until M5 adds a sandbox.
+- The commit is copied, with its history, into a new repository there, without a remote. It is copied and not borrowed
+  because git does not check a borrowed object against its name, and an agent can swap those: a failing commit read
+  `passed` that way (probed). What an agent could change is not there: tags, replacements and `.git/shallow`. A project
+  without its whole history cannot be verified. `shortcut: all of the history, for every run; keep a copy when that is slow.`
+- Setup and tests run in it through `/bin/sh -c`. Each has a session of its own, no stdin, and as its environment `PATH`,
+  `LANG` and an empty `HOME` and `TMPDIR`. Checkout, setup and tests share 900 seconds. Then every process of the session is
+  killed, whatever its process group (`timeout` makes one of its own), the folder deleted, and the ending stored, in that order.
+  A hub that dies takes the run with it: a watcher in the session does that killing.
+- The ending is stored together with one `test` message, addressed to the agent that asked. The hub's verdict is its first
+  and last line. Between them stand the last 4,000 characters of output, redacted, each line marked `| `.
 - Only the verifier writes `test_runs`. No MCP tool does.
 
-A verification run executes code an agent wrote, so it is itself a supervised action: it goes
-through the permission broker as tool `verify`. The human can approve each run or remember an
-allow for the room.
+| Ending | When |
+|---|---|
+| `passed` | the test command exited 0 |
+| `failed` | setup or the tests exited with another status (128 + n for a signal) |
+| `timed out` | the 900 seconds were over |
+| `error` | the run could not be carried out: git failed, or a process or folder could not be made |
+| `denied` | the human or a rule said no, or its agent was stopped or interrupted before it began |
+| `cancelled` | the human ended it |
+| `interrupted` | the hub ended first, or could not store the result |
+
+**Git, when the hub runs it,** never reads the project's config. Every linked worktree shares that file, so an agent can
+write to it, and it can name programs in more ways than can be listed: filters, hooks, remotes, aliases. The hub's git
+works on a view instead (`git/`, §2): a repository of the hub's own whose objects and branches are the project's, by
+symbolic link, and whose config is the hub's, locked and compared before each use. Through it, git only reads.
+
+**Files, where agents can write.** An agent can put a link in the place of any folder in the project's `.git`, or beside its
+own worktree, at any moment: a check of a path says nothing about the next use of it. So the hub fills a new worktree in
+its own home, and then moves it to its place. What it makes outside the home (the branch, the entry in `.git/worktrees`)
+it makes through folders that it has opened name by name without following a link, and takes back in the same way. Nothing
+outside the home is deleted recursively. A CLI's process looks for itself whether it is in the folder that is its agent's,
+before the CLI runs. `shortcut: the CLI is also told that path, and what it does with it later is its own affair.`
+
+The hub's git gets nothing of the hub's environment but `PATH` and `HOME`, and at most 4 seconds for a call that takes
+none, because a named pipe in the project's `.git` would hold it up for ever. The price: a filter or a line-ending
+setting that only the project's config has is not applied to an agent's worktree or a run. One in the user's own config
+is. A project that uses SHA-256 is refused, and so is a partial clone that lacks the files.
 
 Review by a different agent (Codex reviews what Claude wrote, and so on) needs no new mechanism:
 it is messaging plus a `read-only` agent. The independence guarantee V1 enforces is the
@@ -1125,13 +1178,13 @@ hub-run result.
 |---|---|---|
 | 0. Unit | Store and schema, router (inbox, steer-or-queue, loop guard), broker (rule order, fail-closed paths), envelope escaping. | Cloud / CI |
 | 1. Adapter contract | Each real adapter driven against a **fake CLI**: a small script that speaks that vendor's wire protocol from a scripted scenario (fake `claude` stream-json, fake Codex app-server, fake ACP agent). Covers launch arguments, parsing, approvals, interrupt, resume. | Cloud / CI |
-| 2. Hub end-to-end | The whole hub with two or more fake agents over the real MCP HTTP transport: a conversation, a permission that blocks until a test "human" answers, a restart that leaves state consistent, an attached session, a verification run (M4). UI flows with Playwright (M3). | Cloud / CI |
+| 2. Hub end-to-end | The whole hub with two or more fake agents over the real MCP HTTP transport: a conversation, a permission that blocks until a test "human" answers, a restart that leaves state consistent, an attached session, a verification run. UI flows with Playwright. | Cloud / CI |
 | 3. Live | Real CLIs, real logins, on the Mac. | Deferred until Remote Control is connected |
 
 Fake CLIs are selected through the profile's `binary_path`, the same field production uses, so
 tiers 1 and 2 exercise production code only.
 
-**What runs today.** Twelve suites, a check of the superseded tests and two mutation runners, none needing a vendor CLI or a credential:
+**What runs today.** Fifteen suites, a check of the superseded tests and four mutation runners, none needing a vendor CLI or a credential:
 
 | Command (after `uv run --locked python -m`) | What it is |
 |---|---|
@@ -1147,9 +1200,13 @@ tiers 1 and 2 exercise production code only.
 | `unittest tests.m2_process` | M2: the CLI process (`Child`) and the JSON-RPC client |
 | `unittest tests.m2_contract` | M2 tier 1: each adapter against its simulated CLI, in one parametrized suite |
 | `unittest tests.m2_e2e` | M2 tier 2: simulated Claude and Codex through the real MCP transport |
+| `unittest tests.m2_remediation` | regressions for the M2 corrections |
+| `unittest tests.m3_ui` | M3: the page, in a headless Chromium |
+| `unittest tests.m4_verify` | M4: worktrees and the verifier |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |
-| `tests.remediation_mutations` | one mutation per correction and per M2 rule, against all twelve suites |
+| `tests.remediation_mutations` | one mutation per correction and per M2 rule, against the thirteen M1 and M2 suites |
+| `tests.m3_mutations`, `tests.m4_mutations` | the rules of M3 and of M4, against their own suites |
 
 Ten independent tests build a database of an experimental schema and expect it to be upgraded.
 Since V1 refuses such a database (§7) they cannot pass, and the auditor's files are not edited.
@@ -1186,11 +1243,13 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
   spawns (shells, language servers, test runs). A default cap of 6 concurrently running agents
   keeps test runs from fighting each other; 48 GB is not the constraint, CPU contention between
   parallel test suites is.
-- Each agent works in its own git worktree on its own branch (`room/<room>/<agent>`), created
-  with `git worktree add`. Two agents editing one working tree would overwrite each other. A
-  room with a single writing agent may opt out and use the project directory directly.
-  A worktree's git metadata lives in the main repository's `.git`, outside the worktree, so a
-  sandboxed agent's `git commit` asks for approval. That is acceptable in V1.
+- Each agent works in its own git worktree on its own branch (`room/<room>/<agent>`), made at its first start from
+  the commit the project has checked out, in `<home>-worktrees/<room>/<agent>`. Two agents editing one working tree would
+  overwrite each other. A folder or branch that exists already is never reused: the start is refused and says which.
+  The hub does not remove worktrees or branches, except those of a start that did not get to its end.
+  Whether a room uses worktrees is settled when it is made: only if its project folder has a `.git` then. Otherwise its
+  agents share the folder, and nothing can be verified. A worktree's git metadata lives in the main repository's `.git`,
+  outside the worktree, so a sandboxed agent's `git commit` asks for approval. That is acceptable in V1.
 - `agent-room doctor` checks, per profile: binary found, version against the pinned one, login
   state, and any provider-native allow rules or auto-approved MCP servers that would bypass the hub.
 - Sleep and wake: a CLI that exits is marked `stopped` with its exit reason. Relaunching it is
