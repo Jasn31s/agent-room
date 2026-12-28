@@ -199,6 +199,7 @@ class Tests(UiCase):
         self.assertEqual([re.sub(r"\s+", " ", text) for text in await form.locator("#what label").evaluate_all("all => all.map((e) => e.innerText)")],
                          ["ann room/code/ann", "bob room/code/bob", "Another commit By its SHA, or the name of a branch or a tag"])
         await expect(form.get_by_role("radio", name="ann")).to_be_checked()
+        await expect(form.locator("[name=ref]")).to_be_hidden()  # nothing to type for a branch
         self.assertEqual(await self.what_runs(), [["setup", "true"], ["tests", "cat a.txt"]])  # what the click approves
         for shown in (self.page.locator("#what-runs"), form.get_by_text("as you and outside any sandbox"), form.get_by_role("button", name="Run the tests")):
             await expect(shown).to_be_in_viewport(ratio=1)
@@ -207,6 +208,10 @@ class Tests(UiCase):
                                            (None, anns[:10], anns[:10], anns, "ann"), (None, "main", "main", self.sha, "one")):
             with self.subTest(what, ref=ref):
                 run = await self.run_tests(what, ref)
+                if what == "bob":  # what comes in while the dialog is closed does not change the choice either
+                    await self.press(dialog, "Done")
+                    await expect(self.page.locator("#messages .run")).to_have_count(1)
+                    await self.tests()
                 row = await self.over(run)
                 self.assertEqual((asked[-1], row["commit_sha"], row["requested_by_agent_id"], row["output_tail"]), ({"room_id": self.room, "ref": sent}, sha, None, f"{says}\n"))
                 await self.seen(self.row(run), f"Tests passed on {sha[:12]} for you")
@@ -246,6 +251,14 @@ class Tests(UiCase):
         await self.visit("demo")
         await self.visit("code")
         await expect(chosen).to_have_text("ann")
+
+    async def test_ac22_without_a_room_there_are_no_tests(self):
+        with tempfile.TemporaryDirectory() as home:
+            await self.restart(home)
+            page = await self.sign_in()
+            await expect(page.get_by_role("complementary").get_by_role("button", name="Accounts")).to_be_visible()
+            await expect(page.locator("#open-tests")).to_be_hidden()
+            await self.restart()  # the other home is about to go
 
     async def test_ac22_a_room_without_a_repository_says_so(self):
         await self.visit("demo")
@@ -384,6 +397,10 @@ class Tests(UiCase):
                 self.assertEqual(await self.page.locator(place).evaluate(FOREIGN), [])
                 self.assertEqual(await run.locator("svg").count(), 1)  # the exact copy of an icon is text as well
             if place == "#runs":
+                await run.locator("dd.main").evaluate("e => { e.read = true }")
+                self.hub._insert_message(self.room, None, "human", "chat", None, "something else")
+                await self.seen(self.page.locator("#messages > li").last, "something else")
+                self.assertTrue(await run.locator("dd.main").evaluate("e => e.read"))  # whoever reads it is not disturbed
                 await self.press(await self.tests(), "Done")
         self.assertIsNone(await self.page.evaluate("window.ran"))
         self.assertEqual([url for url in self.asked if "leak" in url], [])
