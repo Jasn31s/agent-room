@@ -25,3 +25,15 @@ None of this holds V1 back.
 | Both | **Two page tests failed once on a busy computer:** `test_ac5_two_agents_and_the_human_converse` and `test_the_demo_can_be_followed` in `tests/m3_ui.py`. They wait five seconds for a request. Alone they passed | Give them more time |
 | Both | **How the real programs spell a path** is not known: with `..` behind a link, as in the first finding, or already shortened | Look at it when the real ones run |
 | Codex | **Whether a real command goes on when Codex crashes** is not known. The simulated one does, and the hub warns | Try it with the real one |
+
+## What Codex saw at `a0403ef`
+
+The report is `M5_FIXES_REVERIFICATION_3.md` on `audit/m5-fixes-independent`. Stop and Interrupt end the command in all four cases, and the
+warnings work. Codex still said **HOLD**, for both AIs, because of the first two rows. They went into V1 as known limits on 30 December 2026,
+by the owner's decision and not by an ACCEPT. Until they are repaired: use projects with git, and start nothing of your own in an agent's folder.
+
+| Who | What happens | What could be done |
+|---|---|---|
+| Both | **A program of yours can be ended.** You start one in the background in an agent's own worktree, and its shell ends. Stop and Interrupt take it for the agent's. In the project's own folder it goes on | Do not end what is only guessed to be the agent's: warn that it may still be running |
+| Both | **A command of another agent can be ended.** In a room without git, a command in the background that was allowed within about a second of the first agent's | The same |
+| Both | **Two kinds are missing from the list in ARCHITECTURE §3:** a detached command whose folder cannot be read, and, after an interrupt of Codex, a command that appears later than a second after it was allowed | Add them, and warn about the first |
