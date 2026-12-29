@@ -1,4 +1,4 @@
-"""M5: doctor and the switch for the real programs (M5_PLAN.md, sections 2 and 3).
+"""M5: doctor and the switch for the real programs (M5_PLAN.md, sections 2 and 3), and what the page says of a command that may go on.
 
     uv run --locked --group ui python -m unittest -v tests.m5_live
 
@@ -26,10 +26,12 @@ from playwright.async_api import expect
 
 from agent_room import doctor
 from agent_room.adapters import FAKES, PROGRAMS, place
+from agent_room.adapters.process import Child
 from agent_room.hub import Hub, HubError
 
 from .m2_util import FAKE, M2Case, scenario, substitutions, write_scenario
 from .m3_ui import UiCase
+from .m5_fixes import runs, turn
 from .util import until
 
 VARS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
@@ -293,6 +295,45 @@ class Started(UiCase):
                 self.assertIn(words, out.decode())
                 self.assertNotEqual(program.returncode, 0)
                 self.assertFalse(home.exists())
+
+
+class GoesOn(UiCase):
+    """A command that cannot be ended: the page says so, and it stays there."""
+
+    async def test_the_page_says_what_may_still_run(self):
+        real, command = os.kill, "touch begun; sleep 10; true"
+        begun = Path(self.hub._project(self.room)[0]) / "begun"
+
+        def kill(number, sig):
+            if sig in (signal.SIGSTOP, signal.SIGKILL):
+                raise PermissionError(1, "not yours")
+            real(number, sig)
+
+        steps = {"claude": turn("claude", {"use": ["Bash", {"command": command}]}), "codex": [*turn("codex")[:2], *runs(command), {"wait": "eof"}]}
+        for name, provider, button, word in (("ann", "claude", "Interrupt", "Idle"), ("cody", "codex", "Stop", "Stopped")):
+            with self.subTest(provider, button=button):
+                agent_id = await self.launch(name, provider, *steps[provider])
+                await self.write("Go.", name)
+                await self.press(self.page.get_by_role("listitem", name=re.compile(f"^Request [0-9]+ from {name}")), "Allow")
+                await until(begun.exists)
+                begun.unlink()
+                self.script(agent_id)  # of Claude's next launch
+                box, warning = self.agent_box(name), re.compile(rf"A command that {name} started may still be running on this computer: .*sleep \(process [0-9]+\)\.")
+                with mock.patch("os.kill", kill), mock.patch.object(Child, "ENDS", 0.3, create=True):
+                    await self.control(name, button)
+                    await expect(box.locator(".error")).to_have_text(warning)
+                await expect(box.locator(".state")).to_have_text(word)
+                await expect(box.locator(".error")).to_have_text(warning)  # also when the agent has become what it is now
+                await self.page.reload()
+                await expect(self.page.locator("#messages").get_by_text(warning)).to_be_visible()
+
+    async def test_nothing_is_said_if_nothing_is_left(self):
+        for name, provider in (("ann", "claude"), ("cody", "codex")):
+            await self.launch(name, provider)
+            await self.control(name, "Stop")
+            await expect(self.agent_box(name).locator(".state")).to_have_text("Stopped")
+            await expect(self.agent_box(name).locator(".error")).to_have_text("")
+        self.assertEqual(self.q("SELECT body FROM messages"), [])
 
 
 if __name__ == "__main__":

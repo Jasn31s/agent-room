@@ -13,6 +13,7 @@ import gc
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -21,10 +22,12 @@ import unittest
 from contextlib import suppress
 from itertools import count, product
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
+from agent_room import session
 from agent_room.adapters import FAKES, claude, codex
-from agent_room.adapters.process import Child
+from agent_room.adapters.process import Child, Exact
 from agent_room.hub import MODES, Hub, HubError
 from agent_room.server import ROOM_INSTRUCTIONS, serve
 
@@ -76,6 +79,18 @@ def patch(answer, *changes, n=7):
         "type": "fileChange", "id": f"fc_{n}", "status": "inProgress", "changes": changes}}}},
         {"send": {"id": n, "method": "item/fileChange/requestApproval", "params": {**of, "itemId": f"fc_{n}", "startedAtMs": 7}}},
         {"recv": {"jsonrpc": "2.0", "id": n, "result": {"decision": answer}}}]
+
+
+def runs(command, n=8):
+    """The steps in which Codex asks for a command, may run it, and does."""
+    return [{"send": {"id": n, "method": "item/commandExecution/requestApproval", "params": {
+        "threadId": "thr_demo", "turnId": "turn_1", "itemId": f"cmd_{n}", "command": command}}},
+        {"recv": {"jsonrpc": "2.0", "id": n, "result": {"decision": "accept"}}}, {"running": command}]
+
+
+# Codex confirms an interrupt, and says that the turn is over.
+STOPPED = [{"recv": "*"}, {"send": {"id": "$id", "result": {}}}, {"send": {"method": "turn/completed", "params": {
+    "threadId": "thr_demo", "turn": {"id": "turn_1", "status": "interrupted", "error": None}}}}]
 
 
 def edit(answer, *changes):
@@ -1238,7 +1253,7 @@ class Fixes(M2Case):
                 await until(lambda: self.report(agent_id)["done"] == self.steps(agent_id) - len(steps) - 1 and self.made[self.hub.agent(agent_id)["name"]].turn_id)
                 if "nothing" in what:
                     await self.says(agent_id, sender=self.chat("claude"))  # it waits for the end of this turn, and then starts another one
-                    with self.assertRaisesRegex(HubError, "has ended its turn, but did not confirm that its commands have ended. Stop it to end them."):
+                    with self.assertRaisesRegex(HubError, "^A command that n[0-9]+ started may still be running .*: its end was not confirmed. Stop n[0-9]+ to end it.$"):
                         await self.hub.interrupt_agent(agent_id)
                     self.assertFalse(late.exists())
                     await self.comes(late.exists, True, 3)  # and so it was
@@ -1250,21 +1265,238 @@ class Fixes(M2Case):
                     self.assertEqual((late.exists(), self.state(agent_id)), (False, "idle"))
 
     async def test_c8_codex_exits_before_it_confirms(self):
-        late = self.outside / "late"
+        """The hub has looked before, so it ends itself what Codex has left. Then nothing may still run."""
+        late, go = self.outside / "late", self.outside / "go"
         done, over = {"send": {"id": "$id", "result": {}}}, {"send": {"method": "turn/completed", "params": {
             "threadId": "thr_demo", "turn": {"id": "turn_1", "status": "interrupted", "error": None}}}}
         for what, steps in {"it says nothing at all": [], "it has stopped the turn": [done], "the turn is over": [done, over],
                             "it has been asked to end its commands": [done, over, {"sleep": 0.3}]}.items():
             with self.subTest(what):
+                late.unlink(missing_ok=True), go.unlink(missing_ok=True)
                 agent_id = self.chat("codex")
-                await self.begins(agent_id, *turn("codex")[:2], {"running": f"sleep 1.2; touch {late}"}, {"recv": "*"}, *steps, {"exit": 1})
+                await self.begins(agent_id, *turn("codex")[:2], {"running": f"cd {self.outside}; {self.waits(late)}"}, {"recv": "*"}, *steps, {"exit": 1})
                 await self.says(agent_id)
                 await until(lambda: self.report(agent_id)["done"] == self.steps(agent_id) - len(steps) - 2 and self.made[self.hub.agent(agent_id)["name"]].turn_id)
-                with self.assertRaisesRegex(HubError, "has exited, but did not confirm that its commands have ended. One may still be running"):
-                    await self.hub.interrupt_agent(agent_id)
+                await self.interrupts(agent_id)
+                self.assertEqual((self.state(agent_id), self.report(agent_id)["cleaned"], self.warnings()), ("stopped", 0, []))
+                go.touch()
+                await asyncio.sleep(0.5)
                 self.assertFalse(late.exists())
-                await self.comes(lambda: (late.exists(), self.state(agent_id), self.report(agent_id)["cleaned"]), (True, "stopped", 0), 3)  # and so it was
-                late.unlink()
+
+    async def test_c8_what_claude_leaves_behind(self):
+        """It exits when it is interrupted. Whose a command is that ran unasked, and elsewhere, shows only as long as Claude lives."""
+        late, agent_id = self.outside / "late", self.chat("claude")
+        await self.begins(agent_id, *turn("claude", {"sh": f"cd {self.outside}; {self.away(late)}"}))
+        await self.says(agent_id)
+        await until(Path(f"{late}-begun").exists)
+        await self.interrupts(agent_id)
+        (self.outside / "go").touch()
+        await asyncio.sleep(0.5)
+        self.assertEqual((late.exists(), self.warnings()), (False, []))
+
+    def warnings(self):
+        """What the rooms say of commands that may still run. Unlike an error at a button it stays."""
+        return [body for (body,) in self.q("SELECT body FROM messages WHERE sender_kind='hub' AND body LIKE '%may still be running%'")]
+
+    async def with_commands(self, provider, button, *steps, room=None, remember=None):
+        """An agent that does this in its turn. A text is a command that it asks for: the human allows it, or a rule that they have made of that."""
+        agent_id = self.chat(provider, room=room)
+        does = [inner for n, step in enumerate(steps) for inner in ([step] if isinstance(step, dict) else
+                [{"use": ["Bash", {"command": step}]}] if provider == "claude" else runs(step, n + 8))]
+        await self.begins(agent_id, *(turn("claude", *does) if provider == "claude" else [
+            *turn("codex")[:2], *does, *(STOPPED if button == "Interrupt" else [{"wait": "eof"}])]))
+        await self.says(agent_id)
+        for n in range(sum(isinstance(step, str) for step in steps)):
+            await self.comes(lambda: len(self.requests(agent_id)), n + 1)
+            for rid, in self.q("SELECT id FROM permission_requests WHERE agent_id=? AND status='pending'", agent_id):
+                self.hub.decide(rid, True, remember=remember)
+        return agent_id
+
+    async def press(self, agent_id, button):
+        """What the page then says at the button, or None."""
+        try:
+            await (self.hub.stop_agent if button == "Stop" else self.hub.interrupt_agent)(agent_id)
+        except HubError as e:
+            return str(e)
+
+    def waits(self, file):
+        """A shell command: it makes `<file>-begun`, waits until the test has made `go`, for 20 seconds at most, and then makes the file."""
+        return f"touch {file}-begun; for i in {'x ' * 200}; do [ -e {self.outside}/go ] || sleep 0.1; done; touch {file}"
+
+    def away(self, file, parent="os.wait()"):
+        """The same in a session of its own, while its parent waits for it, or is gone at once. In Python: macOS has no program for that."""
+        return f"""{sys.executable} -c "import os; os.fork() and {parent} or (os.setsid(), os.execl('/bin/sh', 'sh', '-c', '{self.waits(file)}'))\""""
+
+    BUTTONS = tuple(product(BOTH, ("Stop", "Interrupt")))
+
+    async def test_c8_stop_and_interrupt_end_the_commands(self):
+        def runs(provider, button, where):
+            file = lambda what: f"{self.outside}/{provider}-{button}-{where}-{what}"
+            behind = lambda what: f"({self.waits(file(what))}) >/dev/null 2>&1 &"  # its shell is gone at once
+            room, unasked = self.room, [{"sh": behind("unasked")}]
+            if where == "plain":  # without git only what has been allowed can be found
+                (folder := self.outside / f"{provider}{button.lower()}").mkdir()
+                room, unasked = self.hub.create_room(folder.name, str(folder)), []
+            return self.with_commands(provider, button, *unasked, behind("behind"), f"{self.away(file('detached'), 'os._exit(0)')} >/dev/null 2>&1",
+                                      f"cd {self.outside}; trap '' TERM HUP INT; {self.away(file('away'))} & {self.waits(file('front'))}", room=room)
+
+        cases = [(*how, where) for how, where in product(self.BUTTONS, ("own", "plain"))]
+        agents = await asyncio.gather(*(runs(*case) for case in cases))
+        await self.comes(lambda: len(list(self.outside.glob("*-begun"))), 5 * 4 + 4 * 4)
+        said = await asyncio.gather(*(self.press(agent_id, button) for agent_id, (_, button, _) in zip(agents, cases)))
+        (self.outside / "go").touch()
+        await asyncio.sleep(1)
+        self.assertEqual(sorted(path.name for path in self.outside.glob("*-*") if not path.name.endswith("-begun")), [])
+        self.assertEqual((said, self.warnings()), ([None] * len(agents), []))  # nothing is left, and nobody is warned
+        for agent_id, (_, button, _) in zip(agents, cases):
+            self.assertEqual(self.state(agent_id), "stopped" if button == "Stop" else "idle")
+
+    async def test_c8_a_rule_lets_a_command_start(self):
+        """Nobody is asked then, and it starts at once. Without git only a look right before that can find it."""
+        for provider in BOTH:
+            with self.subTest(provider):
+                again = f"({self.waits(f'{self.outside}/{provider}-$$')}) >/dev/null 2>&1 &"  # with a file of its own each time
+                agent_id = await self.with_commands(provider, "Stop", again, {"sleep": 1.3}, again, room=self.plain_room, remember="agent")
+                self.assertEqual([by.partition(":")[0] for _, _, by in self.requests(agent_id)], ["human", "rule"])
+                await self.comes(lambda: len(list(self.outside.glob(f"{provider}-*-begun"))), 2)
+                self.assertIsNone(await self.press(agent_id, "Stop"))
+        (self.outside / "go").touch()
+        await asyncio.sleep(0.5)
+        self.assertEqual([path for path in self.outside.glob("*-*") if not path.name.endswith("-begun")], [])
+
+    async def test_c8_a_command_that_cannot_be_ended(self):
+        """As one is that `sudo` has started. The page says so, at the button and in the room."""
+        real, go = os.kill, self.outside / "go"
+
+        def kill(number, sig):
+            if sig in (signal.SIGSTOP, signal.SIGKILL):
+                raise PermissionError(1, "not yours")
+            real(number, sig)
+
+        for provider, button in self.BUTTONS:
+            with self.subTest(provider, button=button):
+                go.unlink(missing_ok=True)
+                late = self.outside / f"{provider}-{button}"
+                agent_id = await self.with_commands(provider, button, self.away(late))
+                await until(Path(f"{late}-begun").exists)
+                before = len(self.warnings())
+                with mock.patch("os.kill", kill), mock.patch.object(Child, "ENDS", 0.3, create=True):
+                    said = await self.press(agent_id, button)
+                self.assertRegex(said or "", rf"^A command that {self.hub.agent(agent_id)['name']} started may still be running on this computer: .*\(process [0-9]+\)\.$")
+                self.assertEqual(self.warnings()[before:], [said])
+                self.assertEqual(self.state(agent_id), "stopped" if button == "Stop" else "idle")
+                go.touch()
+                await self.comes(late.exists, True)  # and so it was
+
+    async def test_c8_the_hub_cannot_look(self):
+        """Not at all, or not while the program lived that could have shown what it had started."""
+        look = session.processes
+        for (provider, button), times in product(self.BUTTONS, (1, 1000)):
+            if times == 1 and (provider, button) == ("codex", "Interrupt"):
+                continue  # it lives on, and still shows it
+            with self.subTest(provider, button=button, times=times):
+                agent_id = await self.with_commands(provider, button, "sleep 20")
+                fails = iter([FileNotFoundError(2, "no ps")] * times)
+
+                def processes():
+                    for error in fails:
+                        raise error
+                    return look()
+
+                with mock.patch("agent_room.session.processes", processes), self.assertLogs("agent_room", "ERROR"):
+                    said = await self.press(agent_id, button)
+                self.assertRegex(said or "", "may still be running on this computer: Agent Room could not check, because it could not list the processes.$")
+                self.assertIn(said, self.warnings())
+
+    async def test_c8_whose_a_process_is(self):
+        """The hub ends what the CLI has started, and nothing else on this computer."""
+        P, killed, signals = lambda parent, group, name, of=None: session.Process(parent, group, group if of is None else of, name), [], []
+        # The hub is 60, in group 55 and session 50. The two that began these have gone. It was started from the shell 57.
+        first = {1: P(0, 1, "launchd"), 57: P(1, 57, "zsh", 50), 60: P(57, 55, "hub", 50), 100: P(60, 55, "codex", 50), 101: P(100, 55, "helper", 50),
+                 70: P(1, 70, "Terminal"), 80: P(70, 80, "zsh"), 81: P(80, 81, "mine", 80)}
+        in_its_folder, asked, now = {81, 90, 120, 401, 450, 460, 610}, [], {}
+
+        def kill(number, sig):
+            signals.append(sig)
+            if sig == signal.SIGKILL:
+                killed.append(now.pop(number).name)
+
+        self.patch(Child, "STARTS", 30)
+        for target, by in (("agent_room.session.processes", lambda: dict(now)), ("agent_room.session.heir", lambda: 1), ("os.kill", kill),
+                           ("os.getpid", lambda: 60), ("os.getpgrp", lambda: 55), ("os.getsid", lambda _: 50),
+                           ("agent_room.session.within", lambda folder, numbers: asked.extend(numbers) or in_its_folder & numbers)):
+            patcher = mock.patch(target, by)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        async def ends(child, *names, **how):
+            killed.clear()
+            self.assertEqual((await child.end_commands(**how), sorted(killed)), ("", sorted(names)))
+
+        for folder, unasked in ((self.dir, []), (Exact(self.dir), ["unasked"])):  # shared with others, or its own worktree
+            with self.subTest(folder=type(folder).__name__):
+                asked.clear(), now.clear(), now.update(first)
+                child = Child([], {}, folder, None, None)
+                child.proc = SimpleNamespace(pid=100, returncode=None)
+                await child.look()  # the first one, when it has started
+                now[102] = P(100, 55, "another helper", 50)
+                await child.follow()
+                await ends(child)
+                now |= {200: P(100, 200, "sh"), 201: P(200, 200, "server"), 210: P(100, 210, "sh", 50), 211: P(210, 210, "a group", 50),
+                        401: P(1, 400, "behind"), 402: P(1, 400, "its other half"), 450: P(1, 450, "detached", 0), 460: P(1, 55, "in the hub's session", 50),
+                        500: P(101, 500, "by the helper"),
+                        120: P(60, 55, "another agent", 50), 90: P(57, 90, "mine, too", 50), 300: P(1, 300, "an app"), 350: P(1, 340, "elsewhere")}
+                del now[80]
+                now[81] = P(1, 81, "mine", 80)  # the human has closed another window just then
+                await child.look()
+                del now[200], now[210]
+                now |= {201: P(1, 200, "server"), 202: P(201, 202, "its child"), 203: P(1, 200, "another of it"), 211: P(1, 210, "a group", 50),
+                        212: P(1, 210, "more of the group", 50)}
+                child._until = 0.0  # what comes from now on has not been allowed just now
+                now[600] = P(100, 55, "a new helper", 50)
+                await child.look()
+                self.assertEqual(asked.count(300), 1)  # once is enough: on a Mac it takes a program of its own to ask
+                signals.clear()
+                names = ["server", "its child", "another of it", "a group", "more of the group", "behind", "its other half", "detached", "in the hub's session", "by the helper"]
+                await ends(child, *names)
+                self.assertEqual(signals, [signal.SIGSTOP] * len(names) + [signal.SIGKILL] * len(names))  # or a shell would go on with its next command
+                now |= {200: P(70, 200, "zsh"), 610: P(1, 610, "unasked")}  # the first number is free again, and another window has it now
+                await ends(child, *unasked)
+                await child.last_look()  # the CLI is told to end something, and goes on
+                await self.passes(60)
+                await ends(child, everything=True)  # by now each of these numbers could be another process's
+                now[700] = P(100, 700, "sh")
+                await child.last_look()  # and now it exits
+                del now[100]
+                child.proc.returncode = 0
+                now |= {n: now[n]._replace(parent=1) for n in (101, 102, 600, 700)} | {701: P(1, 700, "sleep")}
+                await ends(child, "helper", "another helper", "a new helper", "sh", "sleep", everything=True)
+                self.assertEqual(sorted({process.name for process in now.values()} - {"unasked"}),
+                                 ["Terminal", "an app", "another agent", "elsewhere", "hub", "launchd", "mine", "mine, too", "zsh"])
+
+    async def test_c8_where_a_process_works(self):
+        """Linux says that in /proc. A Mac has none, but it has `lsof`."""
+        (below := self.plain / "a b").mkdir()
+        places = {folder: subprocess.Popen(["sleep", "20"], cwd=folder) for folder in (self.plain, below, self.outside)}
+        for process in places.values():
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        (link := self.outside / "link").symlink_to(self.plain)
+        ways = {"/proc": os.path.isdir("/proc/self"), "/nowhere": shutil.which("lsof")}
+        self.assertTrue(any(ways.values()))
+        for proc in (proc for proc, there in ways.items() if there):
+            with self.subTest(proc), mock.patch.object(session, "PROC", proc):
+                numbers = {process.pid for process in places.values()} | {gone.pid}
+                for folder in (self.plain, link):
+                    self.assertEqual(session.within(folder, numbers), {places[self.plain].pid, places[below].pid})
+                self.assertEqual((session.within(self.plain, set()), session.within(self.outside / "none", numbers)), (set(), set()))
+        with mock.patch.object(session, "PROC", "/nowhere"), mock.patch("shutil.which", lambda _, says=shutil.which("true"): says), self.assertRaises(OSError):
+            session.within(self.plain, numbers)  # it says nothing at all
+        orphan = int(subprocess.run(["/bin/sh", "-c", "sleep 20 >/dev/null 2>&1 & echo $!"], capture_output=True, text=True).stdout)
+        self.addCleanup(os.kill, orphan, signal.SIGKILL)
+        self.assertEqual(session.orphans({orphan, *numbers} - {gone.pid}, session.processes()), {orphan})
 
     async def test_c9_claude_gets_a_no_from_its_host(self):
         network = {"subtype": "can_use_tool", "tool_name": "SandboxNetworkAccess", "input": {"host": "example.com"}, "tool_use_id": "x"}

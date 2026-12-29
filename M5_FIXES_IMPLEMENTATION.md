@@ -1,8 +1,8 @@
 # The M5 fixes: what was built
 
 Status: all 24 corrections of [M5_FIXES_PLAN.md](M5_FIXES_PLAN.md) are built on branch `claude/kind-clarke-l8i7ja`, 2026-12-24, on M4 at
-`3166b0b`. D1, D2 and D3 held at `937758e` when I ran them. Then Codex held `6763536` with nine findings, and `c4fb127` with two that
-were left of them. All are fixed ([below](#after-codexs-check)). D3 held again at `c4fb127`. D2 has not been run again:
+`3166b0b`. D1, D2 and D3 held at `937758e` when I ran them. Then Codex held `6763536` with nine findings, `c4fb127` with two that
+were left of them, and `3365976` with one more. All are fixed ([below](#after-codexs-check)). D3 held again at `c4fb127`. D2 has not been run again:
 [AFTER_V1.md](AFTER_V1.md) says what is left for later.
 **These fixes switch no real provider on.** Without `--live` ([M5_PLAN.md](M5_PLAN.md), section 3) the M2 gate is as it was: a profile's
 program must be one of the simulated ones. Only `tests.real_programs` starts the real Claude Code and Codex, offline, as you allowed on
@@ -15,9 +15,10 @@ program must be one of the simulated ones. Only `tests.real_programs` starts the
 | `agent_room/adapters/claude.py` | The start check asks Claude Code before any message (B1). What the hub sets over your own settings: nothing of the project's, eleven tools, closed folders, questions (A1, A4 to A7, A10, C7). A message is text (A8), and it counts when Claude begins with it (C1). The gate waits a week, the room's tools are described (C2, C6). A no to what Claude asks its host (C9). A conversation that is gone (B4) |
 | `agent_room/adapters/codex.py` | The folders that are not trusted, on the command line (A2). An edit is asked place by place, with its kind and text (A3). The live web, connectors, goals and helpers are off, the room's tools approved (A4, A9, C3, C7, C8). The whole sandbox is compared (B2). Old turns stay out (B5). Labels of a request do not count (C4). Errors and questions are posted (C5). Interrupt also ends commands (C8) |
 | `agent_room/adapters/__init__.py`, `sanitize.py`, `server.py` | The project's folder for A6. An event that says that a conversation is gone (B4). The briefing (C6), and a long yes without the request (C2) |
-| `agent_room/hub.py` | Where a link takes a file: shown, and judged in every room (A3). A folder without git as you type it |
+| `agent_room/hub.py` | Where a link takes a file: shown, and judged in every room (A3). A folder without git as you type it. The warning that a command may still be running (C8) |
+| `agent_room/adapters/process.py`, `agent_room/session.py` | Stop and Interrupt end the commands that a program has started (C8) |
 | `tests/fakes`, `tests/fixtures` | The simulated programs do by themselves what the real ones did, until the hub says otherwise by the exact name |
-| `tests/m5_fixes.py`, `tests/m5_mutations.py` | 48 tests, named after their row, and 289 mutation cases of their own |
+| `tests/m5_fixes.py`, `tests/m5_mutations.py` | 55 tests, named after their row, and 289 mutation cases of their own |
 | `tests/real_programs.py` | Every row with the real programs, offline: once with its correction, and once without it |
 
 ## What differs from the plan
@@ -124,6 +125,28 @@ case was left. Both tests fail on the code of `c4fb127`, with what Codex describ
 
 The texts of two mutation cases (A3p, A3x) changed with their lines. What else Codex saw is in [AFTER_V1.md](AFTER_V1.md).
 
+**The third check,** on 29 December at `3365976`: `M5_FIXES_REVERIFICATION_2.md` on the same branch. The two are closed, and one was new,
+in row C8: after Stop, with both programs, and after Interrupt, with Claude, a command that you had allowed went on, and the page said
+nothing.
+
+Now the hub ends the commands itself, and all that they have started, on macOS as on Linux. If it cannot be sure, the page says which one
+may still be running, at the button and as a message in the room, where it stays. If nothing is left, it says nothing. That also holds
+if Codex exits during Interrupt: its commands are ended, and the warning of the second check comes only if one may be left.
+[ARCHITECTURE.md](ARCHITECTURE.md), section 3, says how, and which kinds of commands it can miss.
+
+| Test (`test_…`) | What it shows |
+|---|---|
+| `c8_stop_and_interrupt_end_the_commands` | Stop and Interrupt, both programs, with and without git: a command in front that ignores the usual signals, one in the background, one with a session of its own, one that has detached itself, one that ran without asking. None goes on, and nobody is warned |
+| `c8_what_claude_leaves_behind` | Interrupt with Claude, which then exits: a command that ran without asking and works in another folder |
+| `c8_a_rule_lets_a_command_start` | Stop, for a command in the background that one of your rules allows, so that nobody is asked |
+| `c8_a_command_that_cannot_be_ended`, `c8_the_hub_cannot_look` | The warning, at the button and in the room |
+| `c8_whose_a_process_is`, `c8_where_a_process_works` | What counts as the agent's, and that nothing else on the computer is touched. Where a process works, asked in Linux's way and in the Mac's |
+| `tests/m5_live.py`: `the_page_says_what_may_still_run`, `nothing_is_said_if_nothing_is_left` | The page itself, also after it is loaded again |
+
+On the code of `3365976` the first three, `c8_a_command_that_cannot_be_ended` and the first one of the page fail with what Codex describes.
+`c8_the_hub_cannot_look`, `c8_whose_a_process_is` and `c8_where_a_process_works` need functions that are new. The last one holds there
+too: nothing is said if nothing is left. Only the simulated programs were used for this, neither the real ones nor a Mac.
+
 ## Row by row
 
 A case takes away one thing that its row changes: everywhere, only in some modes, or only when a chat goes on. It counts as noticed only
@@ -153,7 +176,7 @@ if a test of that row then says what it saw. The last column has the cases that 
 | C5 | `c5_codex_does_not_fail_in_silence` | C5a to C5i (9) | C5a, C5b |
 | C6 | `c6_the_rooms_tools_are_named_and_described` | C6a to C6l (12) | C6a, C6e |
 | C7 | `c7_nobody_goes_on_alone`, `c7_the_page_shows_each_turn` | C7a to C7l (12) | C7a, C7b, C7g |
-| C8 | `c8_interrupt_stops_all_of_codex`, `c8_a_command_that_may_still_run`, `c8_codex_exits_before_it_confirms` | C8a to C8o (15) | C8a, C8c, C8m |
+| C8 | `c8_interrupt_stops_all_of_codex`, `c8_a_command_that_may_still_run`, `c8_codex_exits_before_it_confirms`, `c8_stop_and_interrupt_end_the_commands`, `c8_what_claude_leaves_behind`, `c8_a_rule_lets_a_command_start`, `c8_a_command_that_cannot_be_ended`, `c8_the_hub_cannot_look`, `c8_whose_a_process_is`, `c8_where_a_process_works` | C8a to C8o (15) | C8a, C8c, C8m |
 | C9 | `c9_claude_gets_a_no_from_its_host`, `c9_the_hub_reads_on_while_it_answers`, `c9_nobody_takes_the_answer` | C9a to C9o (15) | C9a, C9c |
 
 For the twelve rows A4 to A10, C2, C3 and C6 to C8 only the last column shows that the setting works. The simulated programs follow it

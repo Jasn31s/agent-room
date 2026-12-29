@@ -122,6 +122,12 @@ class Launch:
         self.offering = False   # a new turn is being sent to it right now
         self.interrupts = 0     # how often the human has ended a turn of it
         self.interrupting = False  # the human is ending its turn: it is allowed nothing and delivered nothing
+        self.left = ""          # the warning that something its CLI had started may still run, once that is known
+
+    @property
+    def child(self):
+        """Its CLI's process, which knows what the CLI has started (adapters/process.py). None if its adapter has none."""
+        return getattr(self.adapter, "child", None)
 
 
 class Run:
@@ -884,6 +890,8 @@ class Hub:
         elif not await asyncio.shield(self._end(launch, "stopped", reason)):
             raise HubError(f"agent {self.agent(agent_id)['name']} did not confirm it stopped; "
                            "its account stays reserved. Stop it again to retry.")
+        elif launch.left:
+            raise HubError(launch.left)
 
     async def interrupt_agent(self, agent_id):
         """Human action: end the agent's running turn. What it asked for is withdrawn first, in memory (§7).
@@ -891,9 +899,11 @@ class Hub:
         Codex and Antigravity then go idle in the same process. Claude Code's interrupt is a SIGINT, which ends
         the process (§3.1), so it is started again and resumes its session: but only after that very exit, and
         not if the agent was stopped, refused or shut down meanwhile. Raises if the turn did not end; the agent
-        then keeps running and can be stopped. Raises too if the turn or the CLI ended without a word on the rest: what
-        the turn had started may still run.
+        then keeps running and can be stopped. Raises too, once it is over, if a command that the agent had started may
+        still run.
         """
+        if (launch := self.launches.get(agent_id)) and launch.child:
+            await launch.child.last_look()  # before all else: the CLI may exit at it, and then nothing shows what it had started
         self._open()
         a = self.agent(agent_id)
         launch, exits = self.launches.get(agent_id), a["provider"] == "claude"
@@ -902,7 +912,7 @@ class Hub:
         if launch.interrupting or (exits and launch.offering):  # ended before it took the turn, it would be offered it again
             raise HubError(f"agent {a['name']} is " + ("being interrupted already" if launch.interrupting else
                                                        "only being handed its turn; try again in a moment"))
-        launch.interrupting, problem = True, None
+        launch.interrupting, problem, child = True, None, launch.child
         launch.interrupts += 1
         self._withdraw(launch, INTERRUPTED)
         try:
@@ -918,21 +928,36 @@ class Hub:
             log.error("agent %s was not interrupted: %s", a["name"], scrub(repr(e)))
             problem = f"did not take the interrupt ({type(e).__name__})"
         finally:
-            launch.interrupting = False
+            try:  # `timeout`, for one, takes a command out of the reach of a CLI that goes on
+                left = await child.end_commands() if child and not launch.halted else ""
+            finally:
+                launch.interrupting = False
         if launch.halted:
             if exits and agent_id in self._relaunch and launch.ending and await asyncio.shield(launch.ending) \
                     and agent_id in self._relaunch:  # asked again: a stop that came meanwhile is the human's last word
                 self._relaunch.discard(agent_id)
                 await self.start_agent(agent_id)
-            if problem and not exits:  # Claude Code confirms an interrupt by exiting. That another one has exited says nothing of its commands
-                raise HubError(f"agent {a['name']} has exited, but did not confirm that its commands have ended. One may still be running on this computer.")
+            if not (launch.ending and await asyncio.shield(launch.ending)):
+                raise HubError(f"agent {a['name']} did not confirm it stopped; its account stays reserved. Stop it to retry.")
+            if launch.left:
+                raise HubError(launch.left)
             return
         running = self.agent(agent_id)["state"] == "running"  # looked at first: what waited may start a turn of its own
+        if left or problem and not running:
+            left = self._warn(launch, left or f"its end was not confirmed. Stop {a['name']} to end it")
         await self._kick(agent_id)  # what was held back meanwhile
         if problem and running:
             raise HubError(f"agent {a['name']} {problem}; it keeps running. Try again, or stop it.")
-        if problem:
-            raise HubError(f"agent {a['name']} has ended its turn, but did not confirm that its commands have ended. Stop it to end them.")
+        if left:
+            raise HubError(left)
+
+    def _warn(self, launch, left):
+        """What this launch had started may still run: say so in the room, where it stays. Returns the words for whoever pressed the button."""
+        a = self.agent(launch.agent_id)
+        text = f"A command that {a['name']} started may still be running on this computer: {left}."
+        log.error("%s", text)
+        self._best_effort("that a command may still be running", self._system, a["room_id"], text)
+        return text
 
     def _end(self, launch, final, reason):
         """Fence a launch at once and return the one task that confirms its exit.
@@ -985,6 +1010,8 @@ class Hub:
             return False
         if self.launches.get(launch.agent_id) is launch:
             del self.launches[launch.agent_id]
+        if launch.child and launch.child.left:
+            launch.left = self._warn(launch, launch.child.left)
         return True
 
     def _set_state(self, agent_id, state, reason=None, exit_confirmed=None):
@@ -1577,6 +1604,7 @@ class Hub:
         granted = False
         unfinished = "the decision could not be stored"  # why its row would still be pending at the end
         try:
+            await self._follow(agent_id, tool, tool_input)
             self._open()
             self._settle()
             a = self.agent(agent_id)
@@ -1614,6 +1642,7 @@ class Hub:
             launch.requests.add(rid)
             allowed, reason = await fut
             if allowed:  # decided, but not yet handed over: that is the grant, so it is judged as of now
+                await self._follow(agent_id, tool, tool_input, allowed)
                 stale = outdated()
                 if stale:
                     return False, stale
@@ -1636,6 +1665,17 @@ class Hub:
                 if fut and fut.done() and not fut.cancelled() and fut.result()[0] and not granted:
                     self._withheld.add(rid)  # the human allowed it, but the answer was never handed over
                     self._best_effort(f"request {rid}", self._settle)  # on record as not given; else at the next request
+
+    async def _follow(self, agent_id, tool, tool_input, allowed=False):
+        """Before a command may start: whoever is to end it has to see it come (§3). If nobody has allowed it yet, only a rule may."""
+        launch = self.launches.get(agent_id)
+        if launch and launch.child and (_action(tool) or [""])[0] == "command" and (allowed or self._ruled_in(agent_id, tool, tool_input)):
+            await launch.child.follow()
+
+    def _ruled_in(self, agent_id, tool, tool_input):
+        """Whether a rule allows this at once."""
+        action, subject, _, problem, tool_input = _identify(tool, tool_input)
+        return not problem and (self._decide_by_rule(self.agent(agent_id), action, tool, subject, tool_input) or [False])[0]
 
     def _stale(self, launch, call):
         """Why an allow the human gave must not take effect any more, or None.

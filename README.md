@@ -83,7 +83,15 @@ And `additionalDirectories` opens those folders for writing in `workspace`.
   searches only OpenAI's own copy of the web.
 - `@file` in your message is only text.
 
-Claude asks before every web address and, in `workspace`, before every commit. Interrupt also ends a test server that Codex has started.
+Claude asks before every web address and, in `workspace`, before every commit.
+
+**Stop and Interrupt also end the commands that the agent has started,** a test server too. If one may still be running, the page says
+which one, and that stays in the room. Some they can miss, and then the page says nothing. End those yourself:
+
+- A program in the background that works outside the agent's folder, for example after `cd /tmp && server &`.
+- What another program runs for the command: a Docker container, a service of the system, an app opened with `open`, or a window of a
+  `tmux` that was already there.
+- In a room without git, and after Interrupt with Codex, also some that ran without asking you (ARCHITECTURE, section 3).
 
 **Both can read your other files without asking,** also keys and passwords in them: Codex always, Claude in `workspace`. What they read
 goes to OpenAI or Anthropic.

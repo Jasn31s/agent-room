@@ -169,11 +169,42 @@ What the hub relies on, and every adapter must honour:
   stopped or replaced is answered with a deny, never on its successor's behalf. If one answer to the CLI needs several
   yeses, the adapter hands over a list, `held`: each yes adds a check to it, and the adapter makes all of them just before
   it answers (§9).
-- **`interrupt`** returns only once the CLI has confirmed it. If it does not, the human is told, also when the turn is
-  over by then or the CLI has exited: neither shows that its commands have ended. (Claude Code confirms it by exiting.)
+- **`interrupt`** returns only once the CLI has confirmed it. If it does not and goes on, the human is told, also when the turn
+  is over by then: that does not show that its commands have ended. (Claude Code confirms it by exiting. What a CLI that has
+  exited leaves behind, the hub ends itself, below.)
 - The hub does not depend on an adapter honouring these rules. A `start` or `send` that ignores
   its cancellation is waited for only briefly before `stop` is called, and a start that swallowed
   its caller's cancellation never goes live.
+
+**The commands that a CLI has started end with it.** No CLI ends all of them, so after a stop and after an interrupt the hub does
+it itself, for every adapter and on macOS as on Linux (`adapters/process.py`):
+
+- **It knows them by where they come from.** The hub lists the processes of the computer (`ps`) when the CLI has started, right before
+  a command is allowed, then again and again as long as something of that command lives, and before the CLI is told to end anything.
+  What comes from the CLI is its: its children, theirs, and all in their process groups and sessions. So the hub still knows them when
+  the shell that began them has ended, as it does at once with `server &`.
+- **One without a parent has to work in the agent's folder.** A process that has already detached itself when the hub first sees it
+  (`setsid x &`, a daemon) does not show who started it. It counts if it is newer than the CLI and works in the agent's own worktree,
+  also if nobody was asked about it. In a room without git the folder is shared: there it counts only in the first second after an
+  allow, and then for each agent that was allowed a command in that second. The hub ends nothing else on the computer.
+- **It ends them for certain.** They are all made to stand still, then killed, and the hub looks again until none is left. After a
+  stop, and if the CLI has exited, that is all that the CLI had started. After an interrupt that it survives, it is the commands that
+  were allowed and what has detached itself in the agent's worktree. The others Codex ends itself, and has to confirm that (§3.2).
+- **If it cannot be sure, the page says so.** One that still lives after three seconds (`sudo` makes a command another user's), or a
+  list that could not be had, gives "A command that ann started may still be running on this computer" with the names and numbers. It
+  is the answer to the button, and a message in the room, where it stays. If nothing is left, nothing is said.
+
+**What it can miss, without a word:**
+
+- A program in the background that works in another folder than the agent (`cd /tmp && server &`, a daemon that goes to `/`), if
+  the shell that began it has ended before the hub sees it. It looks every 0.05 seconds in the first second after an allow.
+- What another program runs for the command: a container (Docker), a service of the system (`launchctl`, `systemctl`), an app opened
+  with `open`, a window of a `tmux` that was there before.
+- In a room without git: one in the background that ran without a question, or that detaches itself later than a second after it was
+  allowed.
+- After an interrupt of Codex: one that ran without a question and has left Codex's reach, as `timeout` does.
+
+macOS has no way to be told of these. They go on until the human ends them.
 
 Normalized events: `session` (provider session id; `None` if the provider has that conversation no more),
 `state` (`idle` / `running`), `text`,
