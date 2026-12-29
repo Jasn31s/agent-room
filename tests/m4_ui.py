@@ -280,7 +280,7 @@ class Tests(UiCase):
         with tempfile.TemporaryDirectory() as home:
             await self.restart(home)
             page = await self.sign_in()
-            await expect(page.get_by_role("complementary").get_by_role("button", name="Accounts")).to_be_visible()
+            await expect(page.locator("#next-step")).to_be_visible()  # it has read how things are; before that, this button is hidden anyway
             await expect(page.locator("#open-tests")).to_be_hidden()
             await self.restart()  # the other home is about to go
 
