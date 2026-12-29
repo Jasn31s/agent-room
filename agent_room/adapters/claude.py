@@ -7,7 +7,6 @@ import json
 import logging
 import re
 import signal
-import sys
 import unicodedata
 import uuid
 from contextlib import suppress
@@ -17,7 +16,7 @@ from ..hub import ACTIONS
 from ..sanitize import persistable
 from ..server import ROOM_INSTRUCTIONS
 from ..verify import _git_dirs
-from . import GONE, child_env, loopback
+from . import GONE, child_env, command, loopback
 from .process import Child, NotRunning
 
 log = logging.getLogger("agent_room")
@@ -81,9 +80,9 @@ class ClaudeAdapter:
     START_TIMEOUT = 60.0  # seconds for the answers to the start check: with some logins the first took 33 without a network
     ACK_TIMEOUT = 30.0    # seconds until the CLI has a message in its queue
 
-    def __init__(self, binary, run, config_dir, cwd, repository):
+    def __init__(self, binary, run, config_dir, cwd, repository, live=False):
         """`repository`: the project's folder if its agents work in git worktrees, else None."""
-        self.binary, self.run, self.config_dir, self.cwd, self.repository = binary, run, config_dir, cwd, repository
+        self.binary, self.run, self.config_dir, self.cwd, self.repository, self.live = binary, run, config_dir, cwd, repository, live
         self.child = None
         self.asked, self.sent, self.tool_uses, self.tasks = {}, {}, {}, set()
         self.noted = asyncio.Event()  # the hub has the id of the conversation
@@ -102,13 +101,13 @@ class ClaudeAdapter:
         closed = self.run.parents[1], self.config_dir or self.run / "config"  # Agent Room's own folder and the account's
         here = Path(self.cwd).resolve()
         git = _git_dirs(self.repository)[1] if self.repository else here / ".git"  # what all worktrees share. A folder without one gets none
-        argv = [sys.executable, self.binary, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+        argv = [*command(self.binary, self.live), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--verbose", "--replay-user-messages", "--resume" if resume_id else "--session-id", session,
                 "--mcp-config", str(mcp), "--permission-prompt-tool", "mcp__gate__permission_prompt",
                 "--permission-mode", PERMISSION_MODE[mode], "--settings", json.dumps(settings(mode, closed, here, str(git))),
                 "--setting-sources", "user",  # the project's own files start nothing and allow nothing
                 "--tools", tools(mode), "--append-system-prompt", ROOM_INSTRUCTIONS]
-        self.child = Child(argv, child_env("claude", self.run, self.config_dir, token), self.cwd, self._message, self._exited)
+        self.child = Child(argv, child_env("claude", self.run, self.config_dir, token, self.live), self.cwd, self._message, self._exited)
         await self.child.start()
         version = now = gate = None
         try:  # asked, because the CLI reports nothing by itself before its first message

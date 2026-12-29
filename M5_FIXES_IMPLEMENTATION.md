@@ -4,8 +4,9 @@ Status: all 24 corrections of [M5_FIXES_PLAN.md](M5_FIXES_PLAN.md) are built on 
 `3166b0b`. D1, D2 and D3 held at `937758e` when I ran them. Then Codex held `6763536` with nine findings, and `c4fb127` with two that
 were left of them. All are fixed ([below](#after-codexs-check)). D3 held again at `c4fb127`. D2 has not been run again:
 [AFTER_V1.md](AFTER_V1.md) says what is left for later.
-**Live provider execution stays disabled.** The M2 gate is as it was: a profile's program must be one of the simulated ones. Only
-`tests.real_programs` starts the real Claude Code and Codex, offline, as you allowed on 24 December.
+**These fixes switch no real provider on.** Without `--live` ([M5_PLAN.md](M5_PLAN.md), section 3) the M2 gate is as it was: a profile's
+program must be one of the simulated ones. Only `tests.real_programs` starts the real Claude Code and Codex, offline, as you allowed on
+24 December.
 
 ## What was built
 

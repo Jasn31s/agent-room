@@ -14,6 +14,7 @@ Local multi-provider coding agent collaboration hub with native CLI adapters, MC
 - The redesign of the page: [REDESIGN_PLAN.md](REDESIGN_PLAN.md), [REDESIGN_REPORT.md](REDESIGN_REPORT.md), [screenshots](design/screenshots)
 - M4, worktrees and the verifier: [M4_PLAN.md](M4_PLAN.md), [M4_IMPLEMENTATION.md](M4_IMPLEMENTATION.md)
 - The M5 fixes, what the real programs need before a first chat: [M5_FIXES_PLAN.md](M5_FIXES_PLAN.md), [M5_FIXES_IMPLEMENTATION.md](M5_FIXES_IMPLEMENTATION.md)
+- M5, `doctor`, the switch for the real programs and the checklist for the Mac: [M5_PLAN.md](M5_PLAN.md)
 - Left for later, because V1 ships first: [AFTER_V1.md](AFTER_V1.md). What may come after V1: [V2_PLAN.md](V2_PLAN.md)
 
 **Status.** Milestone M1 (hub core, MCP endpoints, fake agents) is accepted at `1b4e33c` with the F1/F2
@@ -21,9 +22,9 @@ follow-up (tag `m1-verified`). Milestone M2 adds the Claude Code, Codex and ACP 
 tested against simulated CLIs only, and is accepted at `8bfb7bf`. Milestone M3 adds the web UI, tested the same
 way. Milestone M4 gives each agent a git worktree of its own and lets the hub test a commit itself.
 The M5 fixes make the hub work with the real Claude Code and Codex, which has been tried offline.
-**Live provider connections are disabled in this build:** a
+**The real programs are off unless you start Agent Room with `--live`.** Without it a
 profile's `binary_path` must be one of the simulated CLIs in `tests/fakes/`, and any other is refused
-before a process starts.
+before a process starts. `--live` has been tested with simulated programs only, and not on a Mac.
 
 ## Run it
 
@@ -32,12 +33,28 @@ uv run --locked python -m agent_room
 ```
 
 It keeps its data in `~/.agent-room` (or `AGENT_ROOM_HOME`) and prints the address of the page, which signs one
-tab in, once. Enter prints another address, for another tab or browser, and Ctrl-C stops every agent and quits. Only simulated CLIs can
-start, and they follow a script. To see the page at work, run the demo and do what it prints:
+tab in, once. Enter prints another address, for another tab or browser, and Ctrl-C stops every agent and quits. Like this, only
+simulated CLIs can start, and they follow a script. To see the page at work, run the demo and do what it prints:
 
 ```bash
 uv run --locked python -m tests.m3_demo
 ```
+
+**With the real Claude Code and Codex,** on a Mac with Apple silicon, in a standard account of its own (M5_PLAN.md, section 4).
+First ask `doctor` what is missing. It prints the commands that install both programs and log them in, and it uses nothing of your plan:
+
+```bash
+uv run --locked python -m agent_room doctor
+```
+
+Then switch them on, for this one run:
+
+```bash
+uv run --locked python -m agent_room --live
+```
+
+On the page, add an account for each program under Accounts and approve it. Leave the CLI program and the settings directory empty: then
+it is what `doctor` has checked. "Failed to start (NotTheAcceptedProgram)" means that `doctor` has something to say.
 
 **Databases.** Agent Room has not been deployed, and V1 has one schema and no migrations. The hub
 creates its database in an empty directory and opens only a database with exactly that schema. A
@@ -47,7 +64,7 @@ old directory aside or point `AGENT_ROOM_HOME` at a new one (ARCHITECTURE §7).
 
 ## What a room changes for your own setup
 
-This counts once M5 switches the real programs on.
+This counts with `--live`.
 
 **If your own Claude or Codex settings already allow something, an agent does it without asking you,** in every room, also in
 `read-only`. Three settings of Claude's do that in a way that is easy to miss. With `autoMemoryDirectory` it writes notes for later
@@ -150,6 +167,10 @@ uv run --locked python -m unittest -v tests.m5_fixes
 ```
 
 ```bash
+uv run --locked --group ui python -m unittest -v tests.m5_live
+```
+
+```bash
 uv run --locked python -m tests.superseded
 ```
 
@@ -186,7 +207,7 @@ kept exactly as they were written. The third, fifth and seventh cover what the t
 changed beyond those. The eighth covers F1 of the functional verification (M1_FOLLOWUP.md). The
 four M2 suites cover the live-connection gate, the CLI process and JSON-RPC client, each adapter
 against its simulated CLI, and the hub end to end with simulated Claude and Codex (M2_IMPLEMENTATION.md).
-`tests.m3_ui` and `tests.m4_ui` drive the page in a headless Chromium. They are the only suites that need the `ui` group, and
+`tests.m3_ui`, `tests.m4_ui` and `tests.m5_live` drive the page in a headless Chromium. They are the only suites that need the `ui` group, and
 Playwright's browser once: `uv run --locked --group ui playwright install chromium`.
 `tests.m4_verify` and `tests.m4_ui` need `git`, and use only repositories that they make in temporary folders.
 
@@ -196,7 +217,8 @@ and `tests.audit_m1_round2` reports 8, by design. `tests.superseded` names each 
 test that replaces it, runs the three independent suites, and exits 0 only if exactly those ten do
 not pass.
 
-`tests.m5_fixes` has a test for each row of M5_FIXES_PLAN.md.
+`tests.m5_fixes` has a test for each row of M5_FIXES_PLAN.md. `tests.m5_live` tests `doctor` and `--live`, with simulated programs in the
+place of the real ones.
 
 The five commands that end in `_mutations` change one fragment of the source in memory at a time and report which suite
 notices. `tests.remediation_mutations` runs every case against the thirteen M1 and M2 suites, which takes

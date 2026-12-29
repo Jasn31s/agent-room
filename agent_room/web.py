@@ -223,7 +223,7 @@ class Ui:
         cards = {int(c) for c in query.get("cards", "").split(",") if c.isascii() and c.isdigit() and len(c) < 19}
         ids = ",".join(map(str, sorted(cards | self.hub.pending.keys())))  # whole numbers, checked above
         return {
-            "rooms": rooms, "room": room,
+            "live": self.hub.live, "rooms": rooms, "room": room,
             "profiles": rows("SELECT p.id, p.provider, p.name, p.config_dir, p.binary_path, l.provider IS NOT NULL AS locked "
                              "FROM profiles p LEFT JOIN provider_locks l ON l.profile_id=p.id ORDER BY p.provider, p.id"),
             "agents": [{**a, "launched": a["id"] in self.hub.launches} for a in rows(

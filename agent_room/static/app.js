@@ -236,6 +236,10 @@ function render(next) {
     was = "";
   }
   room = state.room ?? 0;
+  if (state.live) {
+    put($("simulated"), "The real Claude Code and Codex are on. They use your plan.");
+    put($("binary-help"), "Leave this and the settings directory empty, to use what doctor has checked.");
+  }
   renderCards(state.requests.filter((r) => r.waiting));
   renderRooms();
   renderAgents();
@@ -383,7 +387,7 @@ function renderForms() {
     const approve = button("Approve", () => act("lock_provider", { provider: p.provider, profile_name: p.name }, error),
       { ariaLabel: `Approve ${name}`, className: "line" });
     return h("li", { ariaLabel: name }, face(p.provider, null, "none"), h("b", {}, PROVIDER[p.provider]), h("span", {}, p.name),
-      h("span", { className: "approved" }, "Approved"), approve, h("code", {}, p.binary_path || "no CLI program set"), error);
+      h("span", { className: "approved" }, "Approved"), approve, h("code", {}, p.binary_path || (state.live ? "the program that doctor checks" : "no CLI program set")), error);
   }, (el, p) => {
     el.querySelector(".approved").hidden = !p.locked;
     el.querySelector("button").hidden = Boolean(p.locked);
