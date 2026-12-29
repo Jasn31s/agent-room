@@ -4,8 +4,9 @@ Status: all five steps of [M4_PLAN.md](M4_PLAN.md) are built on branch `claude/i
 - **Steps 1 to 4**, the hub part: Codex accepted them at `3166b0b` (`M4_REVERIFICATION_2.md` on `audit/m4-independent`). Two bugs
   that showed on your Mac after that are fixed at `f4e2986`: see "Two bugs on a Mac". Between Codex's look at `7621780` and `3166b0b`
   the production code changed in three places, each by your decision (see "word by word").
-- **Step 5**, the page (AC-22), is built at `f9b1520` on the accepted redesign, `ce7349a`: see "Step 5: the page". It changes
-  `agent_room/web.py` and `agent_room/static` only. Nobody but the author has reviewed it yet.
+- **Step 5**, the page (AC-22), is built on the accepted redesign, `ce7349a`: see "Step 5: the page".
+- Codex looked at all of it at `27cf93d` and put it on HOLD with three points (`M4_REVERIFICATION_3.md` on `audit/m4-independent`). All
+  three are closed: see "Codex's three points at `27cf93d`".
 
 **Live provider execution stays disabled:** M4 does not touch the M2 gate.
 
@@ -21,13 +22,14 @@ Status: all five steps of [M4_PLAN.md](M4_PLAN.md) are built on branch `claude/i
 | `agent_room/adapters/__init__.py`, `process.py` | A CLI works in its agent's worktree, and its process checks that it is there before the CLI runs |
 | `agent_room/web.py` | The page's actions `set_commands`, `verify` and `cancel_run`; in its state, each room's commands and runs and each agent's branch |
 | `agent_room/static/` | The page: see "Step 5: the page" |
-| `tests/m4_verify.py`, `tests/m4_child.py`, `tests/m4_mutations.py` | 73 tests named after their criterion, a hub to be killed, 462 mutation cases |
+| `tests/m4_verify.py`, `tests/m4_child.py`, `tests/m4_mutations.py` | 74 tests named after their criterion, a hub to be killed, 478 mutation cases |
 | `tests/m4_ui.py` (new) | 19 tests for the page. They need the `ui` group and Playwright's browser, as `tests.m3_ui` does |
 
 ## What differs from the approved plan
 
 Four review rounds changed how it works. M4_PLAN.md section 3 describes what was built. The criteria are unchanged, but for
-what you added to AC-7 (refs that start with `-`) and AC-9 (a process that outlives its run).
+what you added to AC-7 (refs that start with `-`), AC-9 (a process that outlives its run) and AC-22 (a click is for the commands that
+the page showed).
 
 1. **The hub's git does not read the project's config at all**, and only reads through what agents can write to. The plan
    closed two ways to have it run a program, and there were more. The hub makes by itself what `git worktree add` would make.
@@ -250,8 +252,8 @@ Found on the way and tried. None of it has changed.
 
 ## Two bugs on a Mac
 
-After Codex had accepted M4, two AC-9 tests that pass on Linux failed on your Mac. Both bugs are fixed at `f4e2986`. **The fixes have
-not run on a Mac yet.**
+After Codex had accepted M4, two AC-9 tests that pass on Linux failed on your Mac. Both bugs are fixed at `f4e2986`, and all 73 tests
+of that time passed on your Mac at `6315aa6`, as `M4_REVERIFICATION_3.md` records.
 
 1. **`/private.` in the output.** Where the home is reached through a link, the run's folder has two paths, and on a Mac one is the end of
    the other: `/var/...` and `/private/var/...`. They were replaced in the order of a set, which is random. Now the longer one goes
@@ -273,17 +275,18 @@ empty one goes, and one with a file in it stays.
 ## Step 5: the page
 
 The redesign (`ce7349a`) is merged at `06aadc2`. Only README.md conflicted: both lines are kept. The merge alone passed `tests.m3_ui`,
-96 of 96. The hub, the schema and the adapters have no change since `f4e2986`, and step 5 leaves the content policy as it is.
+96 of 96. Step 5 changes `agent_room/web.py` and `agent_room/static`, and, since Codex's look, one check in the hub's `verify`. The
+schema, the adapters and the content policy stay as they were.
 
 | Section 6 | On the page | Proven by, in `tests/m4_ui.py` |
 |---|---|---|
 | 1. The two commands | Two optional fields under "New room". Later: Tests, "Change the commands". If the hub refuses one, what was typed stays, also when the room itself has been made by then | `the_commands_are_given_with_a_room_and_changed_later`, `a_refused_command_is_said_and_can_be_put_right` |
-| 2. Verify | Tests: an agent's branch, sent as `refs/heads/…`, or "Another commit". The commands stand right above the button "Run the tests", with hidden characters spelled out, and that they run as you and outside any sandbox | `a_click_tests_an_agents_branch_or_a_commit`, `a_click_tests_what_was_chosen_when_it_was_made`, `a_room_without_a_repository_says_so`, `without_a_room_there_are_no_tests` |
+| 2. Verify | Tests: an agent's branch, sent as `refs/heads/…`, or "Another commit". The commands stand right above the button "Run the tests", with hidden characters spelled out, and that they run as you and outside any sandbox. The click is for these commands: if the room has others by then, nothing runs, and the page shows those | `a_click_tests_an_agents_branch_or_a_commit`, `a_click_approves_the_commands_that_the_page_shows`, `a_click_tests_what_was_chosen_when_it_was_made`, `a_room_without_a_repository_says_so`, `without_a_room_there_are_no_tests` |
 | 3. Cancel | On each run in the list that waits, is queued or is running | `what_has_not_ended_can_be_cancelled`, `a_run_whose_end_could_not_be_stored_can_be_cleared` |
 | 4. A result | One line, in the conversation and in the list of runs, told from the run that belongs to the message. It opens to the commit, the commands, the time it took and the output | `every_ending_is_told_in_words`, `the_verdict_is_the_runs_and_its_output_is_text`, `the_last_twenty_runs_are_listed_and_each_message_has_its_own` |
 | 5. A `verify` request | Both warnings, above its buttons. The last choice reads "everywhere, only to deny", and with it "Allow" is off | `a_request_says_what_an_allow_means`, `the_page_cannot_allow_everywhere` |
 | 6. Where an agent works | A line in its open row: its branch, or that it shares the project folder | `each_agent_says_where_it_works` |
-| `web.py` | A `verify` that names an agent gets a 400 and stores nothing | `a_verify_action_that_names_an_agent_is_refused` |
+| `web.py` | A `verify` that names an agent, or without the commands that were shown, gets a 400 and stores nothing | `a_verify_action_that_names_an_agent_is_refused` |
 
 Three more tests cover the look and the keyboard: contrast and fit in dark and light at three sizes, a name for every control, and
 the way from no command to a cancelled run without a mouse.
@@ -312,6 +315,22 @@ What the plan left open, and how it is now:
 Screenshots in dark and light at 1440×900 and 1024×768 are in [design/screenshots](design/screenshots) (`results`, `tests`,
 `verify-request`, `new-room`). They show a real hub and real runs. Only the project's path was set by hand.
 
+## Codex's three points at `27cf93d`
+
+1. **A case that depended on the umask.** A9bs makes a folder 0700, and with `umask 0077` it was that already. The folder has a mode of its
+   own now. No other case depends on the umask, but one depended on luck, and is corrected: see "The umask" below.
+2. **The clean-up could change a mode outside.** If a folder was swapped for a link between the look at it and the change of its mode, what
+   the link led to became 0700. Its contents were safe, and this takes a process that outlived a run and swaps folders on purpose. Now a
+   folder is opened first, not through a link, and changed through its own descriptor. Only one that nobody can read is changed by its
+   name, without following a link. If it is a link by then, the log says so, and the rest goes. The test swaps a folder at three moments,
+   inside a run's folder and at its top, and looks at the outside folder's own mode as well.
+3. **A click named no commands.** The page now sends the two that it shows. The hub compares them where it records the run, after git has
+   looked the commit up, so that nothing can change in between. If they differ, nothing runs, and the page reads the new ones at once
+   and shows them above the button. A request without them is refused.
+
+The report also shows that my count was wrong: `tests.m4_ui` had 18 tests and not 19. A helper called `tests()` was counted as one. It has
+another name now, and with the new test there are 19.
+
 ## Every edit to an accepted test
 
 Of the tests from before M4 these four files, as M4_PLAN.md section 4 lists them, and no other:
@@ -334,27 +353,52 @@ And of M4's own tests, after Codex had accepted them, these two in `tests/m4_ver
 
 Three tests are new, and none has been taken out.
 
+For Codex's three points, again in `tests/m4_verify.py`:
+
+| Test | Edit | Why |
+|---|---|---|
+| `test_ac9_a_folder_that_becomes_a_link_while_it_is_deleted_is_not_followed` | Six swaps instead of one: at three moments, inside a run's folder and at its top. After each it also looks at the outside folder's own mode, which is 0755 whatever the umask is. It counts the open files | Point 2 |
+| `test_ac9_what_cannot_be_deleted_says_at_which_step` | The step "making a folder writable" is made to fail at `fchmod`, which is what it calls now, and not at `chmod` | Point 2 |
+| `test_ac3_the_verifier_can_delete_two_things_only` | Its list has one more folder that is opened, not through a link | Point 2 |
+| `test_ac9_a_link_or_a_read_only_folder_in_its_place_is_dealt_with` | The folder inside the outside one gets the mode 0755 | Point 1 |
+| `while_git_looks()`, a helper of three tests | It can ask for the human as well, with the commands that were shown | For the new test of point 3 |
+
+One test is new, `test_ac7_the_human_approves_the_commands_that_were_shown_and_no_others`.
+
 ## Acceptance criteria
 
-Runtime: Linux x86-64, CPython 3.12.13, SQLite 3.53.1, git 2.43.0, as root. The 73 tests of M4 also pass with git 2.56.1 as UID 1000,
-and each case for AC-5, AC-7, AC-9 and AC-15 is noticed there as well (tried at `47c9fc9`; the ones for
-process groups at `ab3febb`, and the ones for the Mac at `f4e2986`).
+Runtime: Linux x86-64, CPython 3.12.13, SQLite 3.53.1, git 2.43.0, Chromium 159, as root. `tests.m3_ui`, `tests.m4_ui`
+and `tests.m4_verify` ran on a clean clone of `8af139d` with `umask 0022` and again with `umask 0077`, and gave the same. The last two
+also pass as UID 1000 with umask 0077 and git 2.56.1. After that only two tests of the page changed, a line each (`3e916f8`): with them
+`tests.m4_ui` passed eight times in a row, four times with each mask.
 
 | # | Proven by | Result |
 |---|---|---|
-| AC-1 to AC-19 | `tests.m4_verify` | 73 run, 73 passed |
+| AC-1 to AC-19 | `tests.m4_verify` | 74 run, 74 passed |
 | AC-20 | The thirteen M1 and M2 suites; `tests.m3_ui`; `tests.superseded`; `tests.audit_mutations` | 313 run, 303 passed, exactly the 10 superseded errors; 96 of 96, unedited since the redesign; both programs exit 0 |
-| AC-21 | `MUTATION_JOBS=6 … -m tests.m4_mutations` | 392 of 392 noticed at `ab3febb` in one run, each by a completed suite: 383 cases of M4's own and the nine existing ones. The 14 unmutated suites pass; every fragment matches exactly once. One case (A9ah) was corrected after it, at `0220d11`, and noticed there in a run of its own with a clean control. At `f4e2986`, 62 of 62 noticed, with a clean control: the 9 new cases, the 15 that the fixes for the Mac changed, and 38 more that use the changed functions or a changed test. At `9cec9f7`, 70 of 70 for AC-22: see below |
-| AC-22 | `tests.m4_ui`, in Chromium 159 | 19 run, 19 passed; also as UID 1000 with git 2.56.1 |
+| AC-21 | `tests.m4_mutations` | Every case was noticed by a completed suite, with a clean control. All 487 were noticed with umask 0077 as well. When each one ran is below |
+| AC-22 | `tests.m4_ui` | 19 run, 19 passed |
 
-These are the results with the page. Every suite ran on the code of `f9b1520`, and nothing in `agent_room/` has changed since;
-`tests.m4_ui` and the cases for AC-22 ran at `9cec9f7`, which only adds tests and cases.
+**When the cases ran.** The method is the same each time: the whole suite for each case, and the unmutated suite first.
+- `ab3febb`: all that M4 had then, 383, and the nine existing ones, in one run. A9ah was corrected after it, at `0220d11`, and noticed there.
+- `f4e2986`: 62 of 62. The 9 new ones for the Mac, the 15 that those fixes changed, and 38 more that use the changed functions or a changed test.
+- `9cec9f7`: 70 of 70 for AC-22 (A22a to A22br). Each undoes one thing that step 5 added, in `app.js`, `web.py`, `index.html` or
+  `app.css`. For them the runner can hand the browser a changed file, and it counts a Playwright timeout as a wait.
+- `8af139d`: 25 of 25 for Codex's three points, with umask 0022 and again with 0077. These are A9bs, 16 new ones and the 8 that the changes
+  made necessary to adapt.
+- `3e916f8`: A22bl, A22u and A22bd, whose tests were corrected (next paragraph), with both masks.
+- As UID 1000 with git 2.56.1, each case for AC-5, AC-7, AC-9 and AC-15 was noticed as well (at `47c9fc9`, `ab3febb` and `f4e2986`). At
+  `8af139d`, `(umask 0077 && python -m tests.m4_mutations A9bs)`, the command in Codex's report, detects the case there and exits 0.
 
-**The 70 cases for AC-22** (A22a to A22br) each undo one thing that step 5 added, in `app.js`, `web.py`, `index.html` or `app.css`.
-For them the runner can now hand the browser a changed file, and it counts a Playwright timeout as a wait. Each was noticed by
-`tests.m4_ui`, with a clean control, and by an assertion about what it undoes. The other 392 were not run again: no file that they
-change and no test that notices them has changed since they were. Nor were M3's 16: their fragments still match, and the tests that
-notice them are unedited.
+**The umask.** At `8af139d` every case also ran with umask 0077: M4's own 478 against the tests that had noticed them with 0022, and the
+nine existing ones against their suites. None depends on the umask. (A18a and A18d leave processes running, and most of the tests that
+notice them do so only for that reason. So these two ran against the whole suite.) But this check found a case that depended on luck:
+A22bl, a "Tests" button in a hub without a room. Its test looked before the page had read anything, and the case was noticed about half
+the time, whatever the umask. The test waits now, and the case was noticed 12 times out of 12. All 74 cases of the page then ran three
+more times, and each was noticed every time. In these runs the test for the keyboard failed once without any case: it could open the
+dialog before the agent had its branch. It waits for that now, as the others did already.
+
+M3's 16 cases were not run again: their fragments still match, and the tests that notice them are unedited.
 
 In every case for AC-5, AC-7, AC-9 and AC-15 an assertion about it fails (for A7m and A9bq it is the hub's own error). In the big
 run that was not yet true of A9ah: it kept the lock of the first test's hub, so it broke by itself, and AC-9's test noticed it by a
@@ -397,8 +441,11 @@ The nine existing cases:
 - The page: tried in Chromium only. What the tested code printed is redacted by the hub's patterns for credentials, as everywhere: a
   secret that they do not know is shown.
 - A click on "Run the tests" for a branch tests the commit that it is on when the hub looks, not when the list was drawn. The run names it.
-- macOS: two of M4's tests failed on your Mac, and the fixes have not run there yet. Nor has `tests.m4_ui`. File names that differ only in case are the same
-  file there. Git has had holes there, and one reviewer named it as the likeliest place for another. Each command that M4's tests run
-  exists there, except `setpriv`, which one test needs when it is run as root.
+- macOS: `tests.m4_verify` passed on your Mac at `6315aa6`. What is newer has not run there, as far as I know: the change of a folder's
+  mode in the clean-up (point 2 above), and `tests.m4_ui`. File names that differ only in case are the same file there. Git has had holes there, and one
+  reviewer named it as the likeliest place for another. Each command that M4's tests run exists there, except `setpriv`, which one test
+  needs when it is run as root.
+- On Linux, a folder that a run leaves and that nobody can read is deleted only with glibc 2.32 (2020) or newer: older ones cannot change
+  the mode of a folder by its name without following a link. It stays then, and the log says so. Read-only folders are not affected.
 - Not tested: real CLIs, git other than 2.43.0 and 2.56.1, Git LFS, submodules, and writing to a really full disk (that was
   simulated; deleting on one was tried).

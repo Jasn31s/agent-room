@@ -610,7 +610,7 @@ class Tests(UiCase):
                 await self.page.keyboard.press("Tab")
             self.fail("not reached with Tab")
 
-        await expect(self.agent_box("ann")).to_be_visible()
+        await expect(self.page.locator("#branches label")).to_have_count(1)  # what is chosen does not change while the dialog is open
         await to(self.page.locator("#open-tests"), "Enter")
         await to(self.page.get_by_role("form", name="Commands", exact=True).get_by_label("Test command"), "End")
         await self.page.keyboard.type(NAP)
