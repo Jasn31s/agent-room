@@ -165,7 +165,11 @@ What the hub relies on, and every adapter must honour:
   record of.
 - **`ask`** is how an adapter whose CLI sends approvals over its own protocol (Codex,
   Antigravity) reaches the broker. Like `emit` it is bound to the launch: a launch that has been
-  stopped or replaced is answered with a deny, never on its successor's behalf.
+  stopped or replaced is answered with a deny, never on its successor's behalf. If one answer to the CLI needs several
+  yeses, the adapter hands over a list, `held`: each yes adds a check to it, and the adapter makes all of them just before
+  it answers (§9).
+- **`interrupt`** returns only once the CLI has confirmed it. If it does not, the human is told, also when the turn is
+  over by then: that a turn has ended does not show that its commands have.
 - The hub does not depend on an adapter honouring these rules. A `start` or `send` that ignores
   its cancellation is waited for only briefly before `stop` is called, and a start that swallowed
   its caller's cancellation never goes live.
@@ -221,7 +225,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | Send a turn | Write `{"type":"user","message":{"role":"user","content":"…"},"parent_tool_use_id":null,"uuid":"…","client_composed":true}` to stdin. The last field keeps an `@path` in it text; else that file would be opened, unasked. |
 | Join a running turn | Same line with `"priority":"next"`; `"later"` waits for the turn to end; `"now"` interrupts. |
 | Delivery ack | `command_lifecycle` with the message's `uuid`: `queued` within 30 seconds, then `started`, however long that takes. The replay counts too, but it comes only with the model's first words. The hub shows the agent as running and marks the delivery then, in the first turn not before it has noted the conversation. |
-| Turn begins | `system`/`init`. It names the permission mode again; another than at the start is a violation (§9). The first one is when the hub notes the conversation: Claude Code keeps none that had no message. |
+| Turn begins | `system`/`init`. It names the permission mode again; another than at the start is a violation (§9). The first one is when the hub notes the conversation: Claude Code keeps none that had no message. If that line is lost (a line above 1 MB is dropped) or names no id that the hub can keep, it notes the one that it gave Claude Code at the start, with the first words or at the end of the turn. |
 | Turn finished | The `result` message; `system`/`session_state_changed` with `state:"idle"` where emitted. |
 | Conversation gone | `result` with `startup_failure_reason: "resume_target_not_found"`. That start fails and says so, and the next one begins a new conversation. |
 | Questions to its host | A `control_request` from the CLI: network for a sandboxed command, or an answer for a tool server. It gets a no at once, beside the reading of the CLI's lines, and is recorded (§9). |
@@ -288,9 +292,9 @@ codex app-server -c 'projects={"<folder>"={trust_level="untrusted"},…}'      t
 
 | Need | Mechanism |
 |---|---|
-| Turn finished | `turn/completed` (`turn.status`: `completed` / `interrupted` / `failed`), `thread/status/changed` → `idle`. The `turn.error.message` of a failed one is posted: an expired login, a used-up plan. |
+| Turn finished | `turn/completed` (`turn.status`: `completed` / `interrupted` / `failed`), `thread/status/changed` → `idle`. The `turn.error.message` of a failed one is posted, as a message of its own: an expired login, a used-up plan. |
 | Words during a turn | An `agentMessage` with `delivery: "async"` is a question or a notice for the human. It is posted at once. |
-| Conversation | Noted with the answer to its first `turn/start`: Codex keeps none without a turn. If it is gone (`no rollout found`), that start fails and says so, and the next one begins a new one. |
+| Conversation | Noted with the answer to its first `turn/start`: Codex keeps none without a turn. If it is gone (error -32600, `no rollout found for thread id <that id>`), that start fails and says so, and the next one begins a new one. No other error makes the hub forget it. |
 | Approvals | Server → client requests, answered by the hub (§9): `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `mcpServer/elicitation/request`. |
 | Reasoning | `reasoning` items carry `summary: string[]`; `item/reasoning/summaryTextDelta` streams them. The raw `content` field is never stored. |
 | Rate limits | `account/rateLimits/updated`; login state from `account/read`. |
@@ -312,12 +316,15 @@ Points that are easy to get wrong:
 - **A project is never trusted.** In `workspace-write` Codex marks a folder as trusted by itself, in the user's own `config.toml`, and
   then starts the tool servers that the project's `.codex/config.toml` names. It judges each folder from the repository's root down by
   itself, by its real path. The mark has to be on the command line: in `thread/start` it comes too late, and in the form with dots
-  (`-c projects."…".trust_level=…`) it does nothing. `AGENTS.md` is then not loaded either: the briefing says to read it.
+  (`-c projects."…".trust_level=…`) it does nothing. `AGENTS.md` is then not loaded either: the briefing says to read it. In a very
+  deep folder the marks are more than the computer takes on a command line (128 KB on Linux): that start is refused, in words.
 - **Switched off in a room:** the connectors of the user's ChatGPT account (a tool that says it only reads does not ask), goals (Codex
   goes on for ever, also after a restart), helpers (they go on after an interrupt; `agents` and `multi_agent_v2` each bring them), and
   the live web (`cached` is OpenAI's own copy).
 - **An edit is asked file by file,** with the kind of change and its text. A file that moves has two places, and both are judged. Codex
-  does not say that a new or moved file takes the place of one that is there. The hub looks, and calls that `replace`.
+  does not say that a new or moved file takes the place of one that is there. The hub looks, and calls that `replace`. An edit gets
+  one answer for all of its files, after the last yes, and every yes in it has to hold at that moment (§9). One that leaves out what
+  happens to a file, or the text, is refused, and nobody is asked.
 - **A request has labels** that differ each time it is made: `startedAtMs`, `proposedExecpolicyAmendment`, `availableDecisions`. They
   are no part of what a command is, or no remembered answer would ever hold.
 - **`codex mcp-server` no longer exists**, and `codex exec` has no approval channel. The
@@ -671,7 +678,7 @@ when the first database that must survive exists.`
 ```sql
 profiles(id, provider, name, config_dir, binary_path, created_at,  UNIQUE(provider, name))
 provider_locks(provider PRIMARY KEY, profile_id, locked_at)   -- the one authorized account
-rooms(id, name, project_path, repository,        -- whether it had a .git when the room was made (§11)
+rooms(id, name, project_path, repository,        -- an absolute path, and whether it had a .git; both from when the room was made (§11)
       test_command, setup_command,
       auto_turn_budget, auto_turns_left, paused, created_at)   -- budget 1..1000, by CHECK
 agents(id, room_id, profile_id, name, kind,      -- spawned | attached
@@ -1049,7 +1056,9 @@ register, receive a turn or overwrite a later one, however late its startup comp
   call is judged on the input the agent sent, kept in memory while the request waits; nothing of
   it is read back from storage to decide. A rule the human chose to remember is their standing
   decision: it is stored with the decision and stays, also when that one answer could not be
-  handed over. A deny that was added later still overrides it, like any allow rule.
+  handed over. A deny that was added later still overrides it, like any allow rule. Where one answer
+  needs several allows, as for an edit of several files, each of them is judged again when it goes out,
+  and one that came from a rule counts only while that rule is in force.
 - **Only classified actions are considered.** The broker knows a small set of action types and
   the field that identifies each:
 
@@ -1083,7 +1092,8 @@ register, receive a turn or overwrite a later one, however late its startup comp
   it ([M4_PLAN.md](M4_PLAN.md) §1 compares the options). The path that a file tool is given is also judged by where it
   leads from the agent's folder, through `..` or a symbolic link. If a link takes it elsewhere, the request says so (`leads to`):
   a project can bring a link to any place, and its name in the project would be all that the human sees. An allow does not
-  count if the path leads to another place by then. In a room on a closed folder itself the human decides.
+  count if the path leads to another place by then, or if a file has appeared there or gone. In a room on a closed folder
+  itself the human decides.
   `shortcut: a path only. A search pattern, a search of a folder above the home and a relative path in a command are not
   caught; the last is the provider's sandbox's job.`
 - **The room's own tools are judged where they act.** A call to `send_message`, `read_messages`

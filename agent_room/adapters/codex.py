@@ -1,5 +1,6 @@
 """Codex: one `codex app-server` per agent, JSON-RPC 2.0 over stdio (ARCHITECTURE §3.2)."""
 import asyncio
+import errno
 import hashlib
 import json
 import logging
@@ -9,6 +10,7 @@ import sys
 from pathlib import Path
 
 from ..server import ROOM_INSTRUCTIONS
+from ..verify import GitError
 from . import GONE, child_env, loopback
 from .jsonrpc import JsonRpc, RpcError
 from .process import Child, NotRunning
@@ -30,6 +32,13 @@ def untrusted(cwd):
     judges each by itself. On the command line, because it reads some of them before the first call."""
     real = Path(cwd).resolve()
     return "projects={" + ",".join(json.dumps(str(p), ensure_ascii=False) + '={trust_level="untrusted"}' for p in (real, *real.parents)) + "}"
+
+
+def _whole(change):
+    """Whether an edit says all that the human has to see of a file: which one, what happens to it, and the text."""
+    kind = change.get("kind") if isinstance(change, dict) else None
+    return isinstance(kind, dict) and kind.get("type") in ("add", "delete", "update") \
+        and isinstance(change.get("path"), str) and isinstance(change.get("diff"), str)
 
 
 def classify(item_type):
@@ -62,7 +71,13 @@ class CodexAdapter:
         self.child = Child([sys.executable, self.binary, "app-server", "-c", untrusted(self.cwd)],
                            child_env("codex", self.run, self.config_dir, token), self.cwd, self._message, self._exited)
         self.rpc = JsonRpc(self.child.send, self._request, self._notification)
-        await self.child.start()
+        try:
+            await self.child.start()
+        except OSError as e:
+            if e.errno != errno.E2BIG:
+                raise
+            raise GitError("its folder is too deep: Codex has to be told every folder above it, and this computer does not take a "
+                           "command that long. Use a project with a shorter path.") from None  # leaving one out would let it obey the project
         hello = await self._call("initialize", {"clientInfo": {"name": "agent-room", "version": "0.1.0"},
                                                "capabilities": {"experimentalApi": True}})  # interrupt() needs it
         await self.rpc.notify("initialized")
@@ -81,7 +96,7 @@ class CodexAdapter:
             thread = await (self._call("thread/resume", {"threadId": resume_id, "excludeTurns": True, **policy}) if resume_id
                             else self._call("thread/start", policy))
         except RpcError as e:
-            if "no rollout found" in e.message:
+            if (e.code, e.message) == (-32600, f"no rollout found for thread id {resume_id}"):  # any other error may pass
                 await emit({"type": "session", "session_id": None})
                 await emit({"type": "exit", "detail": GONE})
             raise
@@ -131,8 +146,12 @@ class CodexAdapter:
     async def interrupt(self):
         if not self.turn_id:  # turn/start not answered yet, or no turn running: say so rather than drop it
             raise RuntimeError("no turn to interrupt: Codex has not named a running turn")
-        await asyncio.wait_for(self.rpc.call("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id}),
-                               self.ACK_TIMEOUT)
+        try:
+            await asyncio.wait_for(self.rpc.call("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id}),
+                                   self.ACK_TIMEOUT)
+        except RpcError:
+            if self.turn_id:
+                raise  # else it has just ended by itself, and what it had started is still to be ended
         await asyncio.wait_for(self.rpc.call("thread/backgroundTerminals/clean", {"threadId": self.thread_id}),
                                self.ACK_TIMEOUT)  # the turn is over, and what it had started would go on
 
@@ -175,7 +194,9 @@ class CodexAdapter:
             if self.turn_id and done == self.turn_id:
                 error = params["turn"].get("error")
                 if isinstance(error, dict) and isinstance(error.get("message"), str):  # an expired login, a used-up plan
-                    self.reply = "\n\n".join(filter(None, [self.reply, f"(Codex could not finish this turn: {error['message']})"]))
+                    if self.reply:  # a message of its own: a long one is cut at its end, and would take the failure with it
+                        await self.emit({"type": "text", "text": self.reply})
+                    self.reply = f"(Codex could not finish this turn: {error['message']})"
                 await self._end(done)
         elif self.turn_id and params.get("turnId") == self.turn_id:
             await self._completed(params["item"] if isinstance(params.get("item"), dict) else {})
@@ -226,15 +247,17 @@ class CodexAdapter:
             return {"decision": "accept" if allowed else "decline"}
         if method == "item/fileChange/requestApproval":
             changes = self.items.get(params.get("itemId"), {}).get("changes")
-            changes = [c for c in changes if isinstance(c, dict)] if isinstance(changes, list) else []
-            allowed = bool(changes)  # a change whose files are unknown is not approved
+            changes = changes if isinstance(changes, list) and all(map(_whole, changes)) else []
+            allowed = bool(changes)  # an edit that leaves something out is not approved, and nobody is asked
+            held = []  # there is one answer for all the files, after the last yes: so each has to hold then
             for c in changes:
-                kind = c["kind"] if isinstance(c.get("kind"), dict) else {}
+                kind = c["kind"]
                 for path in (c.get("path"), *filter(None, [kind.get("move_path")])):  # a file that moves has two places
                     change, new = kind.get("type"), kind.get("type") == "add" or path == kind.get("move_path")
                     if new and isinstance(path, str) and os.path.lexists(os.path.join(self.cwd, path)):
                         change = "replace"  # Codex does not say that a file is there already, and that its text is lost
-                    allowed = allowed and await self._ask("fileChange", {"path": path, "change": change, "diff": c.get("diff")})
+                    allowed = allowed and await self._ask("fileChange", {"path": path, "change": change, "diff": c.get("diff")}, held)
+            allowed = allowed and not any(outdated() for outdated in held)
             return {"decision": "accept" if allowed else "decline"}
         if method == "item/permissions/requestApproval":  # never granted in V1 (§9): recorded, then an empty grant
             await self._ask(method, {k: v for k, v in params.items() if k not in IDS})
@@ -246,6 +269,6 @@ class CodexAdapter:
             return {"action": "accept" if allowed else "decline"}
         raise RpcError(-32601, "not supported by Agent Room")
 
-    async def _ask(self, tool, tool_input):
-        allowed, _ = await self.ask(tool, tool_input)
+    async def _ask(self, tool, tool_input, held=None):
+        allowed, _ = await self.ask(tool, tool_input, held=held)
         return allowed is True  # nothing but an explicit True is an allow

@@ -14,6 +14,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from ..hub import ACTIONS
+from ..sanitize import persistable
 from ..server import ROOM_INSTRUCTIONS
 from ..verify import _git_dirs
 from . import GONE, child_env, loopback
@@ -97,7 +98,7 @@ class ClaudeAdapter:
         mcp.write_text(json.dumps({"mcpServers": {name: {
             "type": "http", "url": f"{base_url}/mcp/{name}", "headers": {"Authorization": "Bearer ${AGENT_ROOM_TOKEN}"}, **MCP[name]}
             for name in ("room", "gate")}}))
-        session = resume_id or str(uuid.uuid4())
+        self.session = session = resume_id or str(uuid.uuid4())
         closed = self.run.parents[1], self.config_dir or self.run / "config"  # Agent Room's own folder and the account's
         here = Path(self.cwd).resolve()
         git = _git_dirs(self.repository)[1] if self.repository else here / ".git"  # what all worktrees share. A folder without one gets none
@@ -196,15 +197,15 @@ class ClaudeAdapter:
         elif kind == "user" and message.get("uuid") in self.sent:  # its replay, which comes only with the model's first words
             for event in self.sent[message["uuid"]]:
                 event.set()
+            if not self.noted.is_set():  # the first line of the turn was lost
+                await self._note(message)
         elif kind == "user":
             await self._results(message)
         elif kind == "system" and message.get("subtype") == "init":  # each turn begins with it
             if message.get("permissionMode") != REPORTED[PERMISSION_MODE[self.mode]]:
                 await self.emit({"type": "violation", "detail": "the CLI reported another permission mode than at its start"})
             await self.emit({"type": "state", "state": "running"})  # also a turn for a message that had to wait
-            if isinstance(message.get("session_id"), str):
-                await self.emit({"type": "session", "session_id": message["session_id"]})  # kept from now on: it can be resumed
-                self.noted.set()
+            await self._note(message)
         elif kind == "system" and message.get("subtype") == "session_state_changed":
             if message.get("state") == "idle":
                 await self.emit({"type": "state", "state": "idle"})
@@ -212,6 +213,8 @@ class ClaudeAdapter:
             await self.emit({"type": "session", "session_id": None})
             await self.emit({"type": "exit", "detail": GONE})
         elif kind == "result":
+            if not self.noted.is_set() and any(begun.is_set() for _, begun in self.sent.values()):  # and the replay was lost too
+                await self._note(message)
             await self.emit({"type": "raw", "event": message})  # its usage
             if isinstance(message.get("result"), str):
                 await self.emit({"type": "text", "text": message["result"]})
@@ -224,6 +227,13 @@ class ClaudeAdapter:
                         self.tool_uses[block.get("id")] = block.get("name")
             # thinking blocks are never stored; only summaries and usage are kept of a raw event (§7)
             await self.emit({"type": "raw", "event": message})
+
+    async def _note(self, message):
+        """The hub keeps the id of the conversation from now on: it can be resumed. If Claude names none that the hub can keep, that is
+        the one it was started with. Else the next start would know nothing of this conversation."""
+        event = {"type": "session", "session_id": message.get("session_id") or self.session}
+        await self.emit(event if persistable(event) else {**event, "session_id": self.session})
+        self.noted.set()
 
     async def _refuse(self, request_id, request):
         """What the CLI asks its host: network for a command in its sandbox, an answer for a tool server. Nobody answers that here, and it

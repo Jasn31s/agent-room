@@ -38,8 +38,12 @@ MOVES = '(c.get("path"), *filter(None, [kind.get("move_path")]))'
 SANDBOX = '"sandbox": json.dumps(thread.get("sandbox"), sort_keys=True)}'
 FAILED = 'if isinstance(error, dict) and isinstance(error.get("message"), str):'
 CLEAN = 'await asyncio.wait_for(self.rpc.call("thread/backgroundTerminals/clean", {"threadId": self.thread_id}),\n                               self.ACK_TIMEOUT)'
-INTERRUPT = ('await asyncio.wait_for(self.rpc.call("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id}),\n'
-             "                               self.ACK_TIMEOUT)")
+INTERRUPT = """try:
+            await asyncio.wait_for(self.rpc.call("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id}),
+                                   self.ACK_TIMEOUT)
+        except RpcError:
+            if self.turn_id:
+                raise  # else it has just ended by itself, and what it had started is still to be ended"""
 
 
 def once(change):
@@ -55,7 +59,8 @@ def unless(where, change):
 NO_QUESTION = 's | {"permissions": {**s["permissions"], "ask": []}}'
 VISITORS = '{k: v for k, v in s.items() if k != "crossSessionInbound"}'
 NO_SANDBOX = 's | ({"sandbox": {}} if mode != "workspace" else {})'
-KEPT = 'await self.emit({"type": "session", "session_id": message["session_id"]})'
+KEPT = 'await self.emit(event if persistable(event) else {**event, "session_id": self.session})'
+GONE = 'if (e.code, e.message) == (-32600, f"no rollout found for thread id {resume_id}"):'
 QUEUED = ("            async with asyncio.timeout(self.ACK_TIMEOUT):  # it says that at once\n"
           "                await self.child.send(line)\n                await queued.wait()\n")
 GAVE_UP = "        except TimeoutError:\n            pass\n"
@@ -107,12 +112,11 @@ CASES = [
     ("A3r", "adapters.codex", '"change": change, ', '"change": change if not self.finished else "update", '),  # from the second turn on
     ("A3s", "adapters.codex", '"diff": c.get("diff")}', '"diff": c.get("diff") if not self.finished else None}'),
     ("A3t", "adapters.codex", MOVES, MOVES.replace('kind.get("move_path")', 'kind.get("move_path") if not self.finished else None')),
-    ("A3u", "hub", "if len(set(places)) > 1:", "if False:"),  # the human sees only its name in the project
-    ("A3v", "hub", 'if not problem and action in ("file_change", "file_read") else []', 'if not problem and tool == "fileChange" else []'),
-    ("A3w", "hub", 'if not problem and action in ("file_change", "file_read") else []',
-     'if not problem and action == "file_change" and a["worktree_path"] else []'),
+    ("A3u", "hub", "if len(set(saw[:2])) > 1:", "if False:"),  # the human sees only its name in the project
+    ("A3v", "hub", 'if action in ("file_change", "file_read") else []', 'if tool == "fileChange" else []'),
+    ("A3w", "hub", 'if action in ("file_change", "file_read") else []', 'if action == "file_change" and a["worktree_path"] else []'),
     ("A3x", "hub", "if Path(path).is_relative_to(here):", "if False:"),  # in a room on a link, every file would lead elsewhere
-    ("A3y", "hub", "if places and places != self._leads(a, tool, tool_input) else None", "if False else None"),  # another place by now
+    ("A3y", "hub", "if saw != self._sees(*call) else None", "if False else None"),  # another place by now
     ("A4a", "adapters.claude", '"ask": ["WebFetch"]', '"ask": []'),
     ("A4b", "adapters.codex", '"web_search": "cached",', ""),
     ("A4c", "adapters.claude", '"ask": ["WebFetch"]', '"ask": ["WebFetch(domain:docs.python.org)"]'),
@@ -210,7 +214,7 @@ CASES = [
     ("B1q", "adapters.claude", CHECK, 'if message.get("permissionMode") not in (REPORTED[PERMISSION_MODE[self.mode]], "plan"):'),
     ("B1r", "adapters.claude", CHECK, 'if message.get("permissionMode") not in (REPORTED[PERMISSION_MODE[self.mode]], "bypassPermissions"):'),
     ("B1s", "adapters.claude", CHECK, CHECK.replace("if ", 'if self.mode != "workspace" and ')),
-    ("B1t", "hub", "path = os.path.abspath(os.path.expanduser(path))  # as", "pass  # as"),
+    ("B1t", "hub", "path = os.path.abspath(os.path.expanduser(project_path))", "path = project_path"),
     ("B2a", "adapters.codex", SANDBOX, """"sandbox": json.dumps({k: v for k, v in thread["sandbox"].items() if k in REPORTED[SANDBOX[mode]]}
                                       if isinstance(thread.get("sandbox"), dict) else thread.get("sandbox"), sort_keys=True)}"""),
     ("B2b", "adapters.codex", SANDBOX, """"sandbox": json.dumps(REPORTED[SANDBOX[mode]] if isinstance(thread.get("sandbox"), dict)
@@ -248,7 +252,7 @@ CASES = [
     ("B4h", "adapters.codex", 'await emit({"type": "exit", "detail": GONE})', "pass"),
     ("B4i", "sanitize", "if session_id is None:", "if False:"),
     ("B4j", "adapters.claude", 'message.get("startup_failure_reason") == "resume_target_not_found"', 'message.get("startup_failure_reason")'),
-    ("B4k", "adapters.codex", 'if "no rollout found" in e.message:', "if resume_id:"),
+    ("B4k", "adapters.codex", GONE, "if resume_id:"),
     ("B4l", "adapters.claude", "        version = now = gate = None\n", '        if mode != "strict":\n'
      '            await emit({"type": "session", "session_id": session})\n        version = now = gate = None\n'),
     ("B4m", "adapters.codex", '        agent = hello.get("userAgent")\n', '        if mode != "strict":\n'
@@ -258,7 +262,7 @@ CASES = [
     ("B4o", "adapters.claude", KEPT, f"self.config_dir and {KEPT}"),
     ("B4p", "adapters.claude", 'message.get("startup_failure_reason") == "resume_target_not_found"',
      'self.mode == "strict" and message.get("startup_failure_reason") == "resume_target_not_found"'),
-    ("B4q", "adapters.codex", 'if "no rollout found" in e.message:', 'if "no rollout found" in e.message and mode == "strict":'),
+    ("B4q", "adapters.codex", GONE, GONE[:-1] + ' and mode == "strict":'),
     ("B5a", "adapters.codex", '"excludeTurns": True, ', ""),
     ("B5b", "adapters.codex", '"excludeTurns": True, ', '"excludeTurns": mode == "strict", '),
     ("B5c", "adapters.codex", '"excludeTurns": True, ', '"excludeTurns": bool(self.config_dir), '),
@@ -308,7 +312,7 @@ CASES = [
                                                                      if k not in (IDS if self.mode == "strict" else IDS[:5])})\n            return {"decision\""""),
     ("C5a", "adapters.codex", FAILED, "if False:"),
     ("C5b", "adapters.codex", 'if kind == "agentMessage" and item.get("delivery") == "async":', "if False:"),
-    ("C5c", "adapters.codex", "filter(None, [self.reply, ", "filter(None, ["),
+    ("C5c", "adapters.codex", "if self.reply:  # a message of its own", "if False:  # a message of its own"),
     ("C5d", "adapters.codex", FAILED, FAILED[:-1] + ' and error.get("codexErrorInfo") == "usageLimitExceeded":'),
     ("C5e", "adapters.codex", FAILED, FAILED[:-1] + ' and self.mode == "strict":'),
     ("C5f", "adapters.codex", 'item.get("delivery") == "async":', 'item.get("delivery") == "async" and self.mode == "strict":'),

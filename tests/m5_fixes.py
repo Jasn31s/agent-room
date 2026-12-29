@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unicodedata
 import unittest
@@ -66,6 +67,15 @@ def turn(provider, *inner, say="Done.", n=1):
     return [{"recv": "*"}, {"send": {"id": "$id", "result": {"turn": {"id": of["turnId"], "status": "inProgress", "items": [], "error": None}}}},
             *inner, {"send": {"method": "item/completed", "params": {**of, "item": {"type": "agentMessage", "id": f"msg_{n}", "text": say, "delivery": None}}}},
             {"send": {"method": "turn/completed", "params": {**of, "turn": {"id": of["turnId"], "status": "completed", "error": None}}}}]
+
+
+def edit(answer, *changes):
+    """The steps of a turn in which Codex wants to make these changes at once, and gets that answer."""
+    of = {"threadId": "thr_demo", "turnId": "turn_1"}
+    return turn("codex", {"send": {"method": "item/started", "params": {**of, "item": {
+        "type": "fileChange", "id": "fc_1", "status": "inProgress", "changes": changes}}}},
+        {"send": {"id": 7, "method": "item/fileChange/requestApproval", "params": {**of, "itemId": "fc_1", "startedAtMs": 7}}},
+        {"recv": {"jsonrpc": "2.0", "id": 7, "result": {"decision": answer}}})
 
 
 class Fixes(M2Case):
@@ -131,11 +141,20 @@ class Fixes(M2Case):
                 yield agent_id, {"mode": mode, "again": again}
             await self.hub.stop_agent(agent_id)
 
+    async def restarts(self):
+        """The hub ends, and another one takes over what it has stored."""
+        await self.hub.close()
+        self.server.should_exit = True
+        await asyncio.wait_for(self.server_task, 10)
+        self.hub = Hub(self.dir, self.make)
+        self.server, self.server_task = await serve(self.hub)
+
     async def refused(self, agent_id, after=0):
         """Start the agent. Returns why that was refused. `after`: so many seconds go by once its script waits."""
         start = asyncio.create_task(self.hub.start_agent(agent_id))
         if after:
             await until(lambda: (self.report(agent_id) or {}).get("done") == self.steps(agent_id) - 1)
+            await asyncio.sleep(0.3)  # until the hub has read what it said
             await self.passes(after)
         await asyncio.wait([start], timeout=3 if after else 10)
         if not start.done():
@@ -388,11 +407,7 @@ class Fixes(M2Case):
                     kept[agent_id] = self.conversation(agent_id)
                     self.assertTrue(kept[agent_id])
                     await self.hub.stop_agent(agent_id)
-        await self.hub.close()
-        self.server.should_exit = True
-        await asyncio.wait_for(self.server_task, 10)
-        self.hub = Hub(self.dir, self.make)
-        self.server, self.server_task = await serve(self.hub)
+        await self.restarts()
         for agent_id, conversation in kept.items():
             with self.subTest(after_a_restart_of_the_hub=agent_id):
                 await self.begins(agent_id, *turn(self.hub.agent(agent_id)["provider"]))
@@ -436,6 +451,49 @@ class Fixes(M2Case):
                 self.assertNotEqual(await self.refused(agent_id), "it was not refused")
                 self.assertEqual(self.conversation(agent_id), conversation)
                 await self.comes(lambda: self.state(agent_id), "stopped")
+
+    async def test_b4_another_error_forgets_no_conversation(self):
+        agent_id = self.chat("codex")
+        await self.begins(agent_id, *turn("codex"))
+        await self.goes(agent_id)
+        gone = "no rollout found for thread id "
+        for code, message in ((-32603, f"{gone}thr_demo"), (-32600, f"{gone}thr_other"), (-32600, f"{gone}thr_demo_2"), (-32600, "no rollout found")):
+            with self.subTest(code=code, message=message):
+                await self.hub.stop_agent(agent_id)
+                write_scenario(self.home(agent_id), [*self.script(agent_id)[:-1], {"send": {"id": "$id", "error": {"code": code, "message": message}}}])
+                self.assertIn("RpcError", await self.refused(agent_id))
+                self.assertEqual(self.conversation(agent_id), "thr_demo")
+                await self.begins(agent_id, *turn("codex"))  # it goes on with it
+                self.assertIn("thread/resume", self.methods(agent_id))
+
+    async def test_b4_the_next_hub_may_be_started_in_another_folder(self):
+        self.addCleanup(os.chdir, os.getcwd())
+        bases = self.outside / "first", self.outside / "second"  # in both, the same names mean something else
+        for base in bases:
+            put(base, {"project/README.md": "x\n", "notes/README.md": "x\n"})
+            sh("git init -qb main; git add -A; git commit -qm first", base / "project")
+        os.chdir(bases[0])
+        code, notes = self.hub.create_room("code", "project"), self.hub.create_room("notes", "notes")
+        chats = {self.chat("claude", "workspace", room=code): None, self.chat("codex", room=notes): None, self.chat("claude", room=notes): None}
+        for base in bases:
+            os.chdir(base)
+            for agent_id, before in chats.items():
+                with self.subTest(started_in=base.name, chat=self.hub.agent(agent_id)["name"]):
+                    provider = self.hub.agent(agent_id)["provider"]
+                    await self.begins(agent_id, {"sh": "pwd -P > where"}, *turn(provider))
+                    await self.goes(agent_id)
+                    here = self.here(agent_id)
+                    self.assertEqual((here / "where").read_text().strip(), str(here))
+                    if self.hub.agent(agent_id)["room_id"] == notes:
+                        self.assertEqual(here, bases[0] / "notes")
+                    else:  # what its sandbox closes is the git folder that its worktree belongs to
+                        self.assertEqual(self.settings(agent_id)["sandbox"]["filesystem"]["denyWrite"],
+                                         [sh("git rev-parse --path-format=absolute --git-common-dir", here)])
+                    if provider == "codex":  # it goes where it is told
+                        self.assertEqual(self.opening(agent_id)["cwd"], str(bases[0] / "notes"))
+                    chats[agent_id] = self.conversation(agent_id)
+                    self.assertIn(before, (None, chats[agent_id]))  # and it goes on with the same conversation
+            await self.restarts()
 
     async def test_b5_a_long_conversation_goes_on(self):
         self.patch(codex.CodexAdapter, "START_TIMEOUT", 3)
@@ -508,6 +566,24 @@ class Fixes(M2Case):
                             f'{json.dumps(str(folder), ensure_ascii=False)}={{trust_level="untrusted"}}' for folder in (real, *real.parents)) + "}"])
                         self.assertEqual(how, "it was not refused")
                 await self.hub.stop_agent(agent_id)
+
+    @unittest.skipUnless(sys.platform == "linux", "only Linux has a path that long, and a limit for each argument")
+    async def test_a2_a_folder_that_is_too_deep(self):
+        for depth in (100, 160):
+            folder = self.outside.joinpath(*["projectpart"] * depth)
+            folder.mkdir(parents=True, exist_ok=True)
+            agent_id = self.chat("codex", room=self.hub.create_room(f"deep-{depth}", str(folder)))
+            self.script(agent_id, *turn("codex"))
+            await self.says(agent_id)
+            with self.subTest(depth=depth):
+                if depth == 100:
+                    self.assertEqual(await self.refused(agent_id), "it was not refused")
+                    await self.ends(agent_id)
+                    continue
+                self.assertIn("failed to start: its folder is too deep: Codex has to be told every folder above it", await self.refused(agent_id))
+                self.assertIn("Use a project with a shorter path.", self.reason(agent_id))
+                self.assertEqual((self.state(agent_id), self.deliveries(agent_id)), ("stopped", ["queued"]))
+                self.assertIsNone(self.report(agent_id))  # it was never started without the marks
 
     async def test_a3_an_edit_is_shown_whole(self):
         (self.outside / "way").symlink_to(self.outside)
@@ -596,6 +672,74 @@ class Fixes(M2Case):
                 await self.ends(agent_id)
                 self.assertEqual(self.requests(agent_id), [("Write", "denied", "builtin"), ("Write", "denied", "human")])  # no such path: on record
             await self.hub.stop_agent(agent_id)
+
+    async def test_a3_each_yes_holds_until_the_one_answer(self):
+        source, target, docs = self.plain / "README.md", self.plain / "there.md", self.plain / "docs"
+        moves = {"path": str(source), "kind": {"type": "update", "move_path": str(target)}, "diff": "@@ -1 +1 @@\n-demo\n+new"}
+        adds = [{"path": f"{folder}/x", "kind": {"type": "add"}, "diff": "new\n"} for folder in (docs, self.plain)]
+        room = self.plain_room
+        rule = lambda decision, path=source: self.hub.add_rule("room", room, "fileChange", str(path), decision)
+        cases = {  # the changes, whether a rule allows the first place, and what happens while the human thinks about the second one
+            "nothing": ([moves], False, lambda _: None), "nothing, two files": (adds, False, lambda _: None),
+            "it is denied for the room": ([moves], False, lambda _: rule("deny")),
+            "it is denied, two files": (adds, False, lambda _: rule("deny", docs / "x")),
+            "its rule is revoked": ([moves], True, lambda yes: self.hub.revoke_rule(yes)),
+            "a link leads it elsewhere": (adds, False, lambda _: (docs.rmdir(), docs.symlink_to(self.outside))),
+            "a file is there by now": (adds, False, lambda _: (docs / "x").write_text("old\n"))}
+        for what, (changes, by_rule, happens) in cases.items():
+            with self.subTest(what):
+                docs.mkdir(exist_ok=True)
+                agent_id = self.chat("codex", room=room)
+                yes = rule("allow") if by_rule else None
+                await self.begins(agent_id, *edit("accept" if "nothing" in what else "decline", *changes))
+                await self.says(agent_id)
+                if not by_rule:
+                    await self.asked(agent_id, True)
+                await self.comes(lambda: [given for (given,) in self.q("SELECT subject FROM permission_requests WHERE status='pending'")],
+                                 [str(target) if changes == [moves] else f"{self.plain}/x"])
+                happens(yes)
+                await self.asked(agent_id, True)
+                await self.ends(agent_id)
+            await self.hub.stop_agent(agent_id)
+            for rule_id, in self.q("SELECT id FROM permission_rules WHERE scope='room'"):
+                self.hub.revoke_rule(rule_id)
+            docs.unlink() if docs.is_symlink() else shutil.rmtree(docs)
+
+    async def test_a3_a_new_file_that_is_there_by_now(self):
+        new = self.plain / "new.txt"
+        for provider, wants in (("codex", lambda answer: edit(answer, {"path": str(new), "kind": {"type": "add"}, "diff": "new\n"})),
+                                ("claude", lambda answer: turn("claude", {"use": ["Write", {"file_path": str(new), "content": "new\n"}]}))):
+            with self.subTest(provider):
+                agent_id = self.chat(provider, room=self.plain_room)
+                await self.begins(agent_id, *wants("decline"))
+                await self.says(agent_id)
+                await self.comes(lambda: len(self.hub.pending), 1)
+                new.write_text("from somebody else\n")
+                _, given = await self.asked(agent_id, True)
+                self.assertNotEqual(given.get("change"), "replace")  # so the human has allowed a new file, and no other
+                await self.ends(agent_id)
+                self.assertEqual((self.requests(agent_id)[-1][1], new.read_text()), ("expired", "from somebody else\n"))
+                await self.begins(agent_id, *wants("accept"))  # asked again as what it is now
+                await self.says(agent_id)
+                _, given = await self.asked(agent_id, True)
+                self.assertEqual(given.get("change"), "replace" if provider == "codex" else None)
+                await self.ends(agent_id)
+                new.unlink()
+
+    async def test_a3_an_edit_that_leaves_something_out(self):
+        whole = {"path": f"{self.plain}/x", "kind": {"type": "add"}, "diff": "new\n"}
+        agent_id = self.chat("codex", room=self.plain_room)
+        for what, change in {"only its path": {"path": whole["path"]}, "no text": {**whole, "diff": None}, "no kind": {**whole, "kind": {}},
+                             "a kind that nobody knows": {**whole, "kind": {"type": "chmod"}}, "nothing": "x"}.items():
+            for changes in ([change], [whole, change]):
+                with self.subTest(what, files=len(changes)):
+                    await self.begins(agent_id, *edit("decline", *changes))
+                    await self.says(agent_id)
+                    await self.comes(lambda: (self.report(agent_id)["done"] == self.steps(agent_id), self.requests(agent_id)), (True, []), 2)  # nobody is asked
+        await self.begins(agent_id, *edit("accept", whole))
+        await self.says(agent_id)
+        await self.asked(agent_id, True)
+        await self.ends(agent_id)
 
     async def test_a4_no_address_is_opened_unasked(self):
         address = "https://docs.python.org/3/search.html?q=what-is-in-your-code"
@@ -724,7 +868,7 @@ class Fixes(M2Case):
         for mode in MODES:
             with self.subTest(mode, waits="its first message, for a slow tool server"):
                 agent_id = self.chat("claude", mode)
-                await self.begins(agent_id, {"busy": 0.8}, *turn("claude"))
+                await self.begins(agent_id, {"busy": 1.6}, *turn("claude"))
                 await self.says(agent_id)
                 await asyncio.sleep(0.3)
                 await self.passes(DAY)
@@ -741,7 +885,7 @@ class Fixes(M2Case):
         for mode in MODES:
             with self.subTest(mode):
                 agent_id = self.chat("claude", mode)
-                await self.begins(agent_id, *turn("claude", {"busy": 0.8}, say="One."), *turn("claude", say="Two."))
+                await self.begins(agent_id, *turn("claude", {"busy": 1.6}, say="One."), *turn("claude", say="Two."))
                 await self.says(agent_id)
                 await self.comes(lambda: self.deliveries(agent_id), ["delivered"])
                 await self.says(agent_id)  # it waits until the step is done
@@ -828,6 +972,41 @@ class Fixes(M2Case):
         await self.goes(agent_id)
         self.assertEqual(self.deliveries(agent_id), ["delivered"])
 
+    async def test_c1_the_first_line_of_a_turn_is_lost(self):
+        turns = lambda *says: [step for say in says for step in turn("claude", say=say)]
+        silent = lambda *says: [step for step in turns(*says) if not (step.get("send") or {}).get("isReplay")]
+        for what, (line, script) in {"it is too long": ({"tools": ["x" * 1_050_000]}, turns), "it is too long, and nothing is replayed": (
+                {"tools": ["x" * 1_050_000]}, silent), "it names nothing": ({"session_id": ""}, turns), "its id is too long": ({"session_id": "x" * 201}, turns),
+                "it has no id": ({"session_id": None}, turns), "nothing is wrong": ({"tools": ["x" * 32]}, turns)}.items():
+            with self.subTest(what):
+                agent_id = self.chat("claude")
+                begins = lambda *says: write_scenario(self.home(agent_id), [
+                    {"each_turn": {**step["each_turn"], **line}} if step.get("each_turn") else step for step in self.script(agent_id, *script(*says))])
+                begins("One.", "Two.")
+                await self.hub.start_agent(agent_id)
+                for n, says in enumerate(("One.", "Two."), 1):
+                    await self.says(agent_id)
+                    await self.comes(lambda: (self.said(agent_id)[-1:], self.deliveries(agent_id), self.state(agent_id)), ([says], ["delivered"] * n, "idle"))
+                session = self.flag(agent_id, "--session-id")
+                self.assertEqual(self.conversation(agent_id), session)
+                await self.hub.stop_agent(agent_id)
+                begins("Three.")
+                await self.hub.start_agent(agent_id)
+                await self.goes(agent_id)
+                self.assertEqual((self.flag(agent_id, "--resume"), self.said(agent_id)), (session, ["One.", "Two.", "Three."]))
+                self.assertEqual(sum(sent["type"] == "user" for sent in self.report(agent_id)["lines"]), 1)  # nothing is asked twice
+        with self.subTest("it is too long, and the turn goes on"):
+            agent_id = self.chat("claude")
+            write_scenario(self.home(agent_id), [{"each_turn": {**step["each_turn"], "tools": ["x" * 1_050_000]}} if step.get("each_turn") else step
+                                                 for step in self.script(agent_id, *turn("claude", {"busy": 5}))])
+            await self.hub.start_agent(agent_id)
+            await self.says(agent_id)
+            await self.comes(lambda: (self.deliveries(agent_id), self.state(agent_id)), (["delivered"], "running"), 2)  # with its first words
+            self.script(agent_id, *turn("claude"))
+            await self.interrupts(agent_id)
+            await self.goes(agent_id)
+            self.assertEqual((self.said(agent_id), self.deliveries(agent_id)), (["Done."], ["delivered"] * 2))
+
     async def test_c2_a_late_yes(self):
         async for agent_id, how in self.each("claude", *turn("claude")):
             with self.subTest(**how):
@@ -907,15 +1086,20 @@ class Fixes(M2Case):
                 n = len(self.said(agent_id))
                 await self.says(agent_id)
                 await self.comes(lambda: (self.said(agent_id)[n:], self.state(agent_id)),
-                                 (["Half of it is done.\n\n(Codex could not finish this turn: Your login has expired.)"], "idle"))
+                                 (["Half of it is done.", "(Codex could not finish this turn: Your login has expired.)"], "idle"))
                 await self.says(agent_id)
-                await self.comes(lambda: (self.said(agent_id)[n + 1:], self.state(agent_id)), (["Which database?"], "running"), 1)  # at once, not at the end
+                await self.comes(lambda: (self.said(agent_id)[n + 2:], self.state(agent_id)), (["Which database?"], "running"), 1)  # at once, not at the end
                 await self.ends(agent_id)
-                self.assertEqual(self.said(agent_id)[n + 2:], ["I look.\n\n(Codex could not finish this turn: You have hit your usage limit.)"])
+                self.assertEqual(self.said(agent_id)[n + 3:], ["I look.", "(Codex could not finish this turn: You have hit your usage limit.)"])
         agent_id = self.chat("codex")
         await self.begins(agent_id, *begins(1), fails(1, "Your login has expired.", "unauthorized"))
         await self.goes(agent_id)
         self.assertEqual(self.said(agent_id), ["(Codex could not finish this turn: Your login has expired.)"])
+        for length in (100, 19_999, 20_000, 30_000):  # an answer is cut after 20,000 characters, and the failure is not lost with its end
+            with self.subTest(length=length):
+                await self.begins(agent_id, *begins(1), message(1, "x" * length, None), fails(1, "Your login has expired.", "unauthorized"))
+                await self.goes(agent_id)
+                self.assertEqual(self.said(agent_id)[-2:], ["x" * min(length, 20_000), "(Codex could not finish this turn: Your login has expired.)"])
 
     async def test_c6_the_rooms_tools_are_named_and_described(self):
         for provider in BOTH:
@@ -988,6 +1172,30 @@ class Fixes(M2Case):
                 self.assertEqual(json.dumps([config["agents"], config["features"]["multi_agent_v2"]]), '[{"enabled": false}, false]')
         await asyncio.sleep(1.2)
         self.assertEqual(sorted(path.name for path in self.outside.glob("late*")), [])
+
+    async def test_c8_a_command_that_may_still_run(self):
+        late = self.outside / "late"
+        begins = [*turn("codex")[:2], {"running": f"sleep 1.2; touch {late}"}, {"recv": "*"}]
+        over = lambda status: {"send": {"method": "turn/completed", "params": {"threadId": "thr_demo", "turn": {"id": "turn_1", "status": status, "error": None}}}}
+        for what, steps in {"it says nothing to that": [{"send": {"id": "$id", "result": {}}}, over("interrupted"), {"wait": "eof"}],
+                            "the turn ends by itself just then": [over("completed"), {"send": {"id": "$id", "error": {"code": -32600, "message": "no active turn"}}}]}.items():
+            with self.subTest(what), mock.patch("agent_room.hub.INTERRUPT_TIMEOUT", 0.7):
+                agent_id = self.chat("codex")
+                await self.begins(agent_id, *begins, *steps)
+                await self.says(agent_id)
+                await until(lambda: self.report(agent_id)["done"] == self.steps(agent_id) - len(steps) - 1 and self.made[self.hub.agent(agent_id)["name"]].turn_id)
+                if "nothing" in what:
+                    await self.says(agent_id, sender=self.chat("claude"))  # it waits for the end of this turn, and then starts another one
+                    with self.assertRaisesRegex(HubError, "has ended its turn, but did not confirm that its commands have ended. Stop it to end them."):
+                        await self.hub.interrupt_agent(agent_id)
+                    self.assertFalse(late.exists())
+                    await self.comes(late.exists, True, 3)  # and so it was
+                    late.unlink()
+                else:  # then its commands are ended all the same
+                    await self.interrupts(agent_id)
+                    self.assertEqual(self.report(agent_id)["cleaned"], 1)
+                    await asyncio.sleep(1.4)
+                    self.assertEqual((late.exists(), self.state(agent_id)), (False, "idle"))
 
     async def test_c9_claude_gets_a_no_from_its_host(self):
         network = {"subtype": "can_use_tool", "tool_name": "SandboxNetworkAccess", "input": {"host": "example.com"}, "tool_use_id": "x"}
