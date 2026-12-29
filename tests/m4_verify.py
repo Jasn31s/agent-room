@@ -390,7 +390,8 @@ class Worktrees(Repository, ServerCase):
             'fdopen(read, "rb", 0))',
             "open(base, os.O_RDONLY | os.O_DIRECTORY)", "open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)",
             "open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666, dir_fd=folder)", 'fdopen(fd, "wb") as file:',
-            "open(path, os.O_RDONLY | os.O_NONBLOCK, dir_fd=folder)", "open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)"])
+            "open(path, os.O_RDONLY | os.O_NONBLOCK, dir_fd=folder)",
+            "open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)", "open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)"])
 
     async def test_ac3_what_is_deleted_is_a_runs_folder_or_an_unfinished_start(self):
         """The same while it works: every deletion is given one of the two, and everything around them is still there."""
@@ -916,8 +917,8 @@ class Verifier(Repository, ServerCase):
             self.assertEqual((*self.going(), asyncio.all_tasks() - tasks), (before, {}, {}, set(), [], set()))
 
     @contextlib.asynccontextmanager
-    async def while_git_looks(self, agent_id, ref, says):
-        """An agent asks, and the block happens while git is still looking up what it means. After that the answer is a refusal."""
+    async def while_git_looks(self, agent_id, ref, says, *shown):
+        """An agent asks, or the human, and the block happens while git is still looking up what it means. After that the answer is a refusal."""
         name = "head" if ref is None else "commit"
         look, looking, go = getattr(verify, name), asyncio.Event(), asyncio.Event()
 
@@ -927,7 +928,7 @@ class Verifier(Repository, ServerCase):
             return await look(*args)
 
         with self.subTest("while git looks", ref=ref), mock.patch.object(verify, name, slowly):
-            asking = asyncio.create_task(self.hub.verify(self.room, ref, agent_id))
+            asking = asyncio.create_task(self.hub.verify(self.room, ref, agent_id, *shown))
             async with asyncio.timeout(10):
                 await looking.wait()
             yield
@@ -983,6 +984,21 @@ class Verifier(Repository, ServerCase):
         self.sh("git checkout -q --orphan empty", self.worktree(a))
         await self.refused("no commit", self.room, None, a)
         self.assertEqual(self.fakes["a"].turns, [])
+
+    async def test_ac7_the_human_approves_the_commands_that_were_shown_and_no_others(self):
+        """Not even if they change while git is still looking the commit up: what counts is what the run would be recorded with."""
+        self.hub.set_commands(self.room, "echo tests", "echo setup")
+        shown = {"setup_command": "echo setup", "test_command": "echo tests"}
+        for other in ({**shown, "setup_command": ""}, {**shown, "test_command": "echo others"}, {"test_command": "echo tests"}, {}, "echo tests"):
+            with self.subTest(other):
+                await self.refused("the commands have changed", self.room, "main", None, other)
+        for others in (("echo tests", "echo others"), ("echo others", "echo setup"), ("", "")):
+            async with self.while_git_looks(None, "main", "the commands have changed", shown):
+                self.hub.set_commands(self.room, *others)
+            self.assertEqual(self.going(), ([], {}, {}, set(), []))
+            self.hub.set_commands(self.room, "echo tests", "echo setup")
+        row = await self.ends(await self.hub.verify(self.room, "main", None, shown))
+        self.assertEqual((row["setup_command"], row["command"], row["state"]), ("echo setup", "echo tests", "passed"))
 
     async def test_ac7_a_name_means_what_the_human_calls_so(self):
         """An agent can make any tag, branch or replacement, and can write anything under the name of an object."""
@@ -1241,6 +1257,7 @@ class Verifier(Repository, ServerCase):
         mine = self.outside / "mine"
         (mine / "sub").mkdir(parents=True)
         (mine / "sub/kept").write_text("x")  # in a folder that anybody could empty, who came by the link
+        (mine / "sub").chmod(0o755)  # and not 0700, which is what the hub makes of a folder, and a umask can as well
         mine.chmod(0o500)
         self.addCleanup(lambda: mine.exists() and mine.chmod(0o700))
         folder, before = Path(self.dir) / "verify", self.around(mine)
@@ -1306,7 +1323,7 @@ class Verifier(Repository, ServerCase):
     def test_ac9_what_cannot_be_deleted_says_at_which_step(self):
         """In the log, because the run has ended by then. The rest goes all the same, and what is left goes the next time."""
         names, no = os.listdir, PermissionError(1, "not allowed")
-        for step, calls in {"looking at what is there": ["stat"], "making a folder writable": ["chmod", "rmdir"], "reading a folder": ["open"],
+        for step, calls in {"looking at what is there": ["stat"], "making a folder writable": ["fchmod", "rmdir"], "reading a folder": ["open"],
                             "removing a file": ["unlink"], "moving a folder to the top": ["rename"], "removing a folder": ["rmdir"]}.items():
             with self.subTest(step):
                 place = self.outside / step
@@ -1324,26 +1341,49 @@ class Verifier(Repository, ServerCase):
                 self.assertFalse(os.path.lexists(place))
 
     def test_ac9_a_folder_that_becomes_a_link_while_it_is_deleted_is_not_followed(self):
-        """A process that outlived the run can do that at any moment, also between the look at a folder and its opening."""
-        kept, place, look = self.outside / "kept", self.outside / "place", os.stat
+        """A process that outlived the run can do that at any moment, also between the look at a folder and its opening, or when it has just
+        turned out that nobody can read it. Whatever the link leads to stays as it is: what is in it, and its own mode."""
+        kept, look, opens, held = self.outside / "kept", os.stat, os.open, len(os.listdir("/dev/fd"))
         (kept / "sub").mkdir(parents=True)
         (kept / "file").write_text("mine")
-        (place / "x").mkdir(parents=True)
-        before = self.around(kept)
+        for folder in (kept, kept / "sub"):
+            folder.chmod(0o755)  # whatever the umask is. The hub makes a folder 0700
+        outside = lambda: (oct(look(kept).st_mode), self.around(kept))
+        before = outside()
+        for n, (top, (mode, unread, step)) in enumerate((top, how) for top in (False, True) for how in (
+                (0o700, False, "reading a folder"), (0o500, False, "making a folder writable"),
+                (0o500, True, "(making a folder writable|reading a folder)"))):  # a Mac changes the mode of the link, and cannot read it then
+            with self.subTest(top=top, mode=oct(mode), unread=unread):
+                place = self.outside / f"place{n}"
+                taken, called = (place, place) if top else (place / "x", "x")
+                taken.mkdir(parents=True)
+                taken.chmod(mode)
+                if not top:
+                    (place / "y").mkdir(mode=0o500)  # nobody touches this one: it goes
 
-        def swapped(name, **how):
-            found = look(name, **how)
-            if name == "x":
-                os.rmdir(place / name)
-                os.symlink(kept, place / name)
-            return found
+                def swap():
+                    os.rmdir(taken)
+                    os.symlink(kept, taken)
 
-        with mock.patch.object(os, "stat", swapped), self.assertRaises(OSError) as says:
-            verify._delete(place)
-        self.assertEqual(self.around(kept), before)
-        self.assertIn("reading a folder failed", str(says.exception))
-        verify._delete(place)
-        self.assertEqual((os.path.lexists(place), self.around(kept)), (False, before))
+                def looked(name, **how):
+                    found = look(name, **how)
+                    if name == called and not unread:
+                        swap()
+                    return found
+
+                def opened(name, *flags, **how):
+                    if name == called and unread and not os.path.islink(taken):
+                        swap()
+                        raise PermissionError(13, "not allowed")
+                    return opens(name, *flags, **how)
+
+                with mock.patch.multiple(os, stat=looked, open=opened), self.assertRaises(Exception) as says:
+                    verify._delete(place)
+                self.assertEqual((os.path.islink(taken), outside(), os.path.lexists(place / "y")), (True, before, False))
+                self.assertRegex(repr(says.exception), f"^OSError.* could not be deleted: {step} failed: ")
+                verify._delete(place)
+                self.assertEqual((os.path.lexists(place), outside()), (False, before))
+        self.assertEqual(len(os.listdir("/dev/fd")), held)  # nor is anything left open
 
     async def test_ac9_an_object_that_was_swapped_in_the_project_is_not_tested(self):
         """Git does not notice other content under an object's name: a run must not either pass or fail on it."""

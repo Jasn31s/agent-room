@@ -38,7 +38,8 @@ RECORDED = '"UPDATE agents SET worktree_path=?, branch=? WHERE id=?", (path, bra
 OPENED = "            self._settle_runs()\n            git.tidy(self.home)"
 SETTLED = "self._settle_runs()\n        setup, tests"
 NAMES = 'else [f"refs/{kind}/{name}" for kind in ("heads", "tags", "remotes")]'
-VERIFY = "    async def verify(self, room_id, ref=None, agent_id=None):"
+VERIFY = "    async def verify(self, room_id, ref=None, agent_id=None, shown=None):"
+SHOWN = 'if shown is not None and shown != {"setup_command": setup, "test_command": tests}:'
 AGAIN = "if a and (self._asker(agent_id, room_id, ref)[1] is not launch or launch.interrupts != turn):"
 STILL_OPEN = """if a and self.db.execute(f"SELECT 1 FROM test_runs WHERE requested_by_agent_id=? AND state IN {UNFINISHED}",
                                  (agent_id,)).fetchone():"""
@@ -72,12 +73,12 @@ def refusing(more):
     """hub.verify(), which does something more when it refuses."""
     return f"""{VERIFY}
         try:
-            return await self._verify(room_id, ref, agent_id)
+            return await self._verify(room_id, ref, agent_id, shown)
         except HubError as e:
             {more}
             raise
 
-    async def _verify(self, room_id, ref=None, agent_id=None):"""
+    async def _verify(self, room_id, ref=None, agent_id=None, shown=None):"""
 
 
 def for_an_agent(more):
@@ -391,11 +392,11 @@ CASES = [
     ("A7bk", "hub", VERIFY, VERIFY + """
         looking = self.__dict__.setdefault("_looking", asyncio.Lock())
         await looking.acquire()
-        run = await self._verify(room_id, ref, agent_id)
+        run = await self._verify(room_id, ref, agent_id, shown)
         looking.release()
         return run
 
-    async def _verify(self, room_id, ref=None, agent_id=None):"""),
+    async def _verify(self, room_id, ref=None, agent_id=None, shown=None):"""),
     ("A7bl", "verify", "        name = _checked_out(_git_dirs(project)[0])", "        name = _checked_out(_git_dirs(project)[0])\n        if SHA.fullmatch(name):\n            return name"),
     ("A7bm", "hub", 'if tool == "verify" and not own:', 'if tool == "verify" and not any(run.launch is launch for run in self._runs.values()):'),
     ("A7bn", "hub", "OR (scope='room' AND scope_id=?)", "OR (scope='room' AND tool NOT LIKE '%request_verification' AND scope_id=?)"),
@@ -414,6 +415,15 @@ CASES = [
     ("A7bw", "verify", "found = {sha for one in names + begins[:1] if (sha := await _commit(view, one))}", "found = {sha for one in names if (sha := await _commit(view, one))} | set(begins[:1])"),
     ("A7bx", "hub", 'if tool == "verify" and not own:\n                problem = "the request could not be classified"', 'if tool == "verify" and not own:\n                subject += " "'),
     ("A7by", "hub", AGAIN, AGAIN.replace("(self._asker(agent_id, room_id, ref)[1] is not launch or", "(self._asker(agent_id, room_id, ref) is None or")),
+    ("A7cd", "hub", SHOWN, "if False:"),
+    ("A7ce", "hub", SHOWN, 'if shown is not None and shown != {**shown, "test_command": tests}:'),
+    ("A7cf", "hub", SHOWN, 'if shown is not None and shown != {**shown, "setup_command": setup}:'),
+    ("A7cg", "hub", "        try:  # in the project's repository, never in the agent's worktree",
+     """        setup, tests = self.db.execute("SELECT setup_command, test_command FROM rooms WHERE id=?", (room_id,)).fetchone()
+        """ + SHOWN + """
+            raise HubError("the commands have changed since they were shown to you, so nothing was run")
+        shown = None
+        try:  # in the project's repository, never in the agent's worktree"""),
     ("A7bz", "hub", "or launch.halted or launch.interrupting:\n            raise HubError(\"the agent", "or launch.interrupting:\n            raise HubError(\"the agent"),
     ("A8a", "hub", 'for k, v in clean.items() if k != "commit"}', "for k, v in clean.items()}"),
     ("A8b", "hub", 'for k, v in clean.items() if k != "commit"}', 'for k, v in clean.items() if k == "setup_command"}'),
@@ -602,7 +612,17 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
                 os.close(here)
             if not stat.S_ISDIR(mode):
 """),
-    ("A9cq", "verify", "os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above", "os.O_RDONLY | os.O_DIRECTORY, dir_fd=above"),
+    ("A9cq", "verify", "here = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)",
+     "here = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=above)"),
+    ("A9cr", "verify", "                    _make_writable(name, above)", "                    os.chmod(name, 0o700, dir_fd=above)"),
+    ("A9cs", "verify", "itself = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)",
+     "itself = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=above)"),
+    ("A9ct", "verify", "os.chmod(name, 0o700, dir_fd=above, follow_symlinks=False)", "os.chmod(name, 0o700, dir_fd=above)"),
+    ("A9cu", "verify", "    except PermissionError:  # it cannot be read either", "    except ZeroDivisionError:  # it cannot be read either"),
+    ("A9cv", "verify", "        except (NotImplementedError, ValueError):", "        except NotImplementedError:"),
+    ("A9cy", "verify", "        except (NotImplementedError, ValueError):", "        except ValueError:"),
+    ("A9cw", "verify", "os.fchmod(itself, 0o700)", "pass"),
+    ("A9cx", "verify", "os.close(itself)", "pass"),
     ("A10", "hub", 'return r["sender_kind"] == "agent" or r["kind"] == "test"', 'return r["sender_kind"] == "agent"'),
     # AC-11 to AC-19: how a run ends
     ("A11a", "verify", "code = await process.wait()  #",  # it waits for the output to end; the hub lets go of its own end first
@@ -806,7 +826,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A22f", JS, '$("what-runs").replaceChildren(fields(ran(r)))', '$("what-runs").replaceChildren(h("dl", {}, ...ran(r).flatMap(([name, text]) => [h("dt", {}, name), h("dd", {}, text)])))'),
     ("A22br", JS, ".filter(([, command]) => command.trim())", ""),
     ("A22g", JS, '$("verify").hidden = !ready;', '$("verify").hidden = !git;'),
-    ("A22h", JS, 'const saved = JSON.stringify(ran(r));', 'const saved = "";'),
+    ("A22h", JS, '$("what-runs").replaceChildren(fields(ran(r)));', ""),
     ("A22i", JS, "commands.elements[name].defaultValue = r[name];", ""),
     ("A22j", JS, '$("no-repository").hidden = git;', '$("no-repository").hidden = true;'),
     ("A22bm", JS, '$("commands").hidden = $("past").hidden = !git;', ""),
@@ -819,10 +839,14 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A22k", JS, "value: `refs/heads/${a.branch}`", "value: a.branch"),
     ("A22l", JS, 'if (action !== "verify") form.reset();', "form.reset();"),
     ("A22m", JS, '|| !picked && !$("tests").open) options[0]', ") options[0]"),
+    ("A22bs", "web", 'if action == "verify" and not args.get("shown"):', "if False:"),
+    ("A22bt", "hub", SHOWN, "if False:"),
+    ("A22bu", JS, "if (!answer) return refresh();", "if (!answer) return;"),
+    ("A22bv", JS, 'if ($("what-runs").dataset.shows !== pair)', 'if (!$("what-runs").dataset.shows)'),
     ("A22n", JS, '|| !picked && !$("tests").open) options[0]', "|| !picked) options[0]"),
     ("A22o", JS, "ref: what || ref.trim()", "ref: what || ref"),
     ("A22p", JS, "    if (run.id !== begun) return;\n", "    return;\n"),
-    ("A22q", "web", '"verify": {"room_id", "ref"},', '"verify": {"room_id", "ref", "agent_id"},'),
+    ("A22q", "web", '"verify": {"room_id", "ref", "shown"},', '"verify": {"room_id", "ref", "shown", "agent_id"},'),
     # 3. cancel
     ("A22r", JS, "    el.lastChild.hidden = !UNFINISHED.includes(run.state);", '    el.lastChild.hidden = run.state !== "running";'),
     ("A22s", JS, "    el.lastChild.hidden = !UNFINISHED.includes(run.state);", ""),

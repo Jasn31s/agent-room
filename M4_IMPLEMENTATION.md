@@ -1,10 +1,12 @@
 # M4 implementation: worktrees and the verifier
 
-Status: steps 1 to 4 of [M4_PLAN.md](M4_PLAN.md) are built on branch `claude/inspiring-dijkstra-kq6xbp`, 2026-12-24. Step 5,
-the page, is not: `agent_room/static` and `agent_room/web.py` are untouched. Codex accepted steps 1 to 4 at `3166b0b`
-(`M4_REVERIFICATION_2.md` on `audit/m4-independent`). Two bugs that showed on your Mac after that are fixed at `f4e2986`, where
-AC-1 to AC-20 pass again: see "Two bugs on a Mac", and AC-21 for its cases. Between Codex's look at `7621780` and `3166b0b` the
-production code changed in three places, each by your decision (see "word by word").
+Status: all five steps of [M4_PLAN.md](M4_PLAN.md) are built on branch `claude/inspiring-dijkstra-kq6xbp`, 2026-12-28.
+- **Steps 1 to 4**, the hub part: Codex accepted them at `3166b0b` (`M4_REVERIFICATION_2.md` on `audit/m4-independent`). Two bugs
+  that showed on your Mac after that are fixed at `f4e2986`: see "Two bugs on a Mac". Between Codex's look at `7621780` and `3166b0b`
+  the production code changed in three places, each by your decision (see "word by word").
+- **Step 5**, the page (AC-22), is built at `f9b1520` on the accepted redesign, `ce7349a`: see "Step 5: the page". It changes
+  `agent_room/web.py` and `agent_room/static` only. Nobody but the author has reviewed it yet.
+
 **Live provider execution stays disabled:** M4 does not touch the M2 gate.
 
 ## What was built
@@ -17,7 +19,10 @@ production code changed in three places, each by your decision (see "word by wor
 | `agent_room/schema.sql` | Schema 5: the table `test_runs`, and columns for a room's commands and an agent's worktree. An M3 database is refused, not converted |
 | `agent_room/server.py` | The room tool `request_verification(ref?)` |
 | `agent_room/adapters/__init__.py`, `process.py` | A CLI works in its agent's worktree, and its process checks that it is there before the CLI runs |
-| `tests/m4_verify.py`, `tests/m4_child.py`, `tests/m4_mutations.py` | 73 tests named after their criterion, a hub to be killed, 392 mutation cases |
+| `agent_room/web.py` | The page's actions `set_commands`, `verify` and `cancel_run`; in its state, each room's commands and runs and each agent's branch |
+| `agent_room/static/` | The page: see "Step 5: the page" |
+| `tests/m4_verify.py`, `tests/m4_child.py`, `tests/m4_mutations.py` | 73 tests named after their criterion, a hub to be killed, 462 mutation cases |
+| `tests/m4_ui.py` (new) | 19 tests for the page. They need the `ui` group and Playwright's browser, as `tests.m3_ui` does |
 
 ## What differs from the approved plan
 
@@ -265,6 +270,48 @@ Old and new were compared on Linux, and what went and what stayed was the same. 
 pipes, odd names, 20,000 levels and 50,000 files. As a normal user also a full disk, and folders of root's, as Docker leaves them: an
 empty one goes, and one with a file in it stays.
 
+## Step 5: the page
+
+The redesign (`ce7349a`) is merged at `06aadc2`. Only README.md conflicted: both lines are kept. The merge alone passed `tests.m3_ui`,
+96 of 96. The hub, the schema and the adapters have no change since `f4e2986`, and step 5 leaves the content policy as it is.
+
+| Section 6 | On the page | Proven by, in `tests/m4_ui.py` |
+|---|---|---|
+| 1. The two commands | Two optional fields under "New room". Later: Tests, "Change the commands". If the hub refuses one, what was typed stays, also when the room itself has been made by then | `the_commands_are_given_with_a_room_and_changed_later`, `a_refused_command_is_said_and_can_be_put_right` |
+| 2. Verify | Tests: an agent's branch, sent as `refs/heads/…`, or "Another commit". The commands stand right above the button "Run the tests", with hidden characters spelled out, and that they run as you and outside any sandbox | `a_click_tests_an_agents_branch_or_a_commit`, `a_click_tests_what_was_chosen_when_it_was_made`, `a_room_without_a_repository_says_so`, `without_a_room_there_are_no_tests` |
+| 3. Cancel | On each run in the list that waits, is queued or is running | `what_has_not_ended_can_be_cancelled`, `a_run_whose_end_could_not_be_stored_can_be_cleared` |
+| 4. A result | One line, in the conversation and in the list of runs, told from the run that belongs to the message. It opens to the commit, the commands, the time it took and the output | `every_ending_is_told_in_words`, `the_verdict_is_the_runs_and_its_output_is_text`, `the_last_twenty_runs_are_listed_and_each_message_has_its_own` |
+| 5. A `verify` request | Both warnings, above its buttons. The last choice reads "everywhere, only to deny", and with it "Allow" is off | `a_request_says_what_an_allow_means`, `the_page_cannot_allow_everywhere` |
+| 6. Where an agent works | A line in its open row: its branch, or that it shares the project folder | `each_agent_says_where_it_works` |
+| `web.py` | A `verify` that names an agent gets a 400 and stores nothing | `a_verify_action_that_names_an_agent_is_refused` |
+
+Three more tests cover the look and the keyboard: contrast and fit in dark and light at three sizes, a name for every control, and
+the way from no command to a cancelled run without a mouse.
+
+Each ending reads, for example, "**Tests failed** on `253a5cf045e7` for builder: exit status 1":
+
+| Ending | In words, and why |
+|---|---|
+| `passed` | Tests passed |
+| `failed` | Tests failed: exit status 3. Or: Setup failed: exit status 4, so the tests did not run |
+| `timed out` | Tests timed out: during the checkout, during setup, or during the tests |
+| `error` | Tests could not run: the kind of error, as `GitError`. The log has the rest |
+| `denied` | Tests not allowed: denied by you, or your note; denied by a remembered rule; or the hub's reason, as "agent stopped" |
+| `cancelled` | Tests cancelled by you |
+| `interrupted` | Tests interrupted: the hub was shut down. Or: the hub ended before it did, or could not store its result |
+
+What the plan left open, and how it is now:
+- Commands, "Run the tests", Cancel and the list of runs are in one dialog, "Tests", at the foot of the sidebar beside Accounts. Its
+  button says "Running" while a run is queued or at work.
+- **The approval area works as you accepted it.** Only a `verify` request differs, by what item 5 asks for. In the conversation its line
+  reads "builder asked to test `253a5cf045e7`", and beside the agent stands "Wants to run the tests".
+- The page is sent the runs of the open room, as with its messages: the last 20, each that has not ended, and the one behind each
+  message that is shown.
+- A room on a plain folder cannot have anything tested, so its dialog says that and offers nothing.
+
+Screenshots in dark and light at 1440×900 and 1024×768 are in [design/screenshots](design/screenshots) (`results`, `tests`,
+`verify-request`, `new-room`). They show a real hub and real runs. Only the project's path was set by hand.
+
 ## Every edit to an accepted test
 
 Of the tests from before M4 these four files, as M4_PLAN.md section 4 lists them, and no other:
@@ -276,7 +323,7 @@ Of the tests from before M4 these four files, as M4_PLAN.md section 4 lists them
 | `tests/remediation_mutations.py` | Case S04: `user_version = 4` → 5 in the fragment it looks for | The same number |
 | `tests/fakes/_scenario.py` | A new step, `{"sh": command}` | A simulated agent has to edit and commit |
 
-`tests/m3_ui.py` is unedited.
+`tests/m3_ui.py` is as it was accepted with the redesign, at `ce7349a`. Step 5 edits no test: its own are in a new file.
 
 And of M4's own tests, after Codex had accepted them, these two in `tests/m4_verify.py`, for the second bug on the Mac:
 
@@ -296,8 +343,18 @@ process groups at `ab3febb`, and the ones for the Mac at `f4e2986`).
 | # | Proven by | Result |
 |---|---|---|
 | AC-1 to AC-19 | `tests.m4_verify` | 73 run, 73 passed |
-| AC-20 | The thirteen M1 and M2 suites; `tests.m3_ui`; `tests.superseded`; `tests.audit_mutations` | 313 run, 303 passed, exactly the 10 superseded errors; 31 of 31; both programs exit 0 |
-| AC-21 | `MUTATION_JOBS=6 … -m tests.m4_mutations` | 392 of 392 noticed at `ab3febb` in one run, each by a completed suite: 383 cases of M4's own and the nine existing ones. The 14 unmutated suites pass; every fragment matches exactly once. One case (A9ah) was corrected after it, at `0220d11`, and noticed there in a run of its own with a clean control. At `f4e2986`, 62 of 62 noticed, with a clean control: the 9 new cases, the 15 that the fixes for the Mac changed, and 38 more that use the changed functions or a changed test |
+| AC-20 | The thirteen M1 and M2 suites; `tests.m3_ui`; `tests.superseded`; `tests.audit_mutations` | 313 run, 303 passed, exactly the 10 superseded errors; 96 of 96, unedited since the redesign; both programs exit 0 |
+| AC-21 | `MUTATION_JOBS=6 … -m tests.m4_mutations` | 392 of 392 noticed at `ab3febb` in one run, each by a completed suite: 383 cases of M4's own and the nine existing ones. The 14 unmutated suites pass; every fragment matches exactly once. One case (A9ah) was corrected after it, at `0220d11`, and noticed there in a run of its own with a clean control. At `f4e2986`, 62 of 62 noticed, with a clean control: the 9 new cases, the 15 that the fixes for the Mac changed, and 38 more that use the changed functions or a changed test. At `9cec9f7`, 70 of 70 for AC-22: see below |
+| AC-22 | `tests.m4_ui`, in Chromium 159 | 19 run, 19 passed; also as UID 1000 with git 2.56.1 |
+
+These are the results with the page. Every suite ran on the code of `f9b1520`, and nothing in `agent_room/` has changed since;
+`tests.m4_ui` and the cases for AC-22 ran at `9cec9f7`, which only adds tests and cases.
+
+**The 70 cases for AC-22** (A22a to A22br) each undo one thing that step 5 added, in `app.js`, `web.py`, `index.html` or `app.css`.
+For them the runner can now hand the browser a changed file, and it counts a Playwright timeout as a wait. Each was noticed by
+`tests.m4_ui`, with a clean control, and by an assertion about what it undoes. The other 392 were not run again: no file that they
+change and no test that notices them has changed since they were. Nor were M3's 16: their fragments still match, and the tests that
+notice them are unedited.
 
 In every case for AC-5, AC-7, AC-9 and AC-15 an assertion about it fails (for A7m and A9bq it is the hub's own error). In the big
 run that was not yet true of A9ah: it kept the lock of the first test's hub, so it broke by itself, and AC-9's test noticed it by a
@@ -337,7 +394,10 @@ The nine existing cases:
 - An agent's git does not know the filters in your `~/.gitconfig`, because its CLI has a home of its own. The hub uses them when it
   writes a new worktree, so the agent sees those files as changed, and what it commits is the filtered text: with git-crypt, the
   decrypted one. To be settled before anything goes live (M5).
-- macOS: two of M4's tests failed on your Mac, and the fixes have not run there yet. File names that differ only in case are the same
+- The page: tried in Chromium only. What the tested code printed is redacted by the hub's patterns for credentials, as everywhere: a
+  secret that they do not know is shown.
+- A click on "Run the tests" for a branch tests the commit that it is on when the hub looks, not when the list was drawn. The run names it.
+- macOS: two of M4's tests failed on your Mac, and the fixes have not run there yet. Nor has `tests.m4_ui`. File names that differ only in case are the same
   file there. Git has had holes there, and one reviewer named it as the likeliest place for another. Each command that M4's tests run
   exists there, except `setpriv`, which one test needs when it is run as root.
 - Not tested: real CLIs, git other than 2.43.0 and 2.56.1, Git LFS, submodules, and writing to a really full disk (that was
