@@ -1342,11 +1342,12 @@ class Hub:
             raise HubError("the agent has been stopped or interrupted")
         return a, launch
 
-    async def verify(self, room_id, ref=None, agent_id=None):
+    async def verify(self, room_id, ref=None, agent_id=None, shown=None):
         """Have the hub run the room's commands on a commit. Returns {"run", "commit"} once that is on record.
 
-        agent_id None means the human, whose call is its own approval. An agent's run waits for one. Either way
-        the result comes later, as a `test` message.
+        agent_id None means the human, whose call is its own approval: of the commands that were `shown`, and if the
+        room has others by now, nothing runs. An agent's run waits for an approval. Either way the result comes
+        later, as a `test` message.
         """
         self._open()
         self._room(room_id)
@@ -1373,6 +1374,8 @@ class Hub:
             raise HubError("that is no commit of this project")
         self._settle_runs()
         setup, tests = self.db.execute("SELECT setup_command, test_command FROM rooms WHERE id=?", (room_id,)).fetchone()
+        if shown is not None and shown != {"setup_command": setup, "test_command": tests}:
+            raise HubError("the commands have changed since they were shown to you, so nothing was run: look at the new ones, and ask again")
         if not tests.strip():
             raise HubError("the human has not set a test command for this room")
         if a and self.db.execute(f"SELECT 1 FROM test_runs WHERE requested_by_agent_id=? AND state IN {UNFINISHED}",

@@ -43,7 +43,7 @@ ACTIONS = {
     "decide": {"rid", "allow", "remember", "note"},
     "revoke_rule": {"rule_id"},
     "set_commands": {"room_id", "test_command", "setup_command"},
-    "verify": {"room_id", "ref"},  # and no agent_id: here it is always the human who asks, and whose call is its own approval
+    "verify": {"room_id", "ref", "shown"},  # and no agent_id: here it is always the human who asks, and approves what the page showed
     "cancel_run": {"run_id"},
 }
 POLL = 0.2  # seconds between two looks at whether anything changed
@@ -154,6 +154,8 @@ class Ui:
             return _refuse(400, f"{action} does not take every argument it was given")
         if action == "post":
             args["sender_id"] = None  # the human
+        if action == "verify" and not args.get("shown"):
+            return _refuse(400, "verify needs the commands that the page showed")
         method = getattr(self.hub, action)
         try:
             inspect.signature(method).bind(**args)
