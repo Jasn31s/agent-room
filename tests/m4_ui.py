@@ -17,7 +17,7 @@ from unittest import mock
 
 from playwright.async_api import expect
 
-from agent_room import hub as hub_module, verify
+from agent_room import hub as hub_module, verify, web
 
 from .m3_ui import COOKIE, FOREIGN, SECRET, SIZES, UiCase
 from .m4_verify import OPEN, Repository, running
@@ -56,7 +56,7 @@ class Tests(UiCase):
         await self.in_the_list(room).click()
         await expect(self.in_the_list(room)).to_have_attribute("aria-current", "true")
 
-    async def tests(self):
+    async def open_tests(self):
         """The dialog. Its button also says whether a test is running."""
         dialog = self.page.get_by_role("dialog", name="Tests", exact=True)
         if not await dialog.is_visible():
@@ -70,7 +70,7 @@ class Tests(UiCase):
     async def given(self, test, setup=""):
         """The human gives the room these commands. The dialog stays open."""
         await expect(self.page.locator("#branches label")).to_have_count(self.q("SELECT COUNT(branch) FROM agents WHERE room_id=?", self.room)[0][0])
-        dialog = await self.tests()  # what is chosen in it does not change while it is open
+        dialog = await self.open_tests()  # what is chosen in it does not change while it is open
         commands = dialog.get_by_role("form", name="Commands", exact=True)
         if not await commands.is_visible():
             await dialog.get_by_text("Change the commands").click()
@@ -83,7 +83,7 @@ class Tests(UiCase):
 
     async def run_tests(self, what=None, ref=None):
         """Click on "Run the tests", for this or for what is chosen there. Returns the run's number."""
-        form = (await self.tests()).get_by_role("form", name="Test a commit")
+        form = (await self.open_tests()).get_by_role("form", name="Test a commit")
         if what:
             await form.get_by_role("radio", name=what).check()
         if ref is not None:
@@ -129,7 +129,7 @@ class Tests(UiCase):
         await self.fill(rooms, Name="given", Project_directory=self.project, Setup_command="npm ci", Test_command="npm test")
         await self.press(rooms, "Create room")
         await expect(self.in_the_list("given")).to_have_attribute("aria-current", "true")
-        dialog = await self.tests()
+        dialog = await self.open_tests()
         commands = dialog.get_by_role("form", name="Commands", exact=True)
         await expect(self.page.locator("#what-runs dd").first).to_have_text("npm ci")
         self.assertEqual((await self.what_runs(), saved("given")), ([["setup", "npm ci"], ["tests", "npm test"]], ("npm ci", "npm test")))
@@ -148,7 +148,7 @@ class Tests(UiCase):
         await commands.get_by_label("Test command").fill("typed in the wrong room")
         await self.press(dialog, "Done")
         await self.visit("code")  # it has none yet: it asks for one, and offers nothing to click
-        await self.tests()
+        await self.open_tests()
         await expect(dialog.get_by_text("Which command runs the tests?")).to_be_visible()
         await expect(dialog.get_by_role("button", name="Run the tests")).to_be_hidden()
         self.assertEqual(await commands.get_by_label("Test command").input_value(), "")
@@ -193,7 +193,7 @@ class Tests(UiCase):
         anns, bobs = [self.commit(f"echo {name} > a.txt", self.hub.agent(agent)["worktree_path"]) for name, agent in (("ann", ann), ("bob", bob))]
         self.sh(f"git tag room/code/bob {self.sha}; git tag v1 {self.sha}")  # git takes a tag before a branch of the same name
         await self.given("cat a.txt", "true")
-        asked, dialog = [], await self.tests()
+        asked, dialog = [], await self.open_tests()
         self.page.on("request", lambda request: request.url.endswith("/api/verify") and asked.append(json.loads(request.post_data)))
         form = dialog.get_by_role("form", name="Test a commit")
         self.assertEqual([re.sub(r"\s+", " ", text) for text in await form.locator("#what label").evaluate_all("all => all.map((e) => e.innerText)")],
@@ -211,9 +211,10 @@ class Tests(UiCase):
                 if what == "bob":  # what comes in while the dialog is closed does not change the choice either
                     await self.press(dialog, "Done")
                     await expect(self.page.locator("#messages .run")).to_have_count(1)
-                    await self.tests()
+                    await self.open_tests()
                 row = await self.over(run)
-                self.assertEqual((asked[-1], row["commit_sha"], row["requested_by_agent_id"], row["output_tail"]), ({"room_id": self.room, "ref": sent}, sha, None, f"{says}\n"))
+                self.assertEqual((asked[-1], row["commit_sha"], row["requested_by_agent_id"], row["output_tail"]),
+                                 ({"room_id": self.room, "ref": sent, "shown": {"setup_command": "true", "test_command": "cat a.txt"}}, sha, None, f"{says}\n"))
                 await self.seen(self.row(run), f"Tests passed on {sha[:12]} for you")
         self.assertEqual(self.q("SELECT COUNT(*) FROM permission_requests")[0][0], 0)  # nobody was asked
 
@@ -229,9 +230,32 @@ class Tests(UiCase):
         await self.press(dialog, "Done")
         await self.visit("demo")  # nor does it stay chosen, or typed, for another room
         await self.visit("code")
-        await self.tests()
+        await self.open_tests()
         await expect(form.get_by_role("radio", name="ann")).to_be_checked()
         self.assertEqual(await form.locator("[name=ref]").input_value(), "")
+
+    async def test_ac22_a_click_approves_the_commands_that_the_page_shows(self):
+        """They can be changed in another tab, and this one is slow: it is not told, and looks again only when it has a reason to."""
+        await self.given("echo one", "true")
+        asked = []
+        with mock.patch.object(web, "POLL", 3600):
+            self.page = await self.sign_in()
+            await self.visit("code")
+        self.page.on("request", lambda request: request.url.endswith("/api/verify") and asked.append(json.loads(request.post_data)["shown"]))
+        form, shown = (await self.open_tests()).get_by_role("form", name="Test a commit"), self.page.locator("#what-runs dd")
+        await form.get_by_label("Commit", exact=True).fill("main")
+        old = ["true", "echo one"]
+        for new in (["true", "echo two\u202e"], ["false", "echo two\u202e"]):
+            self.hub.set_commands(self.room, new[1], new[0])
+            await expect(shown).to_have_text([text.replace("\u202e", "\\u202e") for text in old])
+            await self.press(form, "Run the tests")
+            await self.seen(form.get_by_role("alert"), "the commands have changed since they were shown to you, so nothing was run")
+            await expect(shown).to_have_text([text.replace("\u202e", "\\u202e") for text in new])  # now it shows them, and what was typed is still there
+            self.assertEqual((self.last(), asked[-1], await form.get_by_label("Commit", exact=True).input_value()), (0, dict(zip(("setup_command", "test_command"), old)), "main"))
+            old = new
+        run = await self.run_tests()  # and this click approves them
+        row = await self.over(run)
+        self.assertEqual((row["setup_command"], row["command"], row["reason"], asked[-1]), (*new, "setup", dict(zip(("setup_command", "test_command"), new))))
 
     async def test_ac22_a_click_tests_what_was_chosen_when_it_was_made(self):
         """An agent that gets its branch meanwhile comes into the list, and takes nobody's place. The run is seen, however long the list is."""
@@ -247,7 +271,7 @@ class Tests(UiCase):
         await expect(chosen).to_have_text("bob")
         await self.press(self.page.get_by_role("form", name="Test a commit"), "Run the tests")
         await expect(self.row(1)).to_be_in_viewport(ratio=1)
-        await self.press(await self.tests(), "Done")
+        await self.press(await self.open_tests(), "Done")
         await self.visit("demo")
         await self.visit("code")
         await expect(chosen).to_have_text("ann")
@@ -256,19 +280,19 @@ class Tests(UiCase):
         with tempfile.TemporaryDirectory() as home:
             await self.restart(home)
             page = await self.sign_in()
-            await expect(page.get_by_role("complementary").get_by_role("button", name="Accounts")).to_be_visible()
+            await expect(page.locator("#next-step")).to_be_visible()  # it has read how things are; before that, this button is hidden anyway
             await expect(page.locator("#open-tests")).to_be_hidden()
             await self.restart()  # the other home is about to go
 
     async def test_ac22_a_room_without_a_repository_says_so(self):
         await self.visit("demo")
-        dialog = await self.tests()
+        dialog = await self.open_tests()
         await expect(dialog).to_have_text(re.compile("This room's project was not a git repository when the room was made. There is no commit here that could be tested."), use_inner_text=True)
         for offer in (dialog.get_by_role("form"), dialog.get_by_role("button", name="Run the tests"), dialog.get_by_text("Recent runs")):
             await expect(offer).to_be_hidden()
         await self.press(dialog, "Done")
         await self.visit("code")
-        await self.seen(await self.tests(), "None in this room yet.")
+        await self.seen(await self.open_tests(), "None in this room yet.")
 
     # ---- 3. cancel
 
@@ -367,7 +391,7 @@ class Tests(UiCase):
         await self.restart()
         self.page = await self.sign_in()
         await self.visit("code")
-        await self.tests()
+        await self.open_tests()
         await ends("Tests interrupted", "off", "interrupted", "you", "the hub was shut down")
         self.assertEqual((await self.told(), await self.told("#runs")), (expected, expected[::-1]))
         known = re.search(r"state IN \(('waiting'[^)]*)\)", Path(hub_module.__file__).with_name("schema.sql").read_text())[1]
@@ -404,7 +428,7 @@ class Tests(UiCase):
                 self.hub._insert_message(self.room, None, "human", "chat", None, "something else")
                 await self.seen(self.page.locator("#messages > li").last, "something else")
                 self.assertTrue(await run.locator("dd.main").evaluate("e => e.read"))  # whoever reads it is not disturbed
-                await self.press(await self.tests(), "Done")
+                await self.press(await self.open_tests(), "Done")
         self.assertIsNone(await self.page.evaluate("window.ran"))
         self.assertEqual([url for url in self.asked if "leak" in url], [])
 
@@ -420,7 +444,7 @@ class Tests(UiCase):
         await expect(self.page.locator("#messages > li")).to_have_count(200)
         await expect(self.page.locator("#runs > li")).to_have_count(21)
         self.assertEqual(await self.page.locator("#runs > li").evaluate_all("all => all.map((e) => e.ariaLabel)"), [f"Run {n}" for n in (*range(30, 10, -1), 3)])
-        await self.press(await self.tests(), "Done")
+        await self.press(await self.open_tests(), "Done")
         await expect(self.page.locator("#messages .run")).to_have_count(0)
         await self.press(self.page, "Show older messages")
         await expect(self.page.locator("#messages > li")).to_have_count(230)
@@ -432,7 +456,7 @@ class Tests(UiCase):
     async def test_ac22_a_request_says_what_an_allow_means(self):
         ann = await self.launch("ann", "codex", *TOLD, *TOLD)
         await self.given("cat a.txt", "true")
-        await self.press(await self.tests(), "Done")
+        await self.press(await self.open_tests(), "Done")
         rules = lambda: [tuple(row) for row in self.q("SELECT scope, scope_id, tool, decision FROM permission_rules")]
         _, rid, other = await self.request(ann, command="make")
         await expect(other.locator(".risk")).to_have_count(0)  # it is about this one tool
@@ -517,16 +541,22 @@ class Tests(UiCase):
         await self.given("true")
         good = {"Cookie": f"{COOKIE}={await self.cookie()}", "Origin": self.hub.base_url, SECRET: await self.secret()}
         ask = lambda action, headers=good, **data: self.attacker.post(self.ui + f"api/{action}", headers=headers, data=data)
-        before = self.dump()
+        before, shown = self.dump(), {"setup_command": "", "test_command": "true"}
         for agent in (ann, None, 0):
-            answer = await ask("verify", room_id=self.room, ref="main", agent_id=agent)
+            answer = await ask("verify", room_id=self.room, ref="main", shown=shown, agent_id=agent)
             self.assertEqual((answer.status, await answer.json()), (400, {"error": "verify does not take every argument it was given"}))
-        for action, data in (("verify", {"room_id": self.room, "ref": "main"}), ("set_commands", {"room_id": self.room, "test_command": "x"}), ("cancel_run", {"run_id": 1})):
+        for nothing in ({}, *({"shown": empty} for empty in (None, {}, [], "", False))):  # nor does it take a click for the commands it did not see
+            answer = await ask("verify", room_id=self.room, ref="main", **nothing)
+            self.assertEqual((answer.status, await answer.json()), (400, {"error": "verify needs the commands that the page showed"}))
+        for other in ({**shown, "test_command": "make"}, {**shown, "setup_command": None}, {"test_command": "true"}, {**shown, "more": 1}, ["", "true"], True):
+            answer = await ask("verify", room_id=self.room, ref="main", shown=other)
+            self.assertEqual((answer.status, (await answer.json())["error"][:25]), (409, "the commands have changed"))
+        for action, data in (("verify", {"room_id": self.room, "ref": "main", "shown": shown}), ("set_commands", {"room_id": self.room, "test_command": "x"}), ("cancel_run", {"run_id": 1})):
             for what, headers in (("no secret", {**good, SECRET: ""}), ("another port's page", {**good, "Origin": "http://127.0.0.1:1"})):
                 with self.subTest(action, what=what):
                     self.assertIn((await ask(action, headers, **data)).status, (401, 403))
         self.assertEqual(self.dump(), before)
-        answer = await ask("verify", room_id=self.room, ref="main")  # the same, without the agent
+        answer = await ask("verify", room_id=self.room, ref="main", shown=shown)  # the same, without the agent
         self.assertEqual((answer.status, await answer.json()), (200, {"result": {"run": 1, "commit": self.sha}}))
         self.assertIsNone((await self.over(1))["requested_by_agent_id"])
 
@@ -555,7 +585,7 @@ class Tests(UiCase):
                     await self.page.set_viewport_size({"width": width, "height": height})
                     await self.page.locator("#messages summary").evaluate_all("all => all.forEach((s) => s.parentElement.open = true)")
                     self.assertEqual(await self.page.evaluate(wide), [])
-                    for dialog, places in ((None, ("#messages", ".risk", ".agent.open")), (await self.tests(), ("#tests",))):
+                    for dialog, places in ((None, ("#messages", ".risk", ".agent.open")), (await self.open_tests(), ("#tests",))):
                         if dialog:
                             await self.page.locator("#tests details").evaluate_all("all => all.forEach((e) => e.open = true)")
                             await dialog.get_by_role("radio", name="Another commit").check()
@@ -580,7 +610,7 @@ class Tests(UiCase):
                 await self.page.keyboard.press("Tab")
             self.fail("not reached with Tab")
 
-        await expect(self.agent_box("ann")).to_be_visible()
+        await expect(self.page.locator("#branches label")).to_have_count(1)  # what is chosen does not change while the dialog is open
         await to(self.page.locator("#open-tests"), "Enter")
         await to(self.page.get_by_role("form", name="Commands", exact=True).get_by_label("Test command"), "End")
         await self.page.keyboard.type(NAP)

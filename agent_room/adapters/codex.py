@@ -1,21 +1,44 @@
 """Codex: one `codex app-server` per agent, JSON-RPC 2.0 over stdio (ARCHITECTURE §3.2)."""
 import asyncio
+import errno
 import hashlib
 import json
 import logging
+import os
 import re
 import sys
+from pathlib import Path
 
 from ..server import ROOM_INSTRUCTIONS
-from . import child_env, loopback
+from ..verify import GitError
+from . import GONE, child_env, loopback
 from .jsonrpc import JsonRpc, RpcError
 from .process import Child, NotRunning
 
 log = logging.getLogger("agent_room")
-VERSION = "0.177.4"  # the CLI version this adapter was verified against (pinned)
+VERSION = "0.180.0"  # the CLI version this adapter was verified against (pinned)
 SANDBOX = {"read-only": "read-only", "strict": "read-only", "workspace": "workspace-write"}  # §9
-IDS = ("threadId", "turnId", "itemId", "approvalId", "reason")  # labels of a request, not what it asks to do
+# What the CLI says of that sandbox. All of it is compared: a field that is looser, or new, is a mismatch.
+REPORTED = {"read-only": {"type": "readOnly", "networkAccess": False},
+            "workspace-write": {"type": "workspaceWrite", "networkAccess": False, "writableRoots": [],
+                                "excludeTmpdirEnvVar": False, "excludeSlashTmp": False}}
+# Labels of a request, not what it asks to do. The last three differ between two requests for the same command.
+IDS = ("threadId", "turnId", "itemId", "approvalId", "reason", "startedAtMs", "proposedExecpolicyAmendment", "availableDecisions")
 TOOLS = {"commandExecution": "command", "fileChange": "file_change", "mcpToolCall": "mcp_tool", "webSearch": "network"}
+
+
+def untrusted(cwd):
+    """The setting that keeps a project's own .codex/ out. For the real path of the folder and of each one above it, because Codex
+    judges each by itself. On the command line, because it reads some of them before the first call."""
+    real = Path(cwd).resolve()
+    return "projects={" + ",".join(json.dumps(str(p), ensure_ascii=False) + '={trust_level="untrusted"}' for p in (real, *real.parents)) + "}"
+
+
+def _whole(change):
+    """Whether an edit says all that the human has to see of a file: which one, what happens to it, and the text."""
+    kind = change.get("kind") if isinstance(change, dict) else None
+    return isinstance(kind, dict) and kind.get("type") in ("add", "delete", "update") \
+        and isinstance(change.get("path"), str) and isinstance(change.get("diff"), str)
 
 
 def classify(item_type):
@@ -39,31 +62,51 @@ class CodexAdapter:
         self.held = None  # while a turn/start is unanswered: the turn frames read meanwhile, else None
 
     def expected_config(self, mode):
-        return {"version": VERSION, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode]}
+        return {"version": VERSION, "approvalPolicy": "on-request", "approvalsReviewer": "user",
+                "sandbox": json.dumps(REPORTED[SANDBOX[mode]], sort_keys=True)}
 
     async def start(self, *, mode, resume_id, token, base_url, emit, ask):
         loopback(base_url)
         self.mode, self.emit, self.ask = mode, emit, ask
-        self.child = Child([sys.executable, self.binary, "app-server"], child_env("codex", self.run, self.config_dir, token),
-                           self.cwd, self._message, self._exited)
+        self.child = Child([sys.executable, self.binary, "app-server", "-c", untrusted(self.cwd)],
+                           child_env("codex", self.run, self.config_dir, token), self.cwd, self._message, self._exited)
         self.rpc = JsonRpc(self.child.send, self._request, self._notification)
-        await self.child.start()
-        hello = await self._call("initialize", {"clientInfo": {"name": "agent-room", "version": "0.1.0"}})
+        try:
+            await self.child.start()
+        except OSError as e:
+            if e.errno != errno.E2BIG:
+                raise
+            raise GitError("its folder is too deep: Codex has to be told every folder above it, and this computer does not take a "
+                           "command that long. Use a project with a shorter path.") from None  # leaving one out would let it obey the project
+        hello = await self._call("initialize", {"clientInfo": {"name": "agent-room", "version": "0.1.0"},
+                                               "capabilities": {"experimentalApi": True}})  # interrupt() needs it
         await self.rpc.notify("initialized")
         policy = {"cwd": self.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode],
                   "developerInstructions": ROOM_INSTRUCTIONS,
-                  "config": {"mcp_servers": {"room": {"url": f"{base_url}/mcp/room", "bearer_token_env_var": "AGENT_ROOM_TOKEN",
-                                                      "default_tools_approval_mode": "auto"}}}}
-        thread = await (self._call("thread/resume", {"threadId": resume_id, **policy}) if resume_id
-                        else self._call("thread/start", policy))
+                  "config": {"features": {"apps": False,  # no connectors of the user's ChatGPT account
+                                          "goals": False,  # no turns that nobody asked for
+                                          "multi_agent_v2": False},  # no helpers: they go on after an interrupt
+                             "agents": {"enabled": False},  # this too, for each of the two brings them
+                             "web_search": "cached",  # OpenAI's own copy of the web; "live" opens any address, unasked
+                             "sandbox_workspace_write": {"network_access": False, "writable_roots": [],
+                                                         "exclude_tmpdir_env_var": False, "exclude_slash_tmp": False},
+                             "mcp_servers": {"room": {"url": f"{base_url}/mcp/room", "bearer_token_env_var": "AGENT_ROOM_TOKEN",
+                                                      "default_tools_approval_mode": "approve"}}}}  # the hub judges each call (§9)
+        try:
+            thread = await (self._call("thread/resume", {"threadId": resume_id, "excludeTurns": True, **policy}) if resume_id
+                            else self._call("thread/start", policy))
+        except RpcError as e:
+            if (e.code, e.message) == (-32600, f"no rollout found for thread id {resume_id}"):  # any other error may pass
+                await emit({"type": "session", "session_id": None})
+                await emit({"type": "exit", "detail": GONE})
+            raise
         self.thread_id = thread["thread"]["id"]
-        await emit({"type": "session", "session_id": self.thread_id})
         agent = hello.get("userAgent")
         version = re.match(r"[^/\s]+/(\S+)", agent) if isinstance(agent, str) else None  # unconfirmed format: tier 3
         if version and version[1] != VERSION:
             log.warning("codex %s is not the pinned %s", version[1], VERSION)
         return {"version": version and version[1], "approvalPolicy": thread.get("approvalPolicy"),
-                "approvalsReviewer": thread.get("approvalsReviewer"), "sandbox": thread.get("sandbox")}
+                "approvalsReviewer": thread.get("approvalsReviewer"), "sandbox": json.dumps(thread.get("sandbox"), sort_keys=True)}
 
     async def _call(self, method, params):
         return await asyncio.wait_for(self.rpc.call(method, params), self.START_TIMEOUT)
@@ -96,14 +139,21 @@ class CodexAdapter:
         # this turn, in the order it came; a completion among them means the turn ran to completion already (R6, R9).
         if not steer:
             self.turn_id = turn["id"]
+            await self.emit({"type": "session", "session_id": self.thread_id})  # kept from now on: it can be resumed
             for frame in held:
                 await self._owned(*frame)
 
     async def interrupt(self):
         if not self.turn_id:  # turn/start not answered yet, or no turn running: say so rather than drop it
             raise RuntimeError("no turn to interrupt: Codex has not named a running turn")
-        await asyncio.wait_for(self.rpc.call("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id}),
-                               self.ACK_TIMEOUT)
+        try:
+            await asyncio.wait_for(self.rpc.call("turn/interrupt", {"threadId": self.thread_id, "turnId": self.turn_id}),
+                                   self.ACK_TIMEOUT)
+        except RpcError:
+            if self.turn_id:
+                raise  # else it has just ended by itself, and what it had started is still to be ended
+        await asyncio.wait_for(self.rpc.call("thread/backgroundTerminals/clean", {"threadId": self.thread_id}),
+                               self.ACK_TIMEOUT)  # the turn is over, and what it had started would go on
 
     async def stop(self):
         if self.child:
@@ -142,6 +192,11 @@ class CodexAdapter:
         if method == "turn/completed":
             done = params["turn"].get("id") if isinstance(params.get("turn"), dict) else None
             if self.turn_id and done == self.turn_id:
+                error = params["turn"].get("error")
+                if isinstance(error, dict) and isinstance(error.get("message"), str):  # an expired login, a used-up plan
+                    if self.reply:  # a message of its own: a long one is cut at its end, and would take the failure with it
+                        await self.emit({"type": "text", "text": self.reply})
+                    self.reply = f"(Codex could not finish this turn: {error['message']})"
                 await self._end(done)
         elif self.turn_id and params.get("turnId") == self.turn_id:
             await self._completed(params["item"] if isinstance(params.get("item"), dict) else {})
@@ -174,7 +229,9 @@ class CodexAdapter:
     async def _completed(self, item):
         """A turn's own output, once the item is tied to the turn this launch runs."""
         kind = item.get("type")
-        if kind == "agentMessage" and isinstance(item.get("text"), str):
+        if kind == "agentMessage" and item.get("delivery") == "async":  # for the human, while the turn goes on
+            await self.emit({"type": "text", "text": item.get("text")})
+        elif kind == "agentMessage" and isinstance(item.get("text"), str):
             self.reply = item["text"]  # the turn's answer is its last message, recorded when the turn ends
         elif kind == "reasoning":
             summary = item.get("summary")
@@ -190,10 +247,17 @@ class CodexAdapter:
             return {"decision": "accept" if allowed else "decline"}
         if method == "item/fileChange/requestApproval":
             changes = self.items.get(params.get("itemId"), {}).get("changes")
-            paths = [c.get("path") for c in changes if isinstance(c, dict)] if isinstance(changes, list) else []
-            allowed = bool(paths)  # a change whose files are unknown is not approved
-            for path in paths:
-                allowed = allowed and await self._ask("fileChange", {"path": path})
+            changes = changes if isinstance(changes, list) and all(map(_whole, changes)) else []
+            allowed = bool(changes)  # an edit that leaves something out is not approved, and nobody is asked
+            held = []  # there is one answer for all the files, after the last yes: so each has to hold then
+            for c in changes:
+                kind = c["kind"]
+                for path in (c.get("path"), *filter(None, [kind.get("move_path")])):  # a file that moves has two places
+                    change, new = kind.get("type"), kind.get("type") == "add" or path == kind.get("move_path")
+                    if new and isinstance(path, str) and os.path.lexists(os.path.join(self.cwd, path)):
+                        change = "replace"  # Codex does not say that a file is there already, and that its text is lost
+                    allowed = allowed and await self._ask("fileChange", {"path": path, "change": change, "diff": c.get("diff")}, held)
+            allowed = allowed and not any(outdated() for outdated in held)
             return {"decision": "accept" if allowed else "decline"}
         if method == "item/permissions/requestApproval":  # never granted in V1 (§9): recorded, then an empty grant
             await self._ask(method, {k: v for k, v in params.items() if k not in IDS})
@@ -205,6 +269,6 @@ class CodexAdapter:
             return {"action": "accept" if allowed else "decline"}
         raise RpcError(-32601, "not supported by Agent Room")
 
-    async def _ask(self, tool, tool_input):
-        allowed, _ = await self.ask(tool, tool_input)
+    async def _ask(self, tool, tool_input, held=None):
+        allowed, _ = await self.ask(tool, tool_input, held=held)
         return allowed is True  # nothing but an explicit True is an allow

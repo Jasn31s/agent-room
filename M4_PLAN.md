@@ -171,6 +171,7 @@ run again by itself. Only `passed` and `failed` have an exit status.
 ## 6. Last and separate: what M4 needs from the page
 
 Not started until the redesign (branch `claude/serene-ramanujan-f97d00`) is on main, and the hub part is accepted without it.
+(Both are accepted, and you had the redesign, `ce7349a`, merged into this branch. What was built: M4_IMPLEMENTATION.md, "Step 5".)
 Steps 1 to 4 share no file with that branch but README. Its page and today's both show an agent's `verify` request with every
 field, and the result as a message (probed). Neither can set a room's commands, so until this step only tests use runs.
 
@@ -180,7 +181,8 @@ commands and last 20 runs, and each agent's branch.
 **The page:**
 1. The two commands, when a room is made and changeable later.
 2. Verify, for an agent's branch or a commit you type. It shows the commands first, because the click is the approval. The
-   branch is sent as `refs/heads/…`, or a tag of the same name would win (probed).
+   branch is sent as `refs/heads/…`, or a tag of the same name would win (probed). The commands that it shows are sent as well:
+   if they have changed since, nothing runs, and the page shows the new ones (added after Codex's look at `27cf93d`).
 3. Cancel, on a run that has not ended.
 4. A result as a verdict in words, taken from the run and not from the text (`message_id` links them), with the output
    folded away.
@@ -190,7 +192,7 @@ commands and last 20 runs, and each agent's branch.
 
 | # | Criterion |
 |---|---|
-| AC-22 | Playwright, from the page alone: items 1 to 6, with every ending of section 5 in words. Output with markup or hidden characters shows as inert text. A `verify` action that names an agent is refused. |
+| AC-22 | Playwright, from the page alone: items 1 to 6, with every ending of section 5 in words. Output with markup or hidden characters shows as inert text. A `verify` action that names an agent is refused, and so is one for commands that the room no longer has. |
 
 ## 7. Not in M4, and risks
 

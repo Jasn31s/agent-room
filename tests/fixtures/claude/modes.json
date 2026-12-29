@@ -1,30 +1,161 @@
 {
  "read-only": {
   "permission_mode": "manual",
+  "reported": "default",
   "settings": {
-   "showThinkingSummaries": true
+   "showThinkingSummaries": true,
+   "crossSessionInbound": "refuse",
+   "permissions": {
+    "deny": [
+     {
+      "$re": "Edit\\(//.+/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*/\\.claude/agent-memory/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*/\\.claude/agent-memory-local/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*/\\.claude/launch\\.json\\)"
+     },
+     "Agent(isolation:*)"
+    ],
+    "ask": [
+     "WebFetch"
+    ]
+   },
+   "hooks": {
+    "WorktreeCreate": [
+     {
+      "hooks": [
+       {
+        "type": "command",
+        "command": "false"
+       }
+      ]
+     }
+    ]
+   },
+   "sandbox": {
+    "autoAllowBashIfSandboxed": false
+   },
+   "env": {
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"
+   }
   },
-  "extra": [
-   "--disallowedTools",
-   "Edit,Write,NotebookEdit"
-  ]
+  "tools": "Bash,Read,WebFetch,WebSearch,Task,TaskStop,Skill,ToolSearch"
  },
  "strict": {
   "permission_mode": "manual",
+  "reported": "default",
   "settings": {
-   "showThinkingSummaries": true
+   "showThinkingSummaries": true,
+   "crossSessionInbound": "refuse",
+   "permissions": {
+    "deny": [
+     {
+      "$re": "Edit\\(//.+/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*/\\.claude/agent-memory/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*/\\.claude/agent-memory-local/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*/\\.claude/launch\\.json\\)"
+     },
+     "Agent(isolation:*)"
+    ],
+    "ask": [
+     "WebFetch"
+    ]
+   },
+   "hooks": {
+    "WorktreeCreate": [
+     {
+      "hooks": [
+       {
+        "type": "command",
+        "command": "false"
+       }
+      ]
+     }
+    ]
+   },
+   "sandbox": {
+    "autoAllowBashIfSandboxed": false
+   },
+   "env": {
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"
+   }
   },
-  "extra": []
+  "tools": "Bash,Read,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,TaskStop,Skill,ToolSearch"
  },
  "workspace": {
   "permission_mode": "acceptEdits",
+  "reported": "acceptEdits",
   "settings": {
    "showThinkingSummaries": true,
+   "crossSessionInbound": "refuse",
+   "permissions": {
+    "deny": [
+     {
+      "$re": "Edit\\(//.+/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*/\\.claude/agent-memory/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*/\\.claude/agent-memory-local/\\*\\*\\)"
+     },
+     {
+      "$re": "Edit\\(//.+/\\*\\*/\\.claude/launch\\.json\\)"
+     },
+     "Agent(isolation:*)"
+    ],
+    "ask": [
+     "WebFetch"
+    ]
+   },
+   "hooks": {
+    "WorktreeCreate": [
+     {
+      "hooks": [
+       {
+        "type": "command",
+        "command": "false"
+       }
+      ]
+     }
+    ]
+   },
    "sandbox": {
     "enabled": true,
-    "autoAllowBashIfSandboxed": true
+    "autoAllowBashIfSandboxed": true,
+    "filesystem": {
+     "disabled": false,
+     "denyWrite": [
+      {
+       "$re": "/.+/\\.git"
+      }
+     ]
+    }
+   },
+   "env": {
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"
    }
   },
-  "extra": []
+  "tools": "Bash,Read,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,TaskStop,Skill,ToolSearch"
  }
 }

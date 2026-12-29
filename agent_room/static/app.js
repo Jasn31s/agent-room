@@ -412,7 +412,7 @@ const GIVEN = {  // what each form gives its action
   create_room: ({ name, project_path, auto_turn_budget }) => ({ name, project_path, auto_turn_budget: Number(auto_turn_budget) }),
   add_profile: (given) => given,
   set_commands: (given) => ({ ...given, room_id: Number(commands.dataset.room) }),  // a room just made may not be on the page yet
-  verify: ({ what, ref }) => ({ room_id: state.room, ref: what || ref.trim() }),
+  verify: ({ what, ref }) => ({ room_id: state.room, ref: what || ref.trim(), shown: JSON.parse($("what-runs").dataset.shows) }),
 };
 const THEN = {
   create_agent: ([, token]) => {
@@ -442,7 +442,7 @@ for (const form of document.querySelectorAll("form[data-action]")) {
     const action = form.dataset.action, given = Object.fromEntries(new FormData(form));
     const answer = await act(action, GIVEN[action](given), form.querySelector(".error"));
     form.busy = false;
-    if (!answer) return;  // refused: what was typed stays
+    if (!answer) return refresh();  // refused: what was typed stays, and the page shows how things are by now
     if (action !== "verify") form.reset();  // that one often tests the same branch again
     THEN[action]?.(answer.result, given);
   };
@@ -508,9 +508,9 @@ function renderTests() {
   commands.dataset.room = r.id;
   for (const name of ["setup_command", "test_command"]) commands.elements[name].defaultValue = r[name];  // it shows, unless something has been typed
   put($("commands").querySelector("summary > span"), ready ? "Change the commands" : "Which command runs the tests?");
-  const saved = JSON.stringify(ran(r));
-  if ($("what-runs").dataset.of !== saved) $("what-runs").replaceChildren(fields(ran(r)));
-  $("what-runs").dataset.of = saved;
+  const pair = JSON.stringify({ setup_command: r.setup_command, test_command: r.test_command });
+  if ($("what-runs").dataset.shows !== pair) $("what-runs").replaceChildren(fields(ran(r)));
+  $("what-runs").dataset.shows = pair;  // a click approves these, and sends them along
 
   // By its full name: git would take a tag of the same name first.
   sync($("branches"), state.agents.filter((a) => a.branch), (a) => h("label", {}, h("input", { type: "radio", name: "what", value: `refs/heads/${a.branch}` }),

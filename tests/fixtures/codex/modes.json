@@ -1,11 +1,26 @@
 {
  "read-only": {
-  "sandbox": "read-only"
+  "sandbox": "read-only",
+  "reported": {
+   "type": "readOnly",
+   "networkAccess": false
+  }
  },
  "strict": {
-  "sandbox": "read-only"
+  "sandbox": "read-only",
+  "reported": {
+   "type": "readOnly",
+   "networkAccess": false
+  }
  },
  "workspace": {
-  "sandbox": "workspace-write"
+  "sandbox": "workspace-write",
+  "reported": {
+   "type": "workspaceWrite",
+   "networkAccess": false,
+   "writableRoots": [],
+   "excludeTmpdirEnvVar": false,
+   "excludeSlashTmp": false
+  }
  }
 }

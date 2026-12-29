@@ -14,6 +14,7 @@ from .process import Exact
 FAKES = Path(__file__).resolve().parents[2] / "tests" / "fakes"  # the only place a CLI may be launched from
 CLASSES = {"claude": ("claude", "ClaudeAdapter"), "codex": ("codex", "CodexAdapter"), "antigravity": ("acp", "AcpAdapter")}
 CONFIG_VARS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "antigravity": None}  # Antigravity has none (§6)
+GONE = "its earlier conversation is gone; the next start begins a new one"
 LOOPBACK = re.compile(r"http://127\.0\.0\.1:[0-9]{1,5}")
 
 
@@ -52,8 +53,10 @@ def adapter_for(hub, agent):
     for scratch in (run / "home", run / "config"):
         scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
     cwd = hub._workdir(agent)  # by its path: at a first start the worktree is made only after this
-    if hub._project(agent["room_id"])[1]:
+    project, repository = hub._project(agent["room_id"])
+    if repository:
         cwd = Exact(cwd)
     module, name = CLASSES[agent["provider"]]
     adapter = getattr(importlib.import_module(f"{__name__}.{module}"), name)
-    return adapter(binary=binary, run=run, config_dir=agent["config_dir"], cwd=cwd)
+    more = {"repository": project if repository else None} if name == "ClaudeAdapter" else {}
+    return adapter(binary=binary, run=run, config_dir=agent["config_dir"], cwd=cwd, **more)

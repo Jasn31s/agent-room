@@ -12,6 +12,7 @@ that is filled or emptied stands in the home until then, where no agent can writ
 Two things are deleted here and nothing else: a run's folder, and what an unfinished start made.
 """
 import asyncio
+import errno
 import hashlib
 import logging
 import os
@@ -312,6 +313,22 @@ def _entry(branch):
     return branch.replace("/", "+")
 
 
+def _make_writable(name, above):
+    """Let a folder's owner empty and move it. It is this folder that changes, and never what a link leads to that has taken its place."""
+    try:
+        itself = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)
+    except PermissionError:  # it cannot be read either, so its name is all there is to go by
+        try:
+            os.chmod(name, 0o700, dir_fd=above, follow_symlinks=False)
+        except (NotImplementedError, ValueError):  # Python's words for a link on Linux. A Mac changes the link itself, which does no harm
+            raise OSError(errno.ELOOP, "it is a link by now, or this system cannot tell") from None
+    else:
+        try:
+            os.fchmod(itself, 0o700)
+        finally:
+            os.close(itself)
+
+
 def _delete(path):
     """Delete a folder in the home, whatever is in it, or what stands in its place. A symbolic link is removed, not followed.
 
@@ -341,7 +358,7 @@ def _delete(path):
             # changed: a file can have another name elsewhere, and its mode is that one's too.
             if mode & 0o700 != 0o700:
                 with trying("making a folder writable"):
-                    os.chmod(name, 0o700, dir_fd=above)
+                    _make_writable(name, above)
             if level > DEEP:  # not the others: only one's own folder can be moved, and that can take room on the disk
                 with trying("moving a folder to the top"):
                     os.rename(name, up := secrets.token_hex(8), src_dir_fd=above, dst_dir_fd=top)

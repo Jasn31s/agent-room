@@ -706,11 +706,13 @@ class Hub:
             raise HubError(f"auto_turn_budget must be a whole number from 1 to {MAX_BUDGET}")
         if self.db.execute("SELECT 1 FROM rooms WHERE name=?", (name,)).fetchone():
             raise HubError(f"room {name} already exists")
-        # Settled here for good: agents that share a plain folder can make a .git in it themselves (§11).
+        # Both are settled here for good: agents that share a plain folder can make a .git in it themselves (§11), and the next
+        # hub may be started in another folder, where a relative path means another project.
         repository = os.path.lexists(os.path.join(os.path.expanduser(project_path), ".git"))
+        path = os.path.abspath(os.path.expanduser(project_path))
         return self._write(
             "INSERT INTO rooms(name, project_path, auto_turn_budget, auto_turns_left, repository) VALUES (?,?,?,?,?)",
-            (name, project_path, auto_turn_budget, auto_turn_budget, repository)).lastrowid
+            (name, path, auto_turn_budget, auto_turn_budget, repository)).lastrowid
 
     def set_commands(self, room_id, test_command, setup_command=""):
         """Human action: what a verification runs in this room (§10.1). Agents cannot change it."""
@@ -889,7 +891,8 @@ class Hub:
         Codex and Antigravity then go idle in the same process. Claude Code's interrupt is a SIGINT, which ends
         the process (§3.1), so it is started again and resumes its session: but only after that very exit, and
         not if the agent was stopped, refused or shut down meanwhile. Raises if the turn did not end; the agent
-        then keeps running and can be stopped.
+        then keeps running and can be stopped. Raises too if it ended and the CLI did not confirm the rest: what
+        the turn had started may still run.
         """
         self._open()
         a = self.agent(agent_id)
@@ -922,9 +925,12 @@ class Hub:
                 self._relaunch.discard(agent_id)
                 await self.start_agent(agent_id)
             return
+        running = self.agent(agent_id)["state"] == "running"  # looked at first: what waited may start a turn of its own
         await self._kick(agent_id)  # what was held back meanwhile
-        if problem and self.agent(agent_id)["state"] == "running":
+        if problem and running:
             raise HubError(f"agent {a['name']} {problem}; it keeps running. Try again, or stop it.")
+        if problem:
+            raise HubError(f"agent {a['name']} has ended its turn, but did not confirm that its commands have ended. Stop it to end them.")
 
     def _end(self, launch, final, reason):
         """Fence a launch at once and return the one task that confirms its exit.
@@ -1342,11 +1348,12 @@ class Hub:
             raise HubError("the agent has been stopped or interrupted")
         return a, launch
 
-    async def verify(self, room_id, ref=None, agent_id=None):
+    async def verify(self, room_id, ref=None, agent_id=None, shown=None):
         """Have the hub run the room's commands on a commit. Returns {"run", "commit"} once that is on record.
 
-        agent_id None means the human, whose call is its own approval. An agent's run waits for one. Either way
-        the result comes later, as a `test` message.
+        agent_id None means the human, whose call is its own approval: of the commands that were `shown`, and if the
+        room has others by now, nothing runs. An agent's run waits for an approval. Either way the result comes
+        later, as a `test` message.
         """
         self._open()
         self._room(room_id)
@@ -1373,6 +1380,8 @@ class Hub:
             raise HubError("that is no commit of this project")
         self._settle_runs()
         setup, tests = self.db.execute("SELECT setup_command, test_command FROM rooms WHERE id=?", (room_id,)).fetchone()
+        if shown is not None and shown != {"setup_command": setup, "test_command": tests}:
+            raise HubError("the commands have changed since they were shown to you, so nothing was run: look at the new ones, and ask again")
         if not tests.strip():
             raise HubError("the human has not set a test command for this room")
         if a and self.db.execute(f"SELECT 1 FROM test_runs WHERE requested_by_agent_id=? AND state IN {UNFINISHED}",
@@ -1501,17 +1510,29 @@ class Hub:
         named = re.compile("(?:" + "|".join(map(re.escape, needles)) + r")(?![\w-])")  # not a longer name
         return any(named.search(_SLASHES.sub("/", _norm(text))) for text in _strings(tool_input))
 
-    def _leads_to_protected(self, a, tool, tool_input):
-        """Whether the path a file tool is given leads there from the agent's worktree, through `..` or a symbolic link.
+    def _leads(self, a, tool, tool_input):
+        """Where the path a file tool is given leads from the agent's folder: with `..` shortened in the text, and as the file
+        system resolves it, through symbolic links. Both, because tools differ. Nothing if it is given no path."""
+        here, path = self._workdir(a), tool_input.get(ACTIONS[tool][1] or "path")
+        if not isinstance(path, str):
+            return []
+        path = os.path.join(here, os.path.expanduser(path))
+        if Path(path).is_relative_to(here):  # the room itself may be on a link: that takes no file out of its folder
+            path = os.path.join(os.path.realpath(here), Path(path).relative_to(here))
+        return [os.path.normpath(path), os.path.realpath(path)]
 
-        Judged twice, because tools differ: with `..` shortened in the text, and as the file system resolves it.
+    def _sees(self, a, action, tool, subject, tool_input):
+        """What a yes to a file rests on beside the request's text: where its path leads, and for a change whether a file is there."""
+        places = self._leads(a, tool, tool_input) if action in ("file_change", "file_read") else []
+        return [*places, os.path.lexists(places[0])] if places and action == "file_change" else places
+
+    def _leads_to_protected(self, a, tool, tool_input):
+        """Whether the path a file tool is given leads there from the agent's folder, through `..` or a symbolic link.
+
+        In a room on such a folder itself every path would, so there the human decides.
         shortcut: a path only. A search pattern, and a search of a folder above, still reach the human.
         """
-        path = tool_input.get(ACTIONS[tool][1] or "path")
-        if not isinstance(path, str):
-            return False
-        path = os.path.join(a["worktree_path"], os.path.expanduser(path))
-        return self._touches_protected([os.path.normpath(path), os.path.realpath(path)])
+        return not self._touches_protected([self._workdir(a)]) and self._touches_protected(self._leads(a, tool, tool_input))
 
     def _decide_by_rule(self, a, action, tool, subject, tool_input):
         """(allowed, reason, decided_by) without the human, or None when only the human can decide.
@@ -1523,7 +1544,7 @@ class Hub:
             return False, "read-only agents cannot change files", "builtin"
         if self._touches_protected(tool_input):
             return False, "touches Agent Room or provider credential storage", "builtin"
-        if a["worktree_path"] and action in ("file_change", "file_read") and self._leads_to_protected(a, tool, tool_input):
+        if action in ("file_change", "file_read") and self._leads_to_protected(a, tool, tool_input):
             return False, "touches Agent Room or provider credential storage", "builtin"
         rule = self.db.execute(
             "SELECT id, decision FROM permission_rules WHERE tool=? AND subject=? AND (scope='global' "
@@ -1538,7 +1559,7 @@ class Hub:
             return True, "remembered rule", f"rule:{rule['id']}"
         return None
 
-    async def request_permission(self, agent_id, tool, tool_input, asking=None, own=False) -> tuple[bool, str]:
+    async def request_permission(self, agent_id, tool, tool_input, asking=None, own=False, held=None) -> tuple[bool, str]:
         """Block until the request is decided. Whatever cannot be classified, stored or decided is denied.
 
         An adapter that asks on its CLI's behalf uses the `ask` it was given at start, which is
@@ -1546,6 +1567,8 @@ class Hub:
         successor. The gate needs no such binding, because a fenced launch has no token.
         `own` is the hub asking for a verification. Nobody else may ask for one: the human would be shown a
         request that names a run which does not exist.
+        `held` is a list for an adapter that needs several yeses for one answer, as for an edit of several files. Each
+        yes adds a check that says why it does not hold any more, or None: the adapter asks them all just before it answers.
         """
         rid = launch = fut = None
         granted = False
@@ -1568,22 +1591,31 @@ class Hub:
                 "INSERT INTO permission_requests(agent_id, tool, subject, input_json) VALUES (?,?,?,?)",
                 (agent_id, scrub(str(tool))[:128], "" if problem else subject, json.dumps(clean))).lastrowid
             call = (a, action, tool, subject, tool_input)
+            saw = [] if problem else self._sees(*call)
+            if len(set(saw[:2])) > 1:  # a link may take an edit out of the project: the human sees where
+                self._write("UPDATE permission_requests SET input_json=? WHERE id=?",
+                            (json.dumps({**clean, "leads to": scrub(saw[1])}), rid))
             ruled = (False, problem, "builtin") if problem else self._decide_by_rule(*call)
+            outdated = partial(self._outdated, launch, call, saw, bool(ruled))
             if ruled:
                 allowed, reason, by = ruled
                 with self._tx():  # so that a record that fails half way is not left standing as an allow
                     recorded = self._record(rid, allowed, reason, by)
                 if not recorded and allowed:
                     return False, "denied: " + unfinished  # no grant without its record
+                if allowed and held is not None:
+                    held.append(outdated)
                 return allowed, reason
             fut = asyncio.get_running_loop().create_future()
             self.pending[rid], self._asked[rid] = fut, call
             launch.requests.add(rid)
             allowed, reason = await fut
             if allowed:  # decided, but not yet handed over: that is the grant, so it is judged as of now
-                stale = self._stale(launch, call)
+                stale = outdated()
                 if stale:
                     return False, stale
+                if held is not None:
+                    held.append(outdated)
             granted = allowed
             return allowed, reason
         except Exception as e:
@@ -1617,6 +1649,15 @@ class Hub:
             return "the hub is shutting down"
         ruled = self._decide_by_rule(*call)
         return ruled[1] if ruled and not ruled[0] else None
+
+    def _outdated(self, launch, call, saw, by_rule):
+        """Why a yes that has been given does not hold any more, or None: _stale() says so, the rule that gave it was revoked,
+        or the file is not as the human saw it."""
+        if stale := self._stale(launch, call):
+            return stale
+        if by_rule and not self._decide_by_rule(*call):
+            return "the rule that allowed it was revoked"
+        return "what is at that path has changed since it was asked" if saw != self._sees(*call) else None
 
     def _record(self, rid, allowed, reason, by, status=None):
         """Move a request out of `pending`. True only if this call changed exactly that row, and the row shows it."""

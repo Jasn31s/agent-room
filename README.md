@@ -13,12 +13,15 @@ Local multi-provider coding agent collaboration hub with native CLI adapters, MC
 - M3, the web UI: [M3_PLAN.md](M3_PLAN.md), [M3_IMPLEMENTATION.md](M3_IMPLEMENTATION.md), [M3_REMEDIATION.md](M3_REMEDIATION.md)
 - The redesign of the page: [REDESIGN_PLAN.md](REDESIGN_PLAN.md), [REDESIGN_REPORT.md](REDESIGN_REPORT.md), [screenshots](design/screenshots)
 - M4, worktrees and the verifier: [M4_PLAN.md](M4_PLAN.md), [M4_IMPLEMENTATION.md](M4_IMPLEMENTATION.md)
+- The M5 fixes, what the real programs need before a first chat: [M5_FIXES_PLAN.md](M5_FIXES_PLAN.md), [M5_FIXES_IMPLEMENTATION.md](M5_FIXES_IMPLEMENTATION.md)
+- Left for later, because V1 ships first: [AFTER_V1.md](AFTER_V1.md). What may come after V1: [V2_PLAN.md](V2_PLAN.md)
 
 **Status.** Milestone M1 (hub core, MCP endpoints, fake agents) is accepted at `1b4e33c` with the F1/F2
 follow-up (tag `m1-verified`). Milestone M2 adds the Claude Code, Codex and ACP (Antigravity) adapters,
 tested against simulated CLIs only, and is accepted at `8bfb7bf`. Milestone M3 adds the web UI, tested the same
-way. Milestone M4 gives each agent a git worktree of its own and lets the hub test a commit itself; it is built except
-for its controls on the page. **Live provider connections are disabled in this build:** a
+way. Milestone M4 gives each agent a git worktree of its own and lets the hub test a commit itself.
+The M5 fixes make the hub work with the real Claude Code and Codex, which has been tried offline.
+**Live provider connections are disabled in this build:** a
 profile's `binary_path` must be one of the simulated CLIs in `tests/fakes/`, and any other is refused
 before a process starts.
 
@@ -42,9 +45,45 @@ database written by an earlier revision of this repository, M3's included, is re
 that says so, and is left as it was: nothing is migrated, scrubbed or deleted. To go on, move the
 old directory aside or point `AGENT_ROOM_HOME` at a new one (ARCHITECTURE §7).
 
+## What a room changes for your own setup
+
+This counts once M5 switches the real programs on.
+
+**If your own Claude or Codex settings already allow something, an agent does it without asking you,** in every room, also in
+`read-only`. Three settings of Claude's do that in a way that is easy to miss. With `autoMemoryDirectory` it writes notes for later
+chats into that folder. With `disableAllHooks` a helper that you defined with `isolation: worktree` makes a worktree in the project.
+And `additionalDirectories` opens those folders for writing in `workspace`.
+
+**What does not work in a room.** Nothing of it is deleted:
+
+- The project's own settings do not count, neither what they allow nor what they forbid. So an agent can read a file even if the
+  project forbids that.
+- For Claude, the project's skills, commands and helpers do not work.
+- `CLAUDE.md` and `AGENTS.md` are not loaded by themselves. The hub tells the agent to read them.
+- For Claude, tool servers that you added with a plain `claude mcp add` do not work, because that adds them for one project only. Add
+  them again for the account that you use in the room: `CLAUDE_CONFIG_DIR=<its settings directory> claude mcp add --scope user …`.
+- Claude keeps no notes for later chats and does nothing in the background. Codex has no helpers and no ChatGPT connectors, and it
+  searches only OpenAI's own copy of the web.
+- `@file` in your message is only text.
+
+Claude asks before every web address and, in `workspace`, before every commit. Interrupt also ends a test server that Codex has started.
+
+**Both can read your other files without asking,** also keys and passwords in them: Codex always, Claude in `workspace`. What they read
+goes to OpenAI or Anthropic.
+
+**A project can still start a program** in two ways that we know of:
+
+- Through its `.git` folder. Do not open a project that somebody sent you together with that folder.
+- Through a tool server of yours that starts with `npx` or `python -m`. Even a cloned project can put its own program in its place. For
+  one with `npx`, write `npx --prefix <a folder of yours> -y <name>`. For one with `python -m`, add `PYTHONSAFEPATH=1` to its `env`
+  (Python 3.11 or newer).
+
+Make a room on one project, not on a folder that holds several. In `workspace` an agent could change the branches of each of them.
+
 ## Tests
 
-No vendor CLI, account or network access is needed. Run each from the repository root.
+No vendor CLI, account or network access is needed, except for the last two commands, which work on Linux only. Run each from the
+repository root.
 
 ```bash
 uv run --locked python -m unittest discover -s tests -t .
@@ -103,6 +142,14 @@ uv run --locked python -m unittest -v tests.m4_verify
 ```
 
 ```bash
+uv run --locked --group ui python -m unittest -v tests.m4_ui
+```
+
+```bash
+uv run --locked python -m unittest -v tests.m5_fixes
+```
+
+```bash
 uv run --locked python -m tests.superseded
 ```
 
@@ -119,7 +166,19 @@ uv run --locked --group ui python -m tests.m3_mutations
 ```
 
 ```bash
-uv run --locked python -m tests.m4_mutations
+uv run --locked --group ui python -m tests.m4_mutations
+```
+
+```bash
+uv run --locked python -m tests.m5_mutations
+```
+
+```bash
+uv run --locked python -m tests.real_programs fetch ~/real-programs
+```
+
+```bash
+uv run --locked python -m tests.real_programs ~/real-programs
 ```
 
 The first is the baseline suite. The second, fourth and sixth are the independent auditor's suites,
@@ -127,9 +186,9 @@ kept exactly as they were written. The third, fifth and seventh cover what the t
 changed beyond those. The eighth covers F1 of the functional verification (M1_FOLLOWUP.md). The
 four M2 suites cover the live-connection gate, the CLI process and JSON-RPC client, each adapter
 against its simulated CLI, and the hub end to end with simulated Claude and Codex (M2_IMPLEMENTATION.md).
-`tests.m3_ui` drives the page in a headless Chromium. It is the only suite that needs the `ui` group, and Playwright's
-browser once: `uv run --locked --group ui playwright install chromium`.
-`tests.m4_verify` needs `git`, and uses only repositories that it makes in temporary folders.
+`tests.m3_ui` and `tests.m4_ui` drive the page in a headless Chromium. They are the only suites that need the `ui` group, and
+Playwright's browser once: `uv run --locked --group ui playwright install chromium`.
+`tests.m4_verify` and `tests.m4_ui` need `git`, and use only repositories that they make in temporary folders.
 
 Ten of the auditor's tests build a database of an experimental schema and expect it to be upgraded.
 V1 now refuses such a database, so those ten cannot pass: `tests.reverification_m1` reports 2 errors
@@ -137,7 +196,15 @@ and `tests.audit_m1_round2` reports 8, by design. `tests.superseded` names each 
 test that replaces it, runs the three independent suites, and exits 0 only if exactly those ten do
 not pass.
 
-The last four commands change one fragment of the source in memory at a time and report which suite
+`tests.m5_fixes` has a test for each row of M5_FIXES_PLAN.md.
+
+The five commands that end in `_mutations` change one fragment of the source in memory at a time and report which suite
 notices. `tests.remediation_mutations` runs every case against the thirteen M1 and M2 suites, which takes
 several hours; name cases to run some of them (`python -m tests.remediation_mutations G1a G1b`).
-`tests.m3_mutations` runs M3's 16 cases and `tests.m4_mutations` M4's 401 (`MUTATION_JOBS=4` runs four suites at a time).
+`tests.m3_mutations` runs M3's 16 cases, `tests.m4_mutations` M4's 487 and `tests.m5_mutations` 293 for the M5 fixes (`MUTATION_JOBS=4` runs
+four suites at a time).
+
+`tests.real_programs` is the only test that starts the real Claude Code and Codex. Its first command downloads both with `npm` (about
+300 MB) and starts neither. The second needs `git`, `bwrap` (bubblewrap) and `socat`. It plays each row of the plan with them, with the
+correction and without it, in a space that has no network and none of this computer's logins, with made-up ones and a stand-in for
+their models. It refuses to run where it cannot make that space.
