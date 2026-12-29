@@ -6,12 +6,11 @@ import json
 import logging
 import os
 import re
-import sys
 from pathlib import Path
 
 from ..server import ROOM_INSTRUCTIONS
 from ..verify import GitError
-from . import GONE, child_env, loopback
+from . import GONE, child_env, command, loopback
 from .jsonrpc import JsonRpc, RpcError
 from .process import Child, NotRunning
 
@@ -54,8 +53,8 @@ class CodexAdapter:
     START_TIMEOUT = 30.0  # seconds for each handshake answer
     ACK_TIMEOUT = 30.0    # seconds for the answer to turn/start or turn/steer
 
-    def __init__(self, binary, run, config_dir, cwd):
-        self.binary, self.run, self.config_dir, self.cwd = binary, run, config_dir, cwd
+    def __init__(self, binary, run, config_dir, cwd, live=False):
+        self.binary, self.run, self.config_dir, self.cwd, self.live = binary, run, config_dir, cwd, live
         self.child = self.rpc = None
         self.thread_id = self.turn_id = self.reply = None
         self.items, self.finished = {}, set()  # finished: the turns this launch ended, a record only
@@ -68,8 +67,8 @@ class CodexAdapter:
     async def start(self, *, mode, resume_id, token, base_url, emit, ask):
         loopback(base_url)
         self.mode, self.emit, self.ask = mode, emit, ask
-        self.child = Child([sys.executable, self.binary, "app-server", "-c", untrusted(self.cwd)],
-                           child_env("codex", self.run, self.config_dir, token), self.cwd, self._message, self._exited)
+        self.child = Child([*command(self.binary, self.live), "app-server", "-c", untrusted(self.cwd)],
+                           child_env("codex", self.run, self.config_dir, token, self.live), self.cwd, self._message, self._exited)
         self.rpc = JsonRpc(self.child.send, self._request, self._notification)
         try:
             await self.child.start()

@@ -1,5 +1,9 @@
 """Run Agent Room: `uv run --locked python -m agent_room` (ARCHITECTURE §11).
 
+    python -m agent_room            only simulated agents can start
+    python -m agent_room --live     the real Claude Code and Codex, for this one run (M5_PLAN.md, section 3)
+    python -m agent_room doctor     whether they are ready for that
+
 It keeps its data in AGENT_ROOM_HOME (default ~/.agent-room) and prints the address of the page.
 """
 import asyncio
@@ -7,14 +11,20 @@ import os
 import signal
 import sys
 from contextlib import suppress
+from pathlib import Path
 
 from .adapters import adapter_for
+from .doctor import ADMINISTRATOR, administrator, doctor
 from .hub import Hub, HubError
 from .server import serve
 
 
-async def main():
-    hub = Hub(os.environ.get("AGENT_ROOM_HOME") or "~/.agent-room", adapter_for)
+def home():
+    return Path(os.path.abspath(os.path.expanduser(os.environ.get("AGENT_ROOM_HOME") or "~/.agent-room")))
+
+
+async def main(live=False):
+    hub = Hub(home(), adapter_for, live)
     server, serving = await serve(hub)
     quit_, loop = asyncio.Event(), asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):  # after serve(): instead of uvicorn's own handlers
@@ -29,7 +39,8 @@ async def main():
         else:
             loop.remove_reader(0)  # end of input
 
-    print("Agent Room. Live providers are disabled in this build: only simulated CLIs can start.\n"
+    print("Agent Room. " + ("The real Claude Code and Codex are ON until you quit. They use your plan, and start when you press Start."
+                            if live else "Only simulated agents can start. Live ones are off.") + "\n"
           "Enter prints another address. Ctrl-C stops every agent and quits.", flush=True)
     address()
     with suppress(OSError):  # no terminal to read from
@@ -48,7 +59,13 @@ async def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] not in ([], ["--live"], ["doctor"]):
+        sys.exit("Usage: python -m agent_room [--live | doctor]")
+    if sys.argv[1:] == ["--live"] and administrator():
+        sys.exit(ADMINISTRATOR)
     try:
-        asyncio.run(main())
+        if sys.argv[1:] == ["doctor"]:
+            sys.exit(doctor(home()))
+        asyncio.run(main(live=sys.argv[1:] == ["--live"]))
     except HubError as e:
         sys.exit(str(e))

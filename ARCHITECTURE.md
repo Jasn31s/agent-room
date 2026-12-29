@@ -10,7 +10,7 @@ databases (§7). It passed independent functional acceptance at `1b4e33c`; the t
 (F1, F2) are addressed in [M1_FOLLOWUP.md](M1_FOLLOWUP.md). M2, the adapters, is accepted at `8bfb7bf`. M3, the web UI, is
 implemented ([M3_IMPLEMENTATION.md](M3_IMPLEMENTATION.md)). M4, worktrees and the verifier, is implemented
 ([M4_IMPLEMENTATION.md](M4_IMPLEMENTATION.md)). The M5 fixes, what the real Claude Code and Codex need before a first
-chat, are implemented ([M5_FIXES_IMPLEMENTATION.md](M5_FIXES_IMPLEMENTATION.md)); the rest of M5 is design only. Both programs
+chat, are implemented ([M5_FIXES_IMPLEMENTATION.md](M5_FIXES_IMPLEMENTATION.md)), and so are `doctor` and the switch `--live` ([M5_PLAN.md](M5_PLAN.md)). Both programs
 have been run offline, with made-up logins and a stand-in for their models. Nothing here has been run against a real login or a
 real model. [Appendix A](#appendix-a--what-was-verified-and-how) sorts every vendor
 claim into four groups: checked against the real binary in the cloud, run offline with the real
@@ -118,7 +118,8 @@ not leak into the design.
 
 ```
 agent-room.db            SQLite (+ -wal, -shm)
-profiles/<provider>/<name>/   vendor-owned config dirs (see §6); the hub never reads inside
+programs/<provider>/     the real Claude Code and Codex, in the one version that --live starts (§11)
+profiles/<provider>/     vendor-owned config dirs (see §6); the hub never reads inside
 run/<agent-id>/          per-launch MCP config file; contains no secret
 git/<project>/           the hub's view of a project: its commits and branches, under a config no agent can write (§10.1)
 verify/                  the one run of the verifier that is going on, in a new folder; deleted before and after each (§10.1)
@@ -591,11 +592,11 @@ supported and document no way to relocate credentials; an open issue reports tha
 data directories share the single Keychain entry. The lock already allows only one account per
 provider; for Antigravity the hub also refuses a second stored profile.
 
-- `config_dir` may be empty, meaning "the provider's default location". That is the zero-setup
-  profile: it uses the login the user already has. Otherwise it is stored absolute; `~name/…` for
+- `config_dir` may be empty, and so may the program. With `--live` that means the places in Agent Room's home that `doctor`
+  checks (§2, §11), and not the user's everyday `~/.claude` or `~/.codex`. Otherwise it is stored absolute; `~name/…` for
   a user that does not exist is refused, not taken for a directory of that name.
 - **The hub never touches credentials.** It sets one environment variable and launches the
-  vendor binary. The UI shows the exact login command to copy; it does not run a login flow,
+  vendor binary. `doctor` prints the exact login command to copy; nothing runs a login flow,
   embed an OAuth page, or read a token file or Keychain item.
 - API-key use needs no hub support: log the profile in with the vendor's own API-key flow
   (`codex login --with-api-key`; an `apiKeyHelper` in that profile's Claude settings).
@@ -936,8 +937,8 @@ project does (§3.1, §3.2). Two ways are left in which a project can still star
 with `npx` or `python -m` loads what the project has put in its place (README). And both CLIs look at git unasked, and a `.git`
 that came with the project can name programs. Whether calls to the user's tools ask for approval follows each
 provider's own setting: Claude Code asks by default, which reaches the broker; Codex
-asks except for a tool that says it only reads, unless the server's `default_tools_approval_mode` says otherwise. `doctor` (§11)
-lists servers that would run unsupervised.
+asks except for a tool that says it only reads, unless the server's `default_tools_approval_mode` says otherwise. A room's
+account folder has no servers until the user adds one there.
 
 ## 9. Supervised permissions
 
@@ -1024,8 +1025,8 @@ The rule is the same for all of them:
   hub that died between the two) is reported when the item is read again. An item that is not on
   record, one that lacks either id, one that names another turn, and one whose record cannot be
   read is reported as it is read, at startup and before a turn is named included.
-- `doctor` findings that would let actions bypass the broker (provider allow rules, auto-approved
-  MCP servers) are reported, and the agent can only be started after the human acknowledges them.
+- `doctor` does not look for settings that would let actions bypass the broker (provider allow rules, auto-approved
+  MCP servers). V1 starts with an account folder of its own, which has none (§11).
 - Attached sessions cannot be verified at all, so they get messaging only (§3.4).
 
 **One owner per launch.** Each start is a launch that owns its adapter from before the first
@@ -1139,8 +1140,7 @@ register, receive a turn or overwrite a later one, however late its startup comp
   the CLI and never reach the broker (those of a project do not count, §3.1 and §3.2): a `permissions.allow` entry in a
   Claude settings file, a
   Codex execution-policy rule, an Antigravity `permissions.allow` list. The hub logs those tool
-  calls from the event stream as "allowed by provider rule", and `doctor` lists the rules it
-  finds. To supervise those calls too, remove the rule. Three settings of Claude Code's work like such a rule:
+  calls from the event stream as "allowed by provider rule". To supervise those calls too, remove the rule. Three settings of Claude Code's work like such a rule:
   with `autoMemoryDirectory` it keeps its notes in that folder, unasked; with `disableAllHooks` a helper that the user has
   defined with `isolation: worktree` gets a worktree, because the hub's own hook is off too (§3.1); and
   `additionalDirectories` opens those folders in `workspace`.
@@ -1253,7 +1253,7 @@ hub-run result.
 Fake CLIs are selected through the profile's `binary_path`, the same field production uses, so
 tiers 1 and 2 exercise production code only.
 
-**What runs today.** Seventeen suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
+**What runs today.** Eighteen suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
 and one test that starts the real Claude Code and Codex, offline and with made-up logins:
 
 | Command (after `uv run --locked python -m`) | What it is |
@@ -1275,6 +1275,7 @@ and one test that starts the real Claude Code and Codex, offline and with made-u
 | `unittest tests.m4_verify` | M4: worktrees and the verifier |
 | `unittest tests.m4_ui` | M4: the verifier's controls and results on the page, in a headless Chromium |
 | `unittest tests.m5_fixes` | the M5 fixes: a test for each row of their plan |
+| `unittest tests.m5_live` | M5: `doctor` and the switch for the real programs, with simulated ones in their place |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |
 | `tests.remediation_mutations` | one mutation per correction and per M2 rule, against the thirteen M1 and M2 suites |
@@ -1324,8 +1325,16 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
   agents share the folder, and nothing can be verified. A worktree's git metadata lives in the main repository's `.git`,
   outside the worktree, so a sandboxed agent's `git commit` asks for approval. (Codex's sandbox closes that folder by itself, Claude
   Code's because the hub says so, §3.1.) That is acceptable in V1.
-- `agent-room doctor` checks, per profile: binary found, version against the pinned one, login
-  state, and any provider-native allow rules or auto-approved MCP servers that would bypass the hub.
+- **The real programs start only with `--live`,** for that one run ([M5_PLAN.md](M5_PLAN.md), section 3). It is not stored, no variable
+  sets it, and the page only shows it. Without it the gate of M2 holds: simulated programs only. With it the hub starts nothing but
+  Claude Code and Codex, each only if the file is to the byte the Mac program of the accepted version (SHA-256, before each start).
+  `tests.real_programs` has tried those versions as they are for Linux, never the Mac programs. The hub starts them directly, with `PATH`, the account's own `HOME`, `USER` and `TMPDIR`, their config dir, no updates, and the launch's token.
+- `--live` and `doctor` refuse an account that administers the Mac. The AIs belong in a standard account of their own, because every
+  file and key of the account that they run in can be read there (threat model, §9).
+- `uv run --locked python -m agent_room doctor` checks for each of the two: the file, by the same SHA-256, and the login, by the
+  program's own `auth status` or `login status`, which ask no model. It prints the command that repairs what is missing, and never the
+  program's answer. It looks in Agent Room's home (§2), where the hub looks if a profile names no program and no config dir.
+  It exits with 0 only if both can start.
 - Sleep and wake: a CLI that exits is marked `stopped` with its exit reason. Relaunching it is
   the human's call in V1 (automatic recovery is V2).
 
@@ -1339,7 +1348,7 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
 | M3 | Web UI: timeline, composer, permission queue, profiles, agent controls. | Cloud | Playwright flows green against fakes. |
 | M4 | Worktrees and the verifier. | Cloud | A verification run on a fixture repo is recorded and posted. |
 | M5 fixes | What the real Claude Code and Codex need before a first chat ([M5_FIXES_PLAN.md](M5_FIXES_PLAN.md)). | Cloud | A test for each of its 24 rows passes, and `tests.real_programs` shows each with the real programs, offline. |
-| M5 | `doctor`, the live checklist, fixture recording. | Mac, via Remote Control | Tier 3 checklist passes for each provider. |
+| M5 | `doctor`, the switch `--live`, the live checklist ([M5_PLAN.md](M5_PLAN.md)). | Mac, via Remote Control | Tier 3 checklist passes for each provider. |
 
 M1 is the first code. Nothing before M5 needs the Mac or a login.
 
@@ -1356,7 +1365,7 @@ M1 is the first code. Nothing before M5 needs the Mac or a login.
 
 - **Interface drift.** All three CLIs change weekly; Codex's app-server is labelled experimental
   and Antigravity's ACP mode is six weeks old. Mitigation: pinned versions, a version check in
-  `doctor`, schema-validated fixtures.
+  `doctor` and before each start.
 - **Antigravity is untested.** No `agy` binary was run. Its section is the least certain part of
   this document and is the first thing to exercise on the Mac.
 - **Raw-CLI gaps on Claude Code.** Interrupt and idle detection are documented for the SDK, less
@@ -1368,7 +1377,7 @@ M1 is the first code. Nothing before M5 needs the Mac or a login.
 - **Approval fatigue** in `strict` mode. Mitigation: `workspace` mode per agent; remembered rules.
 - **Provider-side auto-approval.** Codex's auto-review, auto-approved MCP tools and allow rules
   already in a profile all reduce what reaches the human. Mitigation: `approvalsReviewer: "user"`
-  always; `doctor` reports the rest.
+  always, and an account folder of the room's own, which allows nothing by itself (§11).
 - **Token cost of agent chatter.** Mitigation: the loop guard; summaries are pulled, not pushed.
 
 ## Appendix A — What was verified, and how

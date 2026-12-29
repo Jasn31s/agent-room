@@ -1,0 +1,299 @@
+"""M5: doctor and the switch for the real programs (M5_PLAN.md, sections 2 and 3).
+
+    uv run --locked --group ui python -m unittest -v tests.m5_live
+
+No real program is started. A simulated one stands in its place, with its own fingerprint in PROGRAMS. That nothing but the
+simulated ones starts without --live is what tests.m2_gate shows.
+"""
+import asyncio
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from playwright.async_api import expect
+
+from agent_room import doctor
+from agent_room.adapters import FAKES, PROGRAMS, place
+from agent_room.hub import Hub, HubError
+
+from .m2_util import FAKE, M2Case, scenario, substitutions, write_scenario
+from .m3_ui import UiCase
+from .util import until
+
+VARS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
+OF_THE_SHELL = {"PWD", "OLDPWD", "SHLVL", "_"}  # what /bin/sh adds to the environment that it was given
+
+
+def install(case, provider, home, text):
+    """Put this shell script where the real program is looked for. It is the accepted one until the test ends."""
+    program, _ = place(home, provider)
+    program.parent.mkdir(parents=True, exist_ok=True)
+    program.write_text(text)
+    program.chmod(0o755)
+    accepted = {provider: (PROGRAMS[provider][0], hashlib.sha256(program.read_bytes()).hexdigest())}
+    patched = mock.patch.dict(PROGRAMS, accepted)
+    patched.start()
+    case.addCleanup(patched.stop)
+    return program
+
+
+class Switch(M2Case):
+    """A hub that was started with --live, in an account whose home folder is `account`."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.hub.live = True
+        self.account = Path(self.dir) / "account"
+        self.account.mkdir()
+        here = mock.patch.dict(os.environ, {"HOME": str(self.account), "USER": "agents", "TMPDIR": self.dir, "ANTHROPIC_API_KEY": "canary"})
+        here.start()
+        self.addCleanup(here.stop)
+
+    def stand_in(self, provider):
+        """A shell script, so it does not run if Python is told to run it."""
+        return install(self, provider, self.hub.home, f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(FAKES / FAKE[provider]))} "$@"\n')
+
+    def chat(self, provider, name, **profile):
+        self.hub.add_profile(provider, name, **profile)
+        self.hub.lock_provider(provider, name)
+        agent_id, _ = self.hub.create_agent(self.room, name, provider, name)
+        Path(profile.get("config_dir") or place(self.hub.home, provider)[1]).mkdir(parents=True, exist_ok=True)  # doctor makes the fixed one
+        self.wanted = scenario(provider, ["start", "turn"], substitutions(provider, "strict"))
+        write_scenario(self.account, self.wanted)
+        return agent_id
+
+    def told(self):
+        """What the program has told of itself so far. Its home is the account's, and not one that the hub has made for it."""
+        path = self.account / "report.json"
+        return json.loads(path.read_text()) if path.exists() else {"done": 0, "failures": []}
+
+    async def test_a_real_program_is_started_itself_and_in_its_account(self):
+        for provider in VARS:
+            program = self.stand_in(provider)
+            (link := Path(self.dir) / f"link-{provider}").symlink_to(program)
+            for name, profile in (("fixed", {}), ("named", {"binary_path": str(link), "config_dir": f"{self.dir}/own-{provider}"})):
+                with self.subTest(provider, account=name):
+                    agent_id = self.chat(provider, f"{provider}-{name}", **profile)
+                    await self.hub.start_agent(agent_id)
+                    await self.hub.post(self.room, None, [f"{provider}-{name}"], "Hello.")
+                    self.assertEqual(self.hub.adapters[agent_id].binary, str(program.resolve()))
+                    await until(lambda: self.told()["done"] == len(self.wanted) or self.told()["failures"])
+                    report = self.told()
+                    self.assertEqual(report["failures"], [])  # it was asked what the hub always asks, and has taken a turn
+                    env = {k: v for k, v in report["env"].items() if k not in OF_THE_SHELL}
+                    self.assertRegex(env.pop("AGENT_ROOM_TOKEN"), "^aroom_")
+                    self.assertEqual(env, {
+                        "PATH": os.environ["PATH"], "HOME": str(self.account), "USER": "agents", "TMPDIR": self.dir, "DISABLE_UPDATES": "1",
+                        VARS[provider]: profile.get("config_dir") or str(self.hub.home / "profiles" / provider)})
+                    await self.hub.stop_agent(agent_id)
+
+    async def refused(self, provider, name, why, **profile):
+        agent_id = self.chat(provider, name, **profile)
+        with mock.patch("asyncio.create_subprocess_exec", side_effect=AssertionError("a program was started")):
+            with self.assertRaisesRegex(HubError, rf"failed to start \({why}\)"):
+                await self.hub.start_agent(agent_id)
+        self.assertEqual(self.state(agent_id), "stopped")
+
+    async def test_nothing_else_is_started(self):
+        no = "NotTheAcceptedProgram"
+        for provider in VARS:
+            await self.refused(provider, f"{provider}-none", no)  # nothing is installed
+            program = self.stand_in(provider)
+            await self.refused(provider, f"{provider}-simulated", no, binary_path=str(FAKES / FAKE[provider]))
+            with contextlib.chdir(program.parent):
+                await self.refused(provider, f"{provider}-on-the-path", no, binary_path="sh")
+            await self.refused(provider, f"{provider}-folder", no, binary_path=str(program.parent))
+            program.write_text(program.read_text() + "\n")  # as if it had updated itself
+            await self.refused(provider, f"{provider}-changed", no)
+        self.hub.db.execute("UPDATE profiles SET binary_path='' WHERE provider='antigravity'")
+        agent_id, _ = self.hub.create_agent(self.room, "agy", "antigravity", "sim")
+        with self.assertRaisesRegex(HubError, no):
+            await self.hub.start_agent(agent_id)
+
+    async def test_without_the_switch_the_accepted_program_is_refused_too(self):
+        self.hub.live = False
+        for provider in VARS:
+            await self.refused(provider, f"{provider}-real", "LiveProvidersDisabled", binary_path=str(self.stand_in(provider)))
+            await self.refused(provider, f"{provider}-fixed", "LiveProvidersDisabled")
+
+
+LOGIN = """#!/bin/sh
+# Stands in for both programs. The login is a file that says what kind it is. The answers are in the words of each, with things that nobody must see.
+echo "$0 $*, key: $ANTHROPIC_API_KEY, no updates: $DISABLE_UPDATES" >> "$HOME/started"
+login="${CLAUDE_CONFIG_DIR:-$CODEX_HOME}/login"
+case "$*" in
+  "auth status" | "login status")
+    [ "$(cat "$login" 2>&1)" = broken ] && exit 7
+    [ -e "$login" ] || { echo "Not logged in"; exit 1; }
+    case "$1 $(cat "$login")" in
+      auth*) echo '{"loggedIn": true, "authMethod": "'"$(cat "$login")"'", "email": "canary"}' ;;
+      "login claude.ai") echo "Logged in using ChatGPT" >&2 ;;
+      *) echo "API key configured - sk-proj***canary" >&2 ;;
+    esac ;;
+  "auth login" | login) echo claude.ai > "$login" ;;
+esac
+"""
+
+
+class Doctor(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.account = Path(folder.name)
+        self.home = self.account / "Agent's room"  # the printed commands have to work with such a name too
+        for patched in (mock.patch.dict(os.environ, {"HOME": str(self.account), "ANTHROPIC_API_KEY": "canary"}), mock.patch.object(doctor, "administrator", lambda: False)):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def ask(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            status = doctor.doctor(self.home)
+        self.assertNotIn("canary", out.getvalue())
+        return status, out.getvalue()
+
+    def commands(self, said):
+        return [line for line in said.splitlines() if re.match(r"mkdir|echo|[A-Z_]+=", line)]
+
+    def started(self):
+        path = self.account / "started"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_from_nothing_to_ready_with_its_own_commands(self):
+        status, said = self.ask()
+        self.assertEqual((status, said.count("It is not installed.")), (1, 2))
+        self.assertEqual(self.home.stat().st_mode & 0o777, 0o700)  # else the hub would refuse it
+        # Its first commands, with a curl that hands out a package like the real one. They are run as they are printed.
+        bin_ = self.account / "bin"
+        bin_.mkdir()
+        (bin_ / "curl").write_text(f'#!/bin/sh\necho "$2" >> {self.account}/fetched\ncase "$2" in *claude*) cat {self.account}/claude.tgz ;; *) cat {self.account}/codex.tgz ;; esac\n')
+        (bin_ / "curl").chmod(0o755)
+        for provider, (file, _) in list(PROGRAMS.items()):
+            packed = self.account / provider / "package" / file
+            packed.parent.mkdir(parents=True)
+            packed.write_text(LOGIN)
+            packed.chmod(0o755)
+            subprocess.run(["tar", "-czf", self.account / f"{provider}.tgz", "-C", self.account / provider, "package"], check=True)
+            patched = mock.patch.dict(PROGRAMS, {provider: (file, hashlib.sha256(LOGIN.encode()).hexdigest())})
+            patched.start()
+            self.addCleanup(patched.stop)
+        env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"}
+        for command in self.commands(said):
+            subprocess.run(["/bin/sh", "-c", command], env=env, check=True)
+        self.assertEqual((self.account / "fetched").read_text().splitlines(), [
+            "https://registry.npmjs.org/@anthropic-ai/claude-code-darwin-arm64/-/claude-code-darwin-arm64-2.1.358.tgz",
+            "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-darwin-arm64.tgz"])
+
+        status, said = self.ask()
+        self.assertEqual((status, said.count("not logged in.")), (1, 2))
+        for command in self.commands(said):
+            subprocess.run(["/bin/sh", "-c", command], check=True)
+        self.assertEqual((self.home / "profiles/codex/config.toml").read_text(), 'cli_auth_credentials_store = "keyring"\n')
+        status, said = self.ask()
+        self.assertEqual((status, said.count("logged in with your plan.")), (0, 2), said)
+        self.assertEqual({line.split("codex ")[-1].split("claude ")[-1] for line in self.started()}, {  # and never a turn
+            "auth login, key: canary, no updates: ", "login, key: canary, no updates: ",  # these two the human has started
+            "auth status, key: , no updates: 1", "login status, key: , no updates: 1"})  # asked as the hub would start them
+        asyncio.run(Hub(self.home, None).close())  # the hub takes the home as doctor has left it
+
+    def test_what_else_a_program_can_be(self):
+        for provider in PROGRAMS:
+            program = install(self, provider, self.home, LOGIN)
+            folder = place(self.home, provider)[1]
+            folder.mkdir(parents=True)
+            (folder / "config.toml").write_text("mine")
+        self.home.chmod(0o700)
+        login = {provider: place(self.home, provider)[1] / "login" for provider in PROGRAMS}
+        self.assertNotIn("config.toml", self.ask()[1])  # settings that are there are not written over
+        for answer, words, status in (("api_key", "each call may cost money", 0), ("oauth_token", "each call may cost money", 0), ("broken", "Its own words:", 1)):
+            for path in login.values():
+                path.write_text(answer)
+            with self.subTest(answer):
+                said = self.ask()
+                self.assertEqual(said[0], status)
+                self.assertEqual(said[1].count(words), 1 if answer == "oauth_token" else 2, said[1])  # Claude's login for scripts counts in the plan
+        for provider, other in (("claude", "codex"), ("codex", "claude")):  # one that is ready does not make up for the other
+            login[provider].unlink(missing_ok=True)
+            login[other].write_text("claude.ai")
+            status, said = self.ask()
+            self.assertEqual((status, said.count("not logged in."), "All is well" in said), (1, 1, False))
+        before = self.started()
+        program.write_text(LOGIN + "\n")
+        status, said = self.ask()
+        self.assertEqual(status, 1)
+        self.assertIn("another version, or the file has been changed", said)
+        self.assertFalse([line for line in self.started()[len(before):] if str(program) in line])  # it is not started to see what it is
+        with mock.patch.object(doctor.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 60)):
+            self.assertIn("Its own words:", self.ask()[1])
+
+    def test_who_is_an_administrator(self):
+        for uid, groups, wanted in ((501, [20, 12, 61], False), (501, [20, 80], True), (0, [0], True)):
+            me = SimpleNamespace(pw_uid=uid, pw_name="x", pw_gid=20)
+            with mock.patch("pwd.getpwuid", return_value=me), mock.patch("os.getgrouplist", return_value=groups):
+                self.assertIs(real_administrator(), wanted, (uid, groups))
+
+
+real_administrator = doctor.administrator
+
+PROGRAM = """import runpy, sys
+from agent_room import doctor
+doctor.administrator = lambda: {administrator}
+sys.argv = ["agent_room", *sys.argv[1:]]
+runpy.run_module("agent_room", run_name="__main__")"""
+
+
+class Started(UiCase):
+    """The program itself, as the human starts it."""
+
+    async def begin(self, *args, administrator=False):
+        home = Path(self.dir) / "home-of-its-own"
+        return home, await asyncio.create_subprocess_exec(
+            sys.executable, "-c", PROGRAM.format(administrator=administrator), *args, env={**os.environ, "AGENT_ROOM_HOME": str(home)},
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+
+    async def test_the_switch_counts_for_one_run_and_the_page_says_so(self):
+        for args, terminal, page_says, help_says in (
+                (["--live"], "are ON until you quit", "The real Claude Code and Codex are on.", "Leave this and the settings directory empty"),
+                ([], "Only simulated agents can start", "Only simulated agents can start. Live ones are off.", "The full path of a simulated CLI")):
+            with self.subTest(args):  # the same home both times: nothing of the switch is kept
+                _, program = await self.begin(*args)
+                try:
+                    said = ""
+                    while not (found := re.search(r"http://127\.0\.0\.1:\d+/ui/\S+", said)):
+                        line = await asyncio.wait_for(program.stdout.readline(), 20)
+                        self.assertTrue(line, said)
+                        said += line.decode()
+                    self.assertIn(terminal, said)
+                    page = await (await self.browser.new_context()).new_page()
+                    await page.goto(found[0])
+                    await expect(page.locator("#simulated")).to_contain_text(page_says)
+                    await expect(page.locator("#binary-help")).to_contain_text(help_says)
+                finally:
+                    program.send_signal(signal.SIGINT)
+                    await asyncio.wait_for(program.communicate(), 20)
+                self.assertEqual(program.returncode, 0)
+
+    async def test_an_administrator_and_a_wrong_word_get_no_hub(self):
+        for args, administrator, words in ((["--live"], True, "standard account"), (["doctor"], True, "standard account"),
+                                           (["--Live"], False, "Usage"), (["--live", "doctor"], False, "Usage")):
+            with self.subTest(args):
+                home, program = await self.begin(*args, administrator=administrator)
+                out, _ = await asyncio.wait_for(program.communicate(), 20)
+                self.assertIn(words, out.decode())
+                self.assertNotEqual(program.returncode, 0)
+                self.assertFalse(home.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

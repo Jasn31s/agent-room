@@ -1,6 +1,7 @@
 # M5 plan: v1 on your Mac
 
-Status: accepted on 29 December 2026, decisions in section 7. Nothing is built or tried on a Mac yet.
+Status: accepted on 29 December 2026, decisions in section 7. Sections 2 and 3 are built, and tested with simulated
+programs. Nothing is tried on a Mac yet.
 
 **v1** is one room on your Mac with the real Claude Code and Codex, where you press Allow or Deny. It ships on 5 January, without
 Antigravity, the lead, Turbo and the Mac app.
@@ -47,7 +48,7 @@ message shows that. ARCHITECTURE §11 also wants a list of what your own setting
 - Even then you press Start for each AI. Before that the hub checks the fingerprint again and refuses all else, Antigravity too.
 - It refuses to run in an administrator's account, so you cannot start it in your own by mistake.
 
-The hub also has to start the programs directly, not through Python, with the account's real home folder and Claude's updates off.
+The hub starts the programs directly, not through Python, with the account's real home folder and with updates off.
 
 ## 4. Away from your files and keys: a second Mac account
 
@@ -56,8 +57,8 @@ The hub, both AIs, their logins and the projects live there. You set it up once:
 1. Add a **standard** account in System Settings, without iCloud and without your keys.
 2. In your own account run `chmod 700 ~`. Otherwise other accounts can look into folders that you made yourself, such as `~/code`
    ([CIS](https://www.tenable.com/audits/items/CIS_Apple_macOS_12.0_Monterey_v4.0.0_L1.audit:da3f5b54f52fa5be1eb1f2bbc291c7c0)).
-3. In the new account get Agent Room and both programs, and give git a name. Set `cli_auth_credentials_store = "keyring"` for Codex, or its login is a
-   plain file that Claude could read. Then log both in.
+3. In the new account get Agent Room and give git a name. Then run the commands that `doctor` prints: they install both programs and log
+   them in, Codex with its login in the Keychain. Otherwise that is a plain file that Claude could read.
 4. Work there, in its Terminal and browser. If you switch to your own account, the room goes on.
 
 Real projects go in and out as one file (`git bundle`) through `/Users/Shared`, so the account needs no GitHub key.

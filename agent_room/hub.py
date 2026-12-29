@@ -433,12 +433,12 @@ def envelope(row) -> str:
 
 
 class Hub:
-    def __init__(self, home: Path, adapter_factory):
-        """`adapter_factory(hub, agent_row)` returns the adapter for a spawned agent."""
+    def __init__(self, home: Path, adapter_factory, live=False):
+        """`adapter_factory(hub, agent_row)` returns the adapter for a spawned agent. `live`: the human has switched the real programs on."""
         self.home = Path(os.path.abspath(os.path.expanduser(home)))  # absolute: it is matched as text (§9)
         _private_home(self.home)
         self._lock = _own(self.home)
-        self.adapter_factory = adapter_factory
+        self.adapter_factory, self.live = adapter_factory, live
         self.base_url = ""            # set by the server once it listens
         self.closing = False
         self._closed = None           # the task of the latest close(); a close that could not finish may be retried
