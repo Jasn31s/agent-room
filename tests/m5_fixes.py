@@ -19,7 +19,7 @@ import tempfile
 import unicodedata
 import unittest
 from contextlib import suppress
-from itertools import count
+from itertools import count, product
 from pathlib import Path
 from unittest import mock
 
@@ -69,13 +69,18 @@ def turn(provider, *inner, say="Done.", n=1):
             {"send": {"method": "turn/completed", "params": {**of, "turn": {"id": of["turnId"], "status": "completed", "error": None}}}}]
 
 
-def edit(answer, *changes):
-    """The steps of a turn in which Codex wants to make these changes at once, and gets that answer."""
+def patch(answer, *changes, n=7):
+    """The steps in which Codex wants to make these changes at once, and gets that answer."""
     of = {"threadId": "thr_demo", "turnId": "turn_1"}
-    return turn("codex", {"send": {"method": "item/started", "params": {**of, "item": {
-        "type": "fileChange", "id": "fc_1", "status": "inProgress", "changes": changes}}}},
-        {"send": {"id": 7, "method": "item/fileChange/requestApproval", "params": {**of, "itemId": "fc_1", "startedAtMs": 7}}},
-        {"recv": {"jsonrpc": "2.0", "id": 7, "result": {"decision": answer}}})
+    return [{"send": {"method": "item/started", "params": {**of, "item": {
+        "type": "fileChange", "id": f"fc_{n}", "status": "inProgress", "changes": changes}}}},
+        {"send": {"id": n, "method": "item/fileChange/requestApproval", "params": {**of, "itemId": f"fc_{n}", "startedAtMs": 7}}},
+        {"recv": {"jsonrpc": "2.0", "id": n, "result": {"decision": answer}}}]
+
+
+def edit(answer, *changes):
+    """A turn with that."""
+    return turn("codex", *patch(answer, *changes))
 
 
 class Fixes(M2Case):
@@ -726,6 +731,53 @@ class Fixes(M2Case):
                 await self.ends(agent_id)
                 new.unlink()
 
+    async def test_a3_a_file_at_either_place(self):
+        """A path can lead to two places: as its text says, and as the links in it say. Programs differ in which one they take."""
+        cases = {  # what happens while the human thinks: at which place, and whether a file was there before
+            "nothing": (None, False),
+            "one comes where the text says": ("text", False), "one goes where the text says": ("text", True),
+            "one comes where the link leads": ("link", False), "one goes where the link leads": ("link", True),
+            "one comes behind a link to nowhere": ("end", False)}
+        theirs, side = "from somebody else\n", self.outside / "side"
+        side.mkdir()
+        (side / "way").symlink_to(self.plain)
+        rooms = {"a plain folder": self.plain_room, "its own worktree": self.room, "a room on a link": self.hub.create_room("way", f"{side}/way")}
+        for provider, (where, room) in product(BOTH, rooms.items()):
+            agent_id = self.chat(provider, room=room)
+            await self.begins(agent_id)
+            steps, places, here = [], [], self.here(agent_id) / provider
+            up, by_text, by_link = f"{here}/shortcut/..", here, here / "dir"
+            (here / "dir/sub").mkdir(parents=True, exist_ok=True)
+            if "link" in where:  # above it `..` leads to two places as well
+                up, by_text, by_link = f"{side}/way/..", side, self.outside
+            else:
+                (here / "shortcut").symlink_to("dir/sub")
+            for n, (which, before) in enumerate(cases.values()):
+                name = f"{provider}{n}"
+                path, place = f"{up}/{name}", (by_text if which == "text" else by_link) / name
+                if which == "end":
+                    path = f"{by_text}/{name}"
+                    Path(path).symlink_to(place)
+                if before:
+                    place.write_text(theirs)
+                places.append(place)
+                steps += patch("decline" if which else "accept", {"path": path, "kind": {"type": "add"}, "diff": "new\n"}, n=n) \
+                    if provider == "codex" else [{"use": ["Write", {"file_path": path, "content": "new\n"}]}]
+            await self.begins(agent_id, *turn(provider, *steps))
+            await self.says(agent_id)
+            for n, ((what, (which, before)), place) in enumerate(zip(cases.items(), places)):
+                with self.subTest(what, provider=provider, where=where):
+                    await self.comes(lambda: (len(self.requests(agent_id)), len(self.hub.pending)), (n + 1, 1))
+                    if which:
+                        place.unlink() if before else place.write_text(theirs)
+                    _, given = await self.asked(agent_id, True)
+                    await self.comes(lambda: self.requests(agent_id)[n][1], "expired" if which else "allowed")
+                    self.assertEqual(given.get("change"), None if provider == "claude" else "replace" if before or which == "end" else "add")
+                    if which:  # what somebody else has done meanwhile stays
+                        self.assertEqual(place.read_text() if place.exists() else None, None if before else theirs)
+            await self.ends(agent_id)
+            await self.hub.stop_agent(agent_id)
+
     async def test_a3_an_edit_that_leaves_something_out(self):
         whole = {"path": f"{self.plain}/x", "kind": {"type": "add"}, "diff": "new\n"}
         agent_id = self.chat("codex", room=self.plain_room)
@@ -1196,6 +1248,23 @@ class Fixes(M2Case):
                     self.assertEqual(self.report(agent_id)["cleaned"], 1)
                     await asyncio.sleep(1.4)
                     self.assertEqual((late.exists(), self.state(agent_id)), (False, "idle"))
+
+    async def test_c8_codex_exits_before_it_confirms(self):
+        late = self.outside / "late"
+        done, over = {"send": {"id": "$id", "result": {}}}, {"send": {"method": "turn/completed", "params": {
+            "threadId": "thr_demo", "turn": {"id": "turn_1", "status": "interrupted", "error": None}}}}
+        for what, steps in {"it says nothing at all": [], "it has stopped the turn": [done], "the turn is over": [done, over],
+                            "it has been asked to end its commands": [done, over, {"sleep": 0.3}]}.items():
+            with self.subTest(what):
+                agent_id = self.chat("codex")
+                await self.begins(agent_id, *turn("codex")[:2], {"running": f"sleep 1.2; touch {late}"}, {"recv": "*"}, *steps, {"exit": 1})
+                await self.says(agent_id)
+                await until(lambda: self.report(agent_id)["done"] == self.steps(agent_id) - len(steps) - 2 and self.made[self.hub.agent(agent_id)["name"]].turn_id)
+                with self.assertRaisesRegex(HubError, "has exited, but did not confirm that its commands have ended. One may still be running"):
+                    await self.hub.interrupt_agent(agent_id)
+                self.assertFalse(late.exists())
+                await self.comes(lambda: (late.exists(), self.state(agent_id), self.report(agent_id)["cleaned"]), (True, "stopped", 0), 3)  # and so it was
+                late.unlink()
 
     async def test_c9_claude_gets_a_no_from_its_host(self):
         network = {"subtype": "can_use_tool", "tool_name": "SandboxNetworkAccess", "input": {"host": "example.com"}, "tool_use_id": "x"}

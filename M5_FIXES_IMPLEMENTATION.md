@@ -1,8 +1,9 @@
 # The M5 fixes: what was built
 
 Status: all 24 corrections of [M5_FIXES_PLAN.md](M5_FIXES_PLAN.md) are built on branch `claude/kind-clarke-l8i7ja`, 2026-12-24, on M4 at
-`3166b0b`. D1, D2 and D3 held at `937758e` when I ran them. Then Codex held `6763536` with nine findings. They are fixed since
-([below](#after-codexs-check)), and D2 and D3 have not been run again: [AFTER_V1.md](AFTER_V1.md) says what is left for later.
+`3166b0b`. D1, D2 and D3 held at `937758e` when I ran them. Then Codex held `6763536` with nine findings, and `c4fb127` with two that
+were left of them. All are fixed ([below](#after-codexs-check)). D3 held again at `c4fb127`. D2 has not been run again:
+[AFTER_V1.md](AFTER_V1.md) says what is left for later.
 **Live provider execution stays disabled.** The M2 gate is as it was: a profile's program must be one of the simulated ones. Only
 `tests.real_programs` starts the real Claude Code and Codex, offline, as you allowed on 24 December.
 
@@ -15,7 +16,7 @@ Status: all 24 corrections of [M5_FIXES_PLAN.md](M5_FIXES_PLAN.md) are built on 
 | `agent_room/adapters/__init__.py`, `sanitize.py`, `server.py` | The project's folder for A6. An event that says that a conversation is gone (B4). The briefing (C6), and a long yes without the request (C2) |
 | `agent_room/hub.py` | Where a link takes a file: shown, and judged in every room (A3). A folder without git as you type it |
 | `tests/fakes`, `tests/fixtures` | The simulated programs do by themselves what the real ones did, until the hub says otherwise by the exact name |
-| `tests/m5_fixes.py`, `tests/m5_mutations.py` | 46 tests, named after their row, and 289 mutation cases of their own |
+| `tests/m5_fixes.py`, `tests/m5_mutations.py` | 48 tests, named after their row, and 289 mutation cases of their own |
 | `tests/real_programs.py` | Every row with the real programs, offline: once with its correction, and once without it |
 
 ## What differs from the plan
@@ -112,6 +113,16 @@ not used for this.
 The texts of twelve mutation cases changed with their lines, one of them (AXb) in `tests/remediation_mutations.py`. No case was added. Two
 older tests that Codex saw fail once on a busy computer have more time now.
 
+**The second check,** on 29 December at `c4fb127`: `M5_FIXES_REVERIFICATION.md` on the same branch. Seven findings are closed. Of two a
+case was left. Both tests fail on the code of `c4fb127`, with what Codex describes, and pass now.
+
+| Finding above | Row | What was left | Now | Test (`test_…`) |
+|---|---|---|---|---|
+| 5 | A3 | A path with `..` behind a link leads to two places. The hub looked only at the first one for a file that had appeared or gone, for both providers. A link that leads to nowhere had the same gap, and so had `..` above a room that was made on a link | It looks at both. `replace` also counts a file at either place | `a3_a_file_at_either_place` |
+| 3 | C8 | Interrupt succeeded if Codex exited before it had confirmed that its commands ended | You are told that one may still be running. The page keeps that in the agent's box | `c8_codex_exits_before_it_confirms` |
+
+The texts of two mutation cases (A3p, A3x) changed with their lines. What else Codex saw is in [AFTER_V1.md](AFTER_V1.md).
+
 ## Row by row
 
 A case takes away one thing that its row changes: everywhere, only in some modes, or only when a chat goes on. It counts as noticed only
@@ -126,7 +137,7 @@ if a test of that row then says what it saw. The last column has the cases that 
 | B5 | `b5_a_long_conversation_goes_on` | B5a to B5c (3) | B5a |
 | A1 | `a1_claude_does_nothing_for_the_project` | A1a to A1l (12) | A1a |
 | A2 | `a2_codex_does_nothing_for_the_project`, `a2_a_folder_that_is_too_deep` | A2a to A2n (14) | A2a, A2b |
-| A3 | `a3_an_edit_is_shown_whole`, `a3_each_yes_holds_until_the_one_answer`, `a3_a_new_file_that_is_there_by_now`, `a3_an_edit_that_leaves_something_out` | A3a to A3y (25) | A3a, A3c, A3d, A3m, A3u |
+| A3 | `a3_an_edit_is_shown_whole`, `a3_each_yes_holds_until_the_one_answer`, `a3_a_new_file_that_is_there_by_now`, `a3_a_file_at_either_place`, `a3_an_edit_that_leaves_something_out` | A3a to A3y (25) | A3a, A3c, A3d, A3m, A3u |
 | A4 | `a4_no_address_is_opened_unasked` | A4a to A4j (10) | A4a, A4b |
 | A5 | `a5_claude_has_no_way_around_the_room` | A5a to A5p (16) | A5a, A5e, A5k |
 | A6 | `a6_the_git_folder_is_closed` | A6a to A6l (12) | A6a, A6b, A6c, A6i |
@@ -141,7 +152,7 @@ if a test of that row then says what it saw. The last column has the cases that 
 | C5 | `c5_codex_does_not_fail_in_silence` | C5a to C5i (9) | C5a, C5b |
 | C6 | `c6_the_rooms_tools_are_named_and_described` | C6a to C6l (12) | C6a, C6e |
 | C7 | `c7_nobody_goes_on_alone`, `c7_the_page_shows_each_turn` | C7a to C7l (12) | C7a, C7b, C7g |
-| C8 | `c8_interrupt_stops_all_of_codex`, `c8_a_command_that_may_still_run` | C8a to C8o (15) | C8a, C8c, C8m |
+| C8 | `c8_interrupt_stops_all_of_codex`, `c8_a_command_that_may_still_run`, `c8_codex_exits_before_it_confirms` | C8a to C8o (15) | C8a, C8c, C8m |
 | C9 | `c9_claude_gets_a_no_from_its_host`, `c9_the_hub_reads_on_while_it_answers`, `c9_nobody_takes_the_answer` | C9a to C9o (15) | C9a, C9c |
 
 For the twelve rows A4 to A10, C2, C3 and C6 to C8 only the last column shows that the setting works. The simulated programs follow it
@@ -286,8 +297,8 @@ Section 5 of the plan holds as it is. In addition, for M5's list:
 - **Lines above 1 MB are dropped.** So Codex cannot delete a very large file: that is refused, and you are not asked. And a Claude turn
   whose refused edits come to more than 1 MB leaves the page at "running" until your next message. If it is Claude's first line of a turn,
   the hub does not see in which mode that turn runs.
-- **The adapter for Antigravity** also asks file by file and gives one answer, without judging the earlier yeses again (finding 1). It
-  stays switched off.
+- **The adapter for Antigravity** also asks file by file and gives one answer, without judging the earlier yeses again (finding 1), and
+  Interrupt says nothing if its program exits first (finding 3). It stays switched off.
 - **Interrupt is refused until Claude has begun with its first message,** for example while a slow tool server of yours starts. Stop works.
 - **In `workspace` A6 closes the git folder of the project only.** An agent can make one in a folder below its own. And in a room on a
   folder that holds several repositories it can change the branches of each. The README says to make a room on one project.

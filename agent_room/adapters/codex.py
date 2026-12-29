@@ -254,7 +254,8 @@ class CodexAdapter:
                 kind = c["kind"]
                 for path in (c.get("path"), *filter(None, [kind.get("move_path")])):  # a file that moves has two places
                     change, new = kind.get("type"), kind.get("type") == "add" or path == kind.get("move_path")
-                    if new and isinstance(path, str) and os.path.lexists(os.path.join(self.cwd, path)):
+                    places = (full := os.path.join(self.cwd, path), os.path.normpath(full)) if isinstance(path, str) else ()  # as the hub's _leads()
+                    if new and any(map(os.path.lexists, places)):
                         change = "replace"  # Codex does not say that a file is there already, and that its text is lost
                     allowed = allowed and await self._ask("fileChange", {"path": path, "change": change, "diff": c.get("diff")}, held)
             allowed = allowed and not any(outdated() for outdated in held)

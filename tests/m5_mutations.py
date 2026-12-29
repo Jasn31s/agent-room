@@ -107,7 +107,7 @@ CASES = [
     ("A3m", "adapters.codex", 'change = "replace"', "pass"),  # nothing of the file that is lost
     ("A3n", "adapters.codex", 'kind.get("type") == "add" or path == kind.get("move_path")', 'kind.get("type") == "add"'),
     ("A3o", "adapters.codex", 'kind.get("type") == "add" or path == kind.get("move_path")', 'path == kind.get("move_path")'),
-    ("A3p", "adapters.codex", "if new and isinstance(path, str) and", 'if self.mode == "strict" and new and isinstance(path, str) and'),
+    ("A3p", "adapters.codex", "if new and any(", 'if self.mode == "strict" and new and any('),
     ("A3q", "hub", 'if action in ("file_change", "file_read") and self._leads', 'if a["worktree_path"] and action in ("file_change", "file_read") and self._leads'),
     ("A3r", "adapters.codex", '"change": change, ', '"change": change if not self.finished else "update", '),  # from the second turn on
     ("A3s", "adapters.codex", '"diff": c.get("diff")}', '"diff": c.get("diff") if not self.finished else None}'),
@@ -115,7 +115,7 @@ CASES = [
     ("A3u", "hub", "if len(set(saw[:2])) > 1:", "if False:"),  # the human sees only its name in the project
     ("A3v", "hub", 'if action in ("file_change", "file_read") else []', 'if tool == "fileChange" else []'),
     ("A3w", "hub", 'if action in ("file_change", "file_read") else []', 'if action == "file_change" and a["worktree_path"] else []'),
-    ("A3x", "hub", "if Path(path).is_relative_to(here):", "if False:"),  # in a room on a link, every file would lead elsewhere
+    ("A3x", "hub", "if Path(places[0]).is_relative_to(here):", "if False:"),  # in a room on a link, every file would lead elsewhere
     ("A3y", "hub", "if saw != self._sees(*call) else None", "if False else None"),  # another place by now
     ("A4a", "adapters.claude", '"ask": ["WebFetch"]', '"ask": []'),
     ("A4b", "adapters.codex", '"web_search": "cached",', ""),

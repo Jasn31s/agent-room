@@ -169,7 +169,7 @@ What the hub relies on, and every adapter must honour:
   yeses, the adapter hands over a list, `held`: each yes adds a check to it, and the adapter makes all of them just before
   it answers (§9).
 - **`interrupt`** returns only once the CLI has confirmed it. If it does not, the human is told, also when the turn is
-  over by then: that a turn has ended does not show that its commands have.
+  over by then or the CLI has exited: neither shows that its commands have ended. (Claude Code confirms it by exiting.)
 - The hub does not depend on an adapter honouring these rules. A `start` or `send` that ignores
   its cancellation is waited for only briefly before `stop` is called, and a start that swallowed
   its caller's cancellation never goes live.
@@ -322,7 +322,7 @@ Points that are easy to get wrong:
   goes on for ever, also after a restart), helpers (they go on after an interrupt; `agents` and `multi_agent_v2` each bring them), and
   the live web (`cached` is OpenAI's own copy).
 - **An edit is asked file by file,** with the kind of change and its text. A file that moves has two places, and both are judged. Codex
-  does not say that a new or moved file takes the place of one that is there. The hub looks, and calls that `replace`. An edit gets
+  does not say that a new or moved file takes the place of one that is there. The hub looks, at both places that a path can lead to (§9), and calls that `replace`. An edit gets
   one answer for all of its files, after the last yes, and every yes in it has to hold at that moment (§9). One that leaves out what
   happens to a file, or the text, is refused, and nobody is asked.
 - **A request has labels** that differ each time it is made: `startedAtMs`, `proposedExecpolicyAmendment`, `availableDecisions`. They
@@ -1091,8 +1091,9 @@ register, receive a turn or overwrite a later one, however late its startup comp
   The deny covers the whole home and exempts nothing. That is why agents' worktrees are beside the home and not in
   it ([M4_PLAN.md](M4_PLAN.md) §1 compares the options). The path that a file tool is given is also judged by where it
   leads from the agent's folder, through `..` or a symbolic link. If a link takes it elsewhere, the request says so (`leads to`):
-  a project can bring a link to any place, and its name in the project would be all that the human sees. An allow does not
-  count if the path leads to another place by then, or if a file has appeared there or gone. In a room on a closed folder
+  a project can bring a link to any place, and its name in the project would be all that the human sees. A path with `..` behind a link leads
+  to two places, as its text says and as the link says, and programs differ in which one they take: so both are judged. An allow
+  does not count if one of them is another place by then, or if a file has appeared or gone at either. In a room on a closed folder
   itself the human decides.
   `shortcut: a path only. A search pattern, a search of a folder above the home and a relative path in a command are not
   caught; the last is the provider's sandbox's job.`

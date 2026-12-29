@@ -891,7 +891,7 @@ class Hub:
         Codex and Antigravity then go idle in the same process. Claude Code's interrupt is a SIGINT, which ends
         the process (§3.1), so it is started again and resumes its session: but only after that very exit, and
         not if the agent was stopped, refused or shut down meanwhile. Raises if the turn did not end; the agent
-        then keeps running and can be stopped. Raises too if it ended and the CLI did not confirm the rest: what
+        then keeps running and can be stopped. Raises too if the turn or the CLI ended without a word on the rest: what
         the turn had started may still run.
         """
         self._open()
@@ -924,6 +924,8 @@ class Hub:
                     and agent_id in self._relaunch:  # asked again: a stop that came meanwhile is the human's last word
                 self._relaunch.discard(agent_id)
                 await self.start_agent(agent_id)
+            if problem and not exits:  # Claude Code confirms an interrupt by exiting. That another one has exited says nothing of its commands
+                raise HubError(f"agent {a['name']} has exited, but did not confirm that its commands have ended. One may still be running on this computer.")
             return
         running = self.agent(agent_id)["state"] == "running"  # looked at first: what waited may start a turn of its own
         await self._kick(agent_id)  # what was held back meanwhile
@@ -1517,14 +1519,15 @@ class Hub:
         if not isinstance(path, str):
             return []
         path = os.path.join(here, os.path.expanduser(path))
-        if Path(path).is_relative_to(here):  # the room itself may be on a link: that takes no file out of its folder
-            path = os.path.join(os.path.realpath(here), Path(path).relative_to(here))
-        return [os.path.normpath(path), os.path.realpath(path)]
+        places = [os.path.normpath(path), os.path.realpath(path)]
+        if Path(places[0]).is_relative_to(here):  # the room itself may be on a link: that takes no file out of its folder
+            places[0] = str(Path(os.path.realpath(here), Path(places[0]).relative_to(here)))
+        return places
 
     def _sees(self, a, action, tool, subject, tool_input):
         """What a yes to a file rests on beside the request's text: where its path leads, and for a change whether a file is there."""
         places = self._leads(a, tool, tool_input) if action in ("file_change", "file_read") else []
-        return [*places, os.path.lexists(places[0])] if places and action == "file_change" else places
+        return [*places, *map(os.path.lexists, places)] if action == "file_change" else places  # at both: programs differ in which they take
 
     def _leads_to_protected(self, a, tool, tool_input):
         """Whether the path a file tool is given leads there from the agent's folder, through `..` or a symbolic link.
