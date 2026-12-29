@@ -1,9 +1,10 @@
 # M4 implementation: worktrees and the verifier
 
-Status: steps 1 to 4 of [M4_PLAN.md](M4_PLAN.md) are built on branch `claude/inspiring-dijkstra-kq6xbp`, 2026-12-23. Step 5,
-the page, is not: `agent_room/static` and `agent_room/web.py` are untouched. AC-1 to AC-21 pass at `ab3febb`. What came
-after corrects one mutation case (A9ah, see AC-21) and changes this report and one number in the README. Since Codex's look at
-`7621780` the production code has changed in three places, each by your decision (see "word by word").
+Status: steps 1 to 4 of [M4_PLAN.md](M4_PLAN.md) are built on branch `claude/inspiring-dijkstra-kq6xbp`, 2026-12-24. Step 5,
+the page, is not: `agent_room/static` and `agent_room/web.py` are untouched. Codex accepted steps 1 to 4 at `3166b0b`
+(`M4_REVERIFICATION_2.md` on `audit/m4-independent`). Two bugs that showed on your Mac after that are fixed at `f4e2986`, where
+AC-1 to AC-20 pass again: see "Two bugs on a Mac", and AC-21 for its cases. Between Codex's look at `7621780` and `3166b0b` the
+production code changed in three places, each by your decision (see "word by word").
 **Live provider execution stays disabled:** M4 does not touch the M2 gate.
 
 ## What was built
@@ -16,7 +17,7 @@ after corrects one mutation case (A9ah, see AC-21) and changes this report and o
 | `agent_room/schema.sql` | Schema 5: the table `test_runs`, and columns for a room's commands and an agent's worktree. An M3 database is refused, not converted |
 | `agent_room/server.py` | The room tool `request_verification(ref?)` |
 | `agent_room/adapters/__init__.py`, `process.py` | A CLI works in its agent's worktree, and its process checks that it is there before the CLI runs |
-| `tests/m4_verify.py`, `tests/m4_child.py`, `tests/m4_mutations.py` | 70 tests named after their criterion, a hub to be killed, 383 mutation cases |
+| `tests/m4_verify.py`, `tests/m4_child.py`, `tests/m4_mutations.py` | 73 tests named after their criterion, a hub to be killed, 392 mutation cases |
 
 ## What differs from the approved plan
 
@@ -80,7 +81,7 @@ that no test noticed, and four others 98 more. All of these are closed: 284 case
 protection now has its case, but no list has every change that somebody could make: the second of these rounds looked longer,
 and found more than the first.
 
-The production code has changed in three places since Codex looked, because three promises were not quite kept. You decided on each:
+The production code has changed in three places since Codex first looked, because three promises were not quite kept. You decided on each:
 
 - **A ref that starts with `-`** was refused only because nothing had such a name, and `git push . HEAD:refs/heads/-x`, which an
   agent can run, makes one. Now the hub refuses it whatever has that name.
@@ -164,10 +165,13 @@ A5bd, a later start; A5be, a stop; A5bf, the start of a hub.
 | or beside it | A9t: `../node_modules` is kept; A9ad: `HOME` and `TMPDIR` are; A9bj: `~/.cache` is | that commit `passed` |
 | (what it did to its repository) | A9by: the repository is kept | the tag and the setting were there |
 | (its result) | A9aq, A9bz: what has passed once is not run again, or what has failed; A9ca: setup is not | `passed` or `failed` twice, where every other run passes |
-| (what the hub holds open) | A9bx: a descriptor for each command | more of them after three runs |
+| (what the hub holds open) | A9bx: a descriptor for each command; A9cl: one for each folder that it deletes | more of them after three runs |
 | a read-only folder | A9c: it is not made writable; A9al: not in the checkout; A9bu, A9bv: not the outermost, or one that is deep; A9bw: nor one that can only be written to | the run's folder was still there |
-| a symlink in place of `verify/`, which is removed | A9b: `rm` gets what it leads to; A9aj, A9br: one that leads to nothing is left; A9bq: a hub that finds one does not start | the link was still there; that error |
+| (a very deep folder, or a file in its place) | A9cj: it is emptied from the bottom, however deep that is; A9cn: a file is left | the same |
+| (what cannot be deleted) | A9co: it keeps the rest; A9ck: the log does not say at which step; A9cm: or it names what was only gone by then | the rest was still there; another text |
+| a symlink in place of `verify/`, which is removed | A9b: it is left; A9aj, A9br: only one that leads to nothing is; A9bq: a hub that finds one does not start | the link was still there; that error |
 | and not followed | A9u, A9ak: what it leads to is deleted, after a run or when a hub starts; A9aa, A9bs, A9bt: it gets another mode, or what is in it does; A9ap: the next run writes there | the folder behind it had changed |
+| (nor is another link) | A9cp: one that a run has left; A9cq: one that takes a folder's place while that is deleted | the folder behind it was empty |
 | a process that outlives its run and goes on writing where its files were | A9ax: every run has the same folder | a commit whose check fails `passed` |
 | because every run has a new folder with a name that nobody can guess | A9ay: it is named after the time | two names that begin alike |
 | runs of two rooms never overlap | A9d: each run has a lock of its own; A9ag: each project does; A9ar: agents' runs do; A9bm: a cancel makes a new one; A9ah: the checkout does not wait; A9av: a cancelled run goes on; A11c: what it started in a process group of its own does | one began before the other had ended |
@@ -181,7 +185,7 @@ A5bd, a later start; A5be, a stop; A5bf, the start of a hub.
 | after 50 MB of output the hub has grown by less than 20 MB | A9j: it keeps everything; A9an: everything of the setup command; A9bi: all of the error stream | it grew by over 100 MB |
 | and stored at most 4,000 characters of it | A9x: no limit; A9am: one for each command; A9bf, A9bg: a higher one if it fails, or for an agent; A9ac: the first 4,000; A9at, A9be: the output is also kept in a file, in the home or in the system's folder | more than 4,000; the end was missing; the file |
 | with no part of a key that lay across the cut | A9g: redacted after the cut; A9bc: not redacted if it fails; A9h: what is held may begin inside a key; A9i, A9af: the same if setup printed something, or was what printed it; A9au: the margin is shorter than a long key | the rest of a key |
-| and no mention of the run's folder | A9k: its path stays; A9bp, A9cg, A9cf: by itself, within a line, or in what setup prints; A9y: its real path, where the home is a link; A9ae: half of it, at the cut; A9ao: in long output; A9bd: if it takes too long (AC-13's test looks); A9aw: where the path has special characters | the path |
+| and no mention of the run's folder | A9k: its path stays; A9bp, A9cg, A9cf: by itself, within a line, or in what setup prints; A9y: its real path, where the home is a link; A9ci: the shorter of the two goes first, or not, by chance; A9ae: half of it, at the cut; A9ao: in long output; A9bd: if it takes too long (AC-13's test looks); A9aw: where the path has special characters | the path |
 
 ### AC-15
 
@@ -239,9 +243,31 @@ Found on the way and tried. None of it has changed.
   If the home is reached through a link, its real path stays when the run also puts a link in the place of `verify/`.
 - "A credential" and "a key" are the shapes that `sanitize.py` knows. `PASSWORD=hunter2 make test` is stored.
 
+## Two bugs on a Mac
+
+After Codex had accepted M4, two AC-9 tests that pass on Linux failed on your Mac. Both bugs are fixed at `f4e2986`. **The fixes have
+not run on a Mac yet.**
+
+1. **`/private.` in the output.** Where the home is reached through a link, the run's folder has two paths, and on a Mac one is the end of
+   the other: `/var/...` and `/private/var/...`. They were replaced in the order of a set, which is random. Now the longer one goes
+   first. A new test makes such a home on Linux. With the old code it fails there each time.
+2. **A folder 3,000 levels deep was not gone after 15 seconds.** The cause is not known: it can be `find`, `rm`, or the depth itself,
+   whoever goes there. So the hub now deletes without either, folder by folder, each opened in the one above it, and what lies deeper
+   than 20 levels is moved to the top first. For 3,000 levels the longest path was 122 characters (a Mac allows 1,024), nothing was
+   done deeper than 21 levels, and at most 24 files were open (a Mac allows 256).
+
+If something cannot be deleted, the rest goes all the same, and the log says at which step it was, and why:
+`clean-up: …/verify could not be deleted: removing a file failed: Permission denied`. The test of the deep folder gives each step 15
+seconds of its own and names the one that failed. It makes that folder from the inside, without going deep, so that it measures the
+hub and not the command.
+
+Old and new were compared on Linux, and what went and what stayed was the same. As root and as a normal user: links, read-only folders,
+pipes, odd names, 20,000 levels and 50,000 files. As a normal user also a full disk, and folders of root's, as Docker leaves them: an
+empty one goes, and one with a file in it stays.
+
 ## Every edit to an accepted test
 
-These four files, as M4_PLAN.md section 4 lists them, and no other:
+Of the tests from before M4 these four files, as M4_PLAN.md section 4 lists them, and no other:
 
 | File | Edit | Why |
 |---|---|---|
@@ -252,17 +278,26 @@ These four files, as M4_PLAN.md section 4 lists them, and no other:
 
 `tests/m3_ui.py` is unedited.
 
+And of M4's own tests, after Codex had accepted them, these two in `tests/m4_verify.py`, for the second bug on the Mac:
+
+| Test | Edit | Why |
+|---|---|---|
+| `test_ac3_the_verifier_can_delete_two_things_only` | In its list, `rm` has become `unlink`, `rename` and `rmdir`, in the same function; and one more folder is opened, not through a link | The hub deletes by itself |
+| `test_ac9_a_file_in_its_place_or_a_very_deep_folder_is_dealt_with` | The run is watched step by step, each with 15 seconds and a name; the log must have no error; the folder is made from the inside, as deep as before | A failure has to say which step it was |
+
+Three tests are new, and none has been taken out.
+
 ## Acceptance criteria
 
-Runtime: Linux x86-64, CPython 3.12.13, SQLite 3.53.1, git 2.43.0, as root. The 70 tests of M4 also pass with git 2.56.1 as UID 1000,
-and each case for AC-5, AC-7, AC-9 and AC-15 is noticed there as well (tried at `47c9fc9`, the commit before the last fix; the cases
-for that fix, at `ab3febb`).
+Runtime: Linux x86-64, CPython 3.12.13, SQLite 3.53.1, git 2.43.0, as root. The 73 tests of M4 also pass with git 2.56.1 as UID 1000,
+and each case for AC-5, AC-7, AC-9 and AC-15 is noticed there as well (tried at `47c9fc9`; the ones for
+process groups at `ab3febb`, and the ones for the Mac at `f4e2986`).
 
 | # | Proven by | Result |
 |---|---|---|
-| AC-1 to AC-19 | `tests.m4_verify` | 70 run, 70 passed |
+| AC-1 to AC-19 | `tests.m4_verify` | 73 run, 73 passed |
 | AC-20 | The thirteen M1 and M2 suites; `tests.m3_ui`; `tests.superseded`; `tests.audit_mutations` | 313 run, 303 passed, exactly the 10 superseded errors; 31 of 31; both programs exit 0 |
-| AC-21 | `MUTATION_JOBS=6 … -m tests.m4_mutations` | 392 of 392 noticed at `ab3febb` in one run, each by a completed suite: 383 cases of M4's own and the nine existing ones. The 14 unmutated suites pass; every fragment matches exactly once. One case (A9ah) was corrected after it, at `0220d11`, and noticed there in a run of its own with a clean control |
+| AC-21 | `MUTATION_JOBS=6 … -m tests.m4_mutations` | 392 of 392 noticed at `ab3febb` in one run, each by a completed suite: 383 cases of M4's own and the nine existing ones. The 14 unmutated suites pass; every fragment matches exactly once. One case (A9ah) was corrected after it, at `0220d11`, and noticed there in a run of its own with a clean control. At `f4e2986`, 62 of 62 noticed, with a clean control: the 9 new cases, the 15 that the fixes for the Mac changed, and 38 more that use the changed functions or a changed test |
 
 In every case for AC-5, AC-7, AC-9 and AC-15 an assertion about it fails (for A7m and A9bq it is the hub's own error). In the big
 run that was not yet true of A9ah: it kept the lock of the first test's hub, so it broke by itself, and AC-9's test noticed it by a
@@ -302,7 +337,8 @@ The nine existing cases:
 - An agent's git does not know the filters in your `~/.gitconfig`, because its CLI has a home of its own. The hub uses them when it
   writes a new worktree, so the agent sees those files as changed, and what it commits is the filtered text: with git-crypt, the
   decrypted one. To be settled before anything goes live (M5).
-- Not tested: macOS, where file names that differ only in case are the same file. Git has had holes there, and one reviewer
-  named it as the likeliest place for another. Each command that M4's tests run exists there, except `setpriv`, which one test
-  needs when it is run as root. Also not tested: real CLIs, git other than 2.43.0 and 2.56.1, Git LFS, submodules, and a really
-  full disk (failed writes were simulated).
+- macOS: two of M4's tests failed on your Mac, and the fixes have not run there yet. File names that differ only in case are the same
+  file there. Git has had holes there, and one reviewer named it as the likeliest place for another. Each command that M4's tests run
+  exists there, except `setpriv`, which one test needs when it is run as root.
+- Not tested: real CLIs, git other than 2.43.0 and 2.56.1, Git LFS, submodules, and writing to a really full disk (that was
+  simulated; deleting on one was tried).

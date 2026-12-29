@@ -11,9 +11,10 @@ Local multi-provider coding agent collaboration hub with native CLI adapters, MC
 - M1 follow-up (F1, F2): [M1_FOLLOWUP.md](M1_FOLLOWUP.md)
 - M2, the Claude Code, Codex and Antigravity adapters: [M2_PLAN.md](M2_PLAN.md), [M2_IMPLEMENTATION.md](M2_IMPLEMENTATION.md), [M2_REMEDIATION.md](M2_REMEDIATION.md), [M2_REMEDIATION_2.md](M2_REMEDIATION_2.md), [M2_REMEDIATION_3.md](M2_REMEDIATION_3.md), [M2_REMEDIATION_4.md](M2_REMEDIATION_4.md), [M2_REMEDIATION_4B.md](M2_REMEDIATION_4B.md), [M2_REMEDIATION_5.md](M2_REMEDIATION_5.md)
 - M3, the web UI: [M3_PLAN.md](M3_PLAN.md), [M3_IMPLEMENTATION.md](M3_IMPLEMENTATION.md), [M3_REMEDIATION.md](M3_REMEDIATION.md)
+- The redesign of the page: [REDESIGN_PLAN.md](REDESIGN_PLAN.md), [REDESIGN_REPORT.md](REDESIGN_REPORT.md), [screenshots](design/screenshots)
 - M4, worktrees and the verifier: [M4_PLAN.md](M4_PLAN.md), [M4_IMPLEMENTATION.md](M4_IMPLEMENTATION.md)
 - The M5 fixes, what the real programs need before a first chat: [M5_FIXES_PLAN.md](M5_FIXES_PLAN.md), [M5_FIXES_IMPLEMENTATION.md](M5_FIXES_IMPLEMENTATION.md)
-- What may come after V1: [V2_PLAN.md](V2_PLAN.md)
+- Left for later, because V1 ships first: [AFTER_V1.md](AFTER_V1.md). What may come after V1: [V2_PLAN.md](V2_PLAN.md)
 
 **Status.** Milestone M1 (hub core, MCP endpoints, fake agents) is accepted at `1b4e33c` with the F1/F2
 follow-up (tag `m1-verified`). Milestone M2 adds the Claude Code, Codex and ACP (Antigravity) adapters,
@@ -140,6 +141,10 @@ uv run --locked python -m unittest -v tests.m4_verify
 ```
 
 ```bash
+uv run --locked --group ui python -m unittest -v tests.m4_ui
+```
+
+```bash
 uv run --locked python -m unittest -v tests.m5_fixes
 ```
 
@@ -180,7 +185,7 @@ kept exactly as they were written. The third, fifth and seventh cover what the t
 changed beyond those. The eighth covers F1 of the functional verification (M1_FOLLOWUP.md). The
 four M2 suites cover the live-connection gate, the CLI process and JSON-RPC client, each adapter
 against its simulated CLI, and the hub end to end with simulated Claude and Codex (M2_IMPLEMENTATION.md).
-`tests.m3_ui` drives the page in a headless Chromium. It is the only suite that needs the `ui` group, and Playwright's
+`tests.m3_ui` and `tests.m4_ui` drive the page in a headless Chromium. Only they need the `ui` group, and Playwright's
 browser once: `uv run --locked --group ui playwright install chromium`.
 `tests.m4_verify` needs `git`, and uses only repositories that it makes in temporary folders.
 
@@ -195,7 +200,7 @@ not pass.
 The five commands that end in `_mutations` change one fragment of the source in memory at a time and report which suite
 notices. `tests.remediation_mutations` runs every case against the thirteen M1 and M2 suites, which takes
 several hours; name cases to run some of them (`python -m tests.remediation_mutations G1a G1b`).
-`tests.m3_mutations` runs M3's 16 cases, `tests.m4_mutations` M4's 392 and `tests.m5_mutations` 293 for the M5 fixes (`MUTATION_JOBS=4` runs
+`tests.m3_mutations` runs M3's 16 cases, `tests.m4_mutations` M4's 401 and `tests.m5_mutations` 293 for the M5 fixes (`MUTATION_JOBS=4` runs
 four suites at a time).
 
 `tests.real_programs` is the only test that starts the real Claude Code and Codex. Its first command downloads both with `npm` (about

@@ -375,7 +375,8 @@ class Worktrees(Repository, ServerCase):
 
         visit(ast.parse(source), "")
         self.assertEqual(sorted(found), sorted([
-            ("_delete", "rm"), ("_try_delete", "_delete"),       # the one place that deletes what is in a folder, and who uses it:
+            ("_delete.delete", "unlink"), ("_delete.delete", "rename"), ("_delete.delete", "rmdir"),  # the one place that deletes what is
+            ("_try_delete", "_delete"),                          # in a folder, and who uses it:
             ("run", "_delete"), ("run", "_try_delete"),          # a run's folder
             ("make_worktree", "_try_delete"),                    # the folder in the home where a worktree is being made
             ("tidy", "_try_delete"),                             # the same two, when a hub starts
@@ -389,7 +390,7 @@ class Worktrees(Repository, ServerCase):
             'fdopen(read, "rb", 0))',
             "open(base, os.O_RDONLY | os.O_DIRECTORY)", "open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)",
             "open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666, dir_fd=folder)", 'fdopen(fd, "wb") as file:',
-            "open(path, os.O_RDONLY | os.O_NONBLOCK, dir_fd=folder)"])
+            "open(path, os.O_RDONLY | os.O_NONBLOCK, dir_fd=folder)", "open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)"])
 
     async def test_ac3_what_is_deleted_is_a_runs_folder_or_an_unfinished_start(self):
         """The same while it works: every deletion is given one of the two, and everything around them is still there."""
@@ -1284,12 +1285,65 @@ class Verifier(Repository, ServerCase):
         self.assertEqual((done.stdout, done.stderr), ("passed ['git']\npassed ['git']\n['git']\n", ""))
 
     async def test_ac9_a_file_in_its_place_or_a_very_deep_folder_is_dealt_with(self):
-        folder = Path(self.dir) / "verify"
-        for tests in (f"cd /; rm -rf {folder}; echo x > {folder}", f"{sys.executable} -c 'import os\nfor _ in range(3000): os.mkdir(\"d\"); os.chdir(\"d\")'"):
-            with self.subTest(tests):
-                self.assertEqual((await self.human(tests))["state"], "passed")
-                self.assertFalse(os.path.lexists(folder))
+        """Each step has its own time, so that a failure says which one it was. If the hub cannot delete it, the log says at what."""
+        folder, done = Path(self.dir) / "verify", self.outside / "done"
+        # Made from the inside, a level around the others each time: on a Mac it may be the great depth itself that takes long, and
+        # that would be the command's time and not the hub's.
+        deep = f"{sys.executable} -c 'import os\nos.mkdir(\"d\")\nfor _ in range(3000): os.mkdir(\"t\"); os.rename(\"d\", \"t/d\"); os.rename(\"t\", \"d\")'"
+        for what, tests in (("a file", f"cd /; rm -rf {folder}; echo x > {folder}"), ("3,000 levels", deep)):
+            self.hub.set_commands(self.room, f"{tests} && touch {done}")
+            run = await self.hub.verify(self.room, "main")
+            with self.subTest(what, step="the command makes it"):
+                await until(done.exists, 15)
+            with self.assertNoLogs("agent_room", "ERROR"), self.subTest(what, step="the hub deletes it"):
+                await until(lambda: not os.path.lexists(folder), 15)
+            with self.subTest(what, step="the run ends"):
+                self.assertEqual((await self.ends(run))["state"], "passed")
+            with self.subTest(what, step="the next run"):
                 self.assertEqual((await self.human("true"))["state"], "passed")
+            done.unlink(missing_ok=True)
+
+    def test_ac9_what_cannot_be_deleted_says_at_which_step(self):
+        """In the log, because the run has ended by then. The rest goes all the same, and what is left goes the next time."""
+        names, no = os.listdir, PermissionError(1, "not allowed")
+        for step, calls in {"looking at what is there": ["stat"], "making a folder writable": ["chmod", "rmdir"], "reading a folder": ["open"],
+                            "removing a file": ["unlink"], "moving a folder to the top": ["rename"], "removing a folder": ["rmdir"]}.items():
+            with self.subTest(step):
+                place = self.outside / step
+                (place / "sub" / "/".join("x" * 25)).mkdir(parents=True)
+                (place / "sub/file").write_text("x")
+                (place / "sub").chmod(0o500)
+                failing = {call: mock.Mock(side_effect=no) for call in calls}
+                failing["listdir"] = lambda here: ["gone", *sorted(names(here))]  # what somebody else has deleted by then is no failure
+                with mock.patch.multiple(os, **failing), self.assertLogs("agent_room", "ERROR") as log:
+                    verify._try_delete(place)
+                self.assertEqual(log.output, [f"ERROR:agent_room:clean-up: {place} could not be deleted: {step} failed: not allowed"])
+                if step == "removing a file":
+                    self.assertEqual(list(self.around(place)), ["sub", "sub/file"])
+                verify._delete(place)
+                self.assertFalse(os.path.lexists(place))
+
+    def test_ac9_a_folder_that_becomes_a_link_while_it_is_deleted_is_not_followed(self):
+        """A process that outlived the run can do that at any moment, also between the look at a folder and its opening."""
+        kept, place, look = self.outside / "kept", self.outside / "place", os.stat
+        (kept / "sub").mkdir(parents=True)
+        (kept / "file").write_text("mine")
+        (place / "x").mkdir(parents=True)
+        before = self.around(kept)
+
+        def swapped(name, **how):
+            found = look(name, **how)
+            if name == "x":
+                os.rmdir(place / name)
+                os.symlink(kept, place / name)
+            return found
+
+        with mock.patch.object(os, "stat", swapped), self.assertRaises(OSError) as says:
+            verify._delete(place)
+        self.assertEqual(self.around(kept), before)
+        self.assertIn("reading a folder failed", str(says.exception))
+        verify._delete(place)
+        self.assertEqual((os.path.lexists(place), self.around(kept)), (False, before))
 
     async def test_ac9_an_object_that_was_swapped_in_the_project_is_not_tested(self):
         """Git does not notice other content under an object's name: a run must not either pass or fail on it."""
@@ -1431,6 +1485,19 @@ class Verifier(Repository, ServerCase):
         os.symlink(self.dir, self.outside / "c++ (home)")  # a home that is reached through a link has two names, and any characters
         ended = await verify.run(str(self.outside / "c++ (home)"), self.project, row["commit_sha"], "", "pwd; echo $HOME", 60)
         self.assertEqual(ended.output, ".\n<run>/home\n")
+
+    async def test_ac9_the_runs_folder_goes_whole_where_its_path_is_part_of_its_real_one(self):
+        """As on a Mac, where /var/... is really /private/var/... A set has the two in any order, so this looks at many folders."""
+        outside = os.path.realpath(self.outside)
+        home, real = Path(outside, "home"), Path(f"{outside}/private{outside}/home")
+        real.mkdir(parents=True)
+        home.symlink_to(real)
+        ended = await verify.run(str(home), self.project, self.sh("git rev-parse main"), "", "pwd; pwd -P; cd; pwd; pwd -P", 60)
+        self.assertEqual(ended.output, ".\n.\n<run>/home\n<run>/home\n")
+        for n in range(64):
+            where, tail = home / "verify" / str(n), verify._Tail()
+            tail.data_received(f"{where}/repo {real}/verify/{n}/repo {where} {real}/verify/{n}".encode())
+            self.assertEqual(verify._shown([tail], where), ". . <run> <run>")
 
     async def test_ac10_an_agent_cannot_go_on_for_ever(self):
         async def again(fake, text):

@@ -1250,7 +1250,7 @@ hub-run result.
 Fake CLIs are selected through the profile's `binary_path`, the same field production uses, so
 tiers 1 and 2 exercise production code only.
 
-**What runs today.** Sixteen suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
+**What runs today.** Seventeen suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
 and one test that starts the real Claude Code and Codex, offline and with made-up logins:
 
 | Command (after `uv run --locked python -m`) | What it is |
@@ -1270,6 +1270,7 @@ and one test that starts the real Claude Code and Codex, offline and with made-u
 | `unittest tests.m2_remediation` | regressions for the M2 corrections |
 | `unittest tests.m3_ui` | M3: the page, in a headless Chromium |
 | `unittest tests.m4_verify` | M4: worktrees and the verifier |
+| `unittest tests.m4_ui` | M4: its part of the page, in a headless Chromium |
 | `unittest tests.m5_fixes` | the M5 fixes: a test for each row of their plan |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |

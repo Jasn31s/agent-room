@@ -1,15 +1,15 @@
-"""Undo one of M4's rules at a time and show that tests/m4_verify.py notices (M4_PLAN.md, AC-21).
+"""Undo one of M4's rules at a time and show that tests/m4_verify.py notices, or tests/m4_ui.py for the page (M4_PLAN.md, AC-21).
 
-    uv run --locked python -m tests.m4_mutations
-    MUTATION_JOBS=4 uv run --locked python -m tests.m4_mutations        # several suites at a time
-    uv run --locked python -m tests.m4_mutations A5c A8b                # some cases, without the rest
+    uv run --locked --group ui python -m tests.m4_mutations
+    MUTATION_JOBS=4 uv run --locked --group ui python -m tests.m4_mutations        # several suites at a time
+    uv run --locked --group ui python -m tests.m4_mutations A5c A22b               # some cases, without the rest
 
-A case is named after its criterion. The method, the catalogue and the thirteen suites are those of
+A case is named after its criterion; those of AC-22 are about the page. The method, the catalogue and the thirteen suites are those of
 tests/remediation_mutations.py. The nine cases of the catalogue that decide an approval or a turn credit, in functions
 that M4 changed, run against the thirteen suites. A suite that hangs has not noticed anything.
 
 For AC-5, AC-7, AC-9 and AC-15, M4_IMPLEMENTATION.md lists the case for each protection that they name, and what notices it.
-Behind each test that failed stand the lines of tests/m4_verify.py that led there. The last is the assertion; `(waited)`
+Behind each test that failed stand the lines of its file that led there. The last is the assertion; `(waited)`
 means that none failed: something that the test waited for did not come.
 """
 import importlib
@@ -24,7 +24,8 @@ from pathlib import Path
 
 from . import m3_mutations, remediation_mutations as catalogue
 
-SUITE_TIMEOUT = 600  # seconds; unmutated, m4_verify takes about 105 alone
+SUITE_TIMEOUT = 600  # seconds; unmutated, m4_verify takes about 105 alone, and m4_ui about 60
+JS = "static/app.js"
 # Fragments that several cases change.
 CHECKOUT = 'await _git("checkout", "--quiet", "--detach", sha, cwd=repo, limit=left())'
 LOOK_UP = 'sha = await (git.head(self.home, project, a["branch"]) if own else git.commit(self.home, project, ref))'
@@ -48,6 +49,9 @@ STALE = 'if stale:\n                    return "denied", stale'
 COMMANDS = 'call["setup_command"], call["test_command"]'
 RUN = f'return await git.run(self.home, project, call["commit"], {COMMANDS}, VERIFY_TIMEOUT)'
 CANCELS = "            run.stopped = CANCELLED\n            run.task.cancel()"
+DELETES = "\n    delete(path)\n"
+WRITABLE = "if mode & 0o700 != 0o700:"
+PATHS = "sorted({str(where), os.path.realpath(where)}, key=len, reverse=True)"
 EMPTY, EMPTIED = "await _whole(asyncio.to_thread(_delete, top))", "await _whole(asyncio.to_thread(_try_delete, top))"  # before and after a run
 IN_THE_WAY = 'raise HubError(f"{home} is not an Agent Room directory, and {name} in it is in the way")\n'
 LAUNCH_ENDS = 'self._withdraw(launch, f"agent {final}")'
@@ -416,8 +420,8 @@ CASES = [
     ("A8c", "hub", 'if tool == "verify":  # else', "if False:  # else"),
     # AC-9 and AC-10: results
     ("A9a", "verify", "await _whole(asyncio.to_thread(_try_delete, top))", "pass"),
-    ("A9b", "verify", """["rm", "-rf", "--", str(path)]""", """["rm", "-rf", "--", f"{path}/"]"""),
-    ("A9c", "verify", """subprocess.run(["find", str(path), "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"], stderr=subprocess.DEVNULL)""", "pass"),
+    ("A9b", "verify", DELETES, "\n    os.path.islink(path) or delete(path)\n"),
+    ("A9c", "verify", WRITABLE, "if False:"),
     ("A9d", "hub", "async with self._turn:", "async with asyncio.Lock():"),
     ("A9e", "hub", """*("| " + line for line in output.splitlines()),""", """*output.splitlines(),"""),
     ("A9f", "hub", """"End of what it printed.", verdict])""", """"End of what it printed."])"""),
@@ -435,27 +439,27 @@ CASES = [
     ("A9o", "verify", 'LINKS = ("objects", "refs", "packed-refs")', 'LINKS = ("objects", "refs", "packed-refs", "shallow")'),
     ("A9p", "verify", 'if (_git_dirs(project)[1] / "shallow").exists():', "if False:"),
     ("A9q", "verify", '"--no-auto-gc", "--no-tags",', '"--no-auto-gc", "--tags",'),
-    ("A9r", "verify", '"-type", "d", "!",', '"!",'),
+    ("A9r", "verify", "os.unlink(name, dir_fd=above)", "stat.S_ISREG(mode) and os.chmod(name, stat.S_IMODE(mode) | 0o700, dir_fd=above); os.unlink(name, dir_fd=above)"),
     ("A9s", "verify", CHECKOUT, CHECKOUT + '; os.makedirs(f"{home}/cache", exist_ok=True); os.symlink(f"{home}/cache", repo / "build")'),
     ("A9t", "verify", CHECKOUT, CHECKOUT + '; os.makedirs(f"{home}/cache", exist_ok=True); os.symlink(f"{home}/cache", where / "node_modules")'),
-    ("A9u", "verify", """["rm", "-rf", "--", str(path)]""", """["rm", "-rf", "--", os.path.realpath(path), str(path)]"""),
+    ("A9u", "verify", DELETES, "\n    os.path.islink(path) and os.path.exists(path) and _delete(os.path.realpath(path))" + DELETES),
     ("A9v", "hub", """*("| " + line for line in output.splitlines()),""", """*("| " + line if line.strip() else line for line in output.splitlines()),"""),
     ("A9w", "hub", """body = "\\n".join([verdict, "The tested code printed:",""", """body = "\\n".join([verdict.partition(":")[0], "The tested code printed:","""),
     ("A9x", "verify", "return text[EDGE if cut else 0:][-OUTPUT:]", "return text[EDGE if cut else 0:]"),
-    ("A9y", "verify", "for here in {str(where), os.path.realpath(where)}:", "for here in {str(where)}:"),
+    ("A9y", "verify", PATHS, "{str(where)}"),
     ("A9z", "verify", "                if code != 0:", """                if code != 0 and (b": passed" not in tail.kept or (code := 0)):"""),
-    ("A9aa", "verify", """["find", str(path), "-type\"""", """["find", "-H", str(path), "-type\""""),
+    ("A9aa", "verify", DELETES, "\n    os.path.exists(path) and os.chmod(path, 0o700)" + DELETES),
     ("A9ab", "hub", """*("| " + line for line in output.splitlines()),""", """*("| " + line for line in output.split("\\n")),"""),
     ("A9ac", "verify", "text[EDGE if cut else 0:][-OUTPUT:]", "text[EDGE if cut else 0:][:OUTPUT]"),
     ("A9ad", "verify", """for folder in (top, where, where / "home", where / "tmp"):
             folder.mkdir(mode=0o700)""", """where.mkdir(mode=0o700, parents=True)
         for name in ("home", "tmp"):
             os.makedirs(f"{home}/cache/{name}", exist_ok=True); os.symlink(f"{home}/cache/{name}", where / name)"""),
-    ("A9ae", "verify", """    for here in {str(where), os.path.realpath(where)}:
+    ("A9ae", "verify", f"    for here in {PATHS}:" + """
         text = text.replace(f"{here}/repo", ".").replace(here, "<run>")
     text = scrub(text)
-    return text[EDGE if cut else 0:][-OUTPUT:]""", """    text = scrub(text)[EDGE if cut else 0:][-OUTPUT:]
-    for here in {str(where), os.path.realpath(where)}:
+    return text[EDGE if cut else 0:][-OUTPUT:]""", f"""    text = scrub(text)[EDGE if cut else 0:][-OUTPUT:]
+    for here in {PATHS}:""" + """
         text = text.replace(f"{here}/repo", ".").replace(here, "<run>")
     return text"""),
     ("A9af", "verify", "else (raw + bytes(tail.kept), cut)", "else (raw + bytes(tail.kept), False)"),
@@ -472,9 +476,9 @@ CASES = [
             git._execute = in_turn
         async with asyncio.Lock():"""),
     ("A9ai", "verify", CHECKOUT, CHECKOUT + '; os.makedirs(f"{home}/cache/{sha}", exist_ok=True); os.symlink(f"{home}/cache/{sha}", repo / "build")'),
-    ("A9aj", "verify", "    # A folder must be writable to be emptied", "    if not os.path.exists(path):\n        return\n    # A folder must be writable to be emptied"),
+    ("A9aj", "verify", DELETES, "\n    if not os.path.exists(path):\n        return" + DELETES),
     ("A9ak", "verify", "_try_delete(Path(home) / name)", "_try_delete((Path(home) / name).resolve())"),
-    ("A9al", "verify", """["find", str(path), "-type", "d", "!",""", """["find", str(path), "-path", f"{path}/*/repo", "-prune", "-o", "-type", "d", "!","""),
+    ("A9al", "verify", WRITABLE, 'if mode & 0o700 != 0o700 and name != "repo":'),
     ("A9am", "verify", "_shown(tails, where))", '"".join(_shown([tail], where) for tail in tails))'),
     ("A9an", "verify", 'code, tail = await _execute(["/bin/sh", "-c", line]', 'globals().update(RAW=1 << 30 if step == "setup" else 1 << 16)\n                '
      'code, tail = await _execute(["/bin/sh", "-c", line]'),
@@ -499,8 +503,8 @@ CASES = [
     ("A9au", "verify", "1 << 16, 1 << 14", "1 << 16, 1 << 12"),
     ("A9av", "hub", RUN, RUN.replace("await git.run(", "await asyncio.shield(git.run(") + ")"),
     ("A9aw", "verify", 'text = text.replace(f"{here}/repo", ".").replace(here, "<run>")', 'text = re.sub(here, "<run>", re.sub(f"{here}/repo", ".", text))'),
-    ("A9ax", "verify", "secrets.token_hex(8)", '"run"'),
-    ("A9ay", "verify", "secrets.token_hex(8)", 'format(int(loop.time() * 1e9), "x")'),
+    ("A9ax", "verify", "top / secrets.token_hex(8)", 'top / "run"'),
+    ("A9ay", "verify", "top / secrets.token_hex(8)", 'top / format(int(loop.time() * 1e9), "x")'),
     ("A9az", "hub", CANCELS, CANCELS + "\n            git.tidy(self.home)"),
     ("A9ba", "verify", 'code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())', """code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())
                 if code:
@@ -549,15 +553,13 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A9bp", "verify", '.replace(here, "<run>")', '.replace(f"{here}/", "<run>/")'),
     ("A9bq", "hub", IN_THE_WAY, IN_THE_WAY + "        if (home / name).is_symlink():\n            raise HubError(f\"{home / name} is a link\")\n"),
     ("A9br", "verify", "    " + EMPTY + "\n", "    if top.exists():\n        " + EMPTY + "\n"),
-    ("A9bs", "verify", """subprocess.run(["find", str(path), "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"], stderr=subprocess.DEVNULL)""",
-     """for folder, names, _ in os.walk(path):
-        for name in names:
-            with suppress(OSError):
-                os.chmod(os.path.join(folder, name), 0o700)"""),
+    ("A9bs", "verify", DELETES, """
+    for name in os.listdir(path) if os.path.islink(path) and os.path.isdir(path) else ():
+        os.chmod(os.path.join(path, name), 0o700)""" + DELETES),
     ("A9bt", "hub", IN_THE_WAY, IN_THE_WAY + "        if (home / name).exists():\n            (home / name).chmod(0o700)\n"),
-    ("A9bu", "verify", """["find", str(path), "-type",""", """["find", str(path), "-mindepth", "1", "-type","""),
-    ("A9bv", "verify", """["find", str(path), "-type",""", """["find", str(path), "-maxdepth", "4", "-type","""),
-    ("A9bw", "verify", '"!", "-perm", "-700",', '"!", "-perm", "-200",'),
+    ("A9bu", "verify", WRITABLE, "if mode & 0o700 != 0o700 and level:"),
+    ("A9bv", "verify", WRITABLE, "if mode & 0o700 != 0o700 and level < 5:"),
+    ("A9bw", "verify", WRITABLE, "if mode & 0o200 != 0o200:"),
     ("A9bx", "verify", "        os.close(held)\n", ""),
     ("A9by", "verify", """await _git("init", "--quiet", str(repo), cwd=where, limit=left())
             await _git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(_view(home, project)), sha, cwd=repo, limit=left())
@@ -584,6 +586,23 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
      'at = len(text) - len(tails[-1].kept) if tails else 0; text = text[:at] + text[at:].replace(f"{here}/repo", ".").replace(here, "<run>")'),
     ("A9cg", "verify", '.replace(here, "<run>")', '; text = re.sub("(?m)^" + re.escape(here), "<run>", text)'),
     ("A9ch", "hub", OPENED, "            self._settle_runs()\n            asyncio.get_running_loop().call_later(0.5, git.tidy, self.home)"),
+    ("A9ci", "verify", PATHS, "{str(where), os.path.realpath(where)}"),
+    ("A9cj", "verify", "if level > DEEP:", "if False:"),
+    ("A9ck", "verify", "{failed[0] if failed else 'it is there again'}", "Operation not permitted"),
+    ("A9cl", "verify", "os.close(here)", "pass"),
+    ("A9cm", "verify", "        except FileNotFoundError:\n            pass  # it is gone", "        except ZeroDivisionError:\n            pass  # it is gone"),
+    ("A9cn", "verify", "if not stat.S_ISDIR(mode):", "if stat.S_ISLNK(mode) or level and not stat.S_ISDIR(mode):"),
+    ("A9co", "verify", """        with trying("looking at what is there"):""", """        if failed:
+            return
+        with trying("looking at what is there"):"""),
+    ("A9cp", "verify", "            if not stat.S_ISDIR(mode):\n", """            if level and stat.S_ISLNK(mode) and os.path.isdir(os.readlink(name, dir_fd=above)):
+                here = os.open(name, os.O_RDONLY, dir_fd=above)
+                for inside in os.listdir(here):
+                    delete(inside, here, top, level + 1)
+                os.close(here)
+            if not stat.S_ISDIR(mode):
+"""),
+    ("A9cq", "verify", "os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above", "os.O_RDONLY | os.O_DIRECTORY, dir_fd=above"),
     ("A10", "hub", 'return r["sender_kind"] == "agent" or r["kind"] == "test"', 'return r["sender_kind"] == "agent"'),
     # AC-11 to AC-19: how a run ends
     ("A11a", "verify", "code = await process.wait()  #",  # it waits for the output to end; the hub lets go of its own end first
@@ -776,6 +795,83 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A18d", "verify", "cat <&3; {KILLER} $$; kill", "cat <&3; kill"),
     ("A19", "hub", "        self._open()\n        self._settle_runs()\n        run = self._runs.get", "        self._open()\n        run = self._runs.get"),
     ("A19b", "hub", SETTLED, "a or " + SETTLED),
+    # AC-22: the page. 1. the commands
+    ("A22a", JS, 'if (!(setup_command + test_command).trim() || await act("set_commands", { room_id, setup_command, test_command }, commands.querySelector(".error"))) return;', "return;"),
+    ("A22b", JS, "    commands.dataset.room = room_id;  // refused", "    return;  // refused"),
+    ("A22c", JS, "for (const [name, typed] of Object.entries({ setup_command, test_command })) commands.elements[name].value = typed;", ""),
+    ("A22bg", JS, "room_id: Number(commands.dataset.room)", "room_id: state.room"),
+    ("A22bh", JS, '    $("commands").open = false;\n', ""),
+    ("A22d", JS, "for (const form of [commands, test]) form.reset();", "test.reset();"),
+    ("A22e", JS, "for (const form of [commands, test]) form.reset();", "commands.reset();"),
+    ("A22f", JS, '$("what-runs").replaceChildren(fields(ran(r)))', '$("what-runs").replaceChildren(h("dl", {}, ...ran(r).flatMap(([name, text]) => [h("dt", {}, name), h("dd", {}, text)])))'),
+    ("A22br", JS, ".filter(([, command]) => command.trim())", ""),
+    ("A22g", JS, '$("verify").hidden = !ready;', '$("verify").hidden = !git;'),
+    ("A22h", JS, 'const saved = JSON.stringify(ran(r));', 'const saved = "";'),
+    ("A22i", JS, "commands.elements[name].defaultValue = r[name];", ""),
+    ("A22j", JS, '$("no-repository").hidden = git;', '$("no-repository").hidden = true;'),
+    ("A22bm", JS, '$("commands").hidden = $("past").hidden = !git;', ""),
+    ("A22bl", JS, '$("open-tests").hidden = !r;', '$("open-tests").hidden = false;'),
+    # 2. a click tests a commit
+    ("A22bn", JS, "state.agents.filter((a) => a.branch)", "state.agents"),
+    ("A22bo", JS, '$("ref").hidden = !other;', '$("ref").hidden = false;'),
+    ("A22bp", JS, "test.elements.ref.required = other;", ""),
+    ("A22bq", JS, "{ picked = true; renderTests(); }", "renderTests()"),
+    ("A22k", JS, "value: `refs/heads/${a.branch}`", "value: a.branch"),
+    ("A22l", JS, 'if (action !== "verify") form.reset();', "form.reset();"),
+    ("A22m", JS, '|| !picked && !$("tests").open) options[0]', ") options[0]"),
+    ("A22n", JS, '|| !picked && !$("tests").open) options[0]', "|| !picked) options[0]"),
+    ("A22o", JS, "ref: what || ref.trim()", "ref: what || ref"),
+    ("A22p", JS, "    if (run.id !== begun) return;\n", "    return;\n"),
+    ("A22q", "web", '"verify": {"room_id", "ref"},', '"verify": {"room_id", "ref", "agent_id"},'),
+    # 3. cancel
+    ("A22r", JS, "    el.lastChild.hidden = !UNFINISHED.includes(run.state);", '    el.lastChild.hidden = run.state !== "running";'),
+    ("A22s", JS, "    el.lastChild.hidden = !UNFINISHED.includes(run.state);", ""),
+    ("A22t", JS, '{ run_id: run.id }, $("runs-error")', '{ run_id: state.runs[0].id }, $("runs-error")'),
+    ("A22u", JS, 'el.firstChild.focus({ preventScroll: true });  // this button', "{}  // this button"),
+    ("A22bd", JS, '    $("commands").firstElementChild.focus({ preventScroll: true });  // the button', "    // the button"),
+    ("A22v", JS, '["queued", "running"].includes(run.state)) ? "Running" : ""', '["queued", "running"].includes(run.state)) ? "" : ""'),
+    ("A22w", "web", "OR t.state IN {UNFINISHED} OR", "OR"),
+    ("A22x", JS, "i < RECENT || UNFINISHED.includes(run.state)", "i < RECENT"),
+    # 4. the result
+    ("A22bi", JS, 'queued: ["Tests queued", "work"]', 'queued: ["Tests running", "work"]'),
+    ("A22bj", JS, ' for ${r.agent ?? "you"}', " for you"),
+    ("A22bk", JS, "  if (el.dataset.run === r.state) return;", ""),
+    ("A22y", JS, 'const run = m.kind === "test" &&', "const run = false &&"),
+    ("A22z", JS, "function verdict({ state: is, reason, exit_code: code }) {\n", 'function verdict({ state: is, reason, exit_code: code, output_tail: says }) {\n  if (/: passed/.test(says)) is = "passed";\n'),
+    ("A22aa", JS, 'reason === "setup" ? ["Setup failed", "bad", `exit status ${code}, so the tests did not run`] : ["Tests failed", "bad", `exit status ${code}`]', '["Tests failed", "bad", `exit status ${code}`]'),
+    ("A22ab", JS, ': ["Tests failed", "bad", `exit status ${code}`]', ': ["Tests failed", "bad"]'),
+    ("A22ac", JS, '"Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[reason]', '"Tests timed out", "bad"'),
+    ("A22ad", JS, '["Tests could not run", "bad", reason]', '["Tests failed", "bad", reason]'),
+    ("A22ae", JS, 'reason === "denied by the human" ? "denied by you" : reason', "reason"),
+    ("A22be", JS, ': reason === "remembered rule" ? "denied by a remembered rule" : reason]', ": reason]"),
+    ("A22bf", JS, '"denied by a remembered rule" : reason]', '"denied by a remembered rule" : ""]'),
+    ("A22af", JS, 'cancelled: ["Tests cancelled by you", "off"]', 'cancelled: ["Tests failed", "bad"]'),
+    ("A22ag", JS, '["Tests interrupted", "off", reason]', '["Tests cancelled by you", "off"]'),
+    ("A22ah", JS, 'passed: ["Tests passed", "ok"]', 'passed: ["Tests passed", "bad"]'),
+    ("A22ai", JS, 'h("details", { className: "run" }', 'h("details", { className: "run", open: true }'),
+    ("A22aj", JS, '[["output", r.output_tail]]], "output"));\n', '[["output", r.output_tail]]], "output"));\n  if (r.output_tail) el.querySelector("dd.main").textContent = r.output_tail;\n'),
+    ("A22ak", JS, '[["output", r.output_tail]]], "output"));\n', '[["output", r.output_tail]]], "output"));\n  if (r.output_tail) el.querySelector("dd.main").replaceChildren(document.createRange().createContextualFragment(r.output_tail));\n'),
+    ("A22al", "web", "RUNS = 20", "RUNS = 10"),
+    ("A22am", "web", " OR t.message_id>=?) ", " OR t.message_id<0*?) "),
+    ("A22an", "web", '"ORDER BY t.id DESC", room, room, RUNS', '"ORDER BY t.id", room, room, RUNS'),
+    ("A22ao", JS, "one.last_run ? `", "false ? `"),
+    ("A22ap", "web", 'what = str(fields.get("commit"))[:12] if kind == "verify" else fields.get(main)', "what = fields.get(main)"),
+    # 5. a request to run the tests
+    ("A22aq", JS, 'tests ? h("p", { className: "risk" }', 'false ? h("p", { className: "risk" }'),
+    ("A22ar", JS, 'const tests = r.tool === "verify";', "const tests = true;"),
+    ("A22as", JS, " If you remember an allow, it covers these commands on any commit that an agent names, not only this one.", ""),
+    ("A22at", JS, 'if (tests) remember.onchange = () => enable(allow, remember.value !== "global");', ""),
+    ("A22au", JS, 'tests ? "everywhere, only to deny" : "every time, everywhere"', '"every time, everywhere"'),
+    ("A22av", JS, 'verify: ["use this tool", "run the tests", "test"],', ""),
+    ("A22aw", "web", '("command", "mcp_tool", "verify")', '("command", "mcp_tool")'),
+    # 6. where an agent works
+    ("A22ax", JS, "  if (a.branch) return `Works on a branch of its own, ${a.branch}.`;\n", ""),
+    ("A22ay", JS, "return here().repository ? ", "return true ? "),
+    ("A22az", JS, '  if (a.kind === "attached") return "Works in the folder that you opened it in.";\n', ""),
+    # the look
+    ("A22ba", "static/app.css", ".run > summary > :nth-child(2) { flex: 1; min-width: 0; }", ".run > summary > :nth-child(2) { flex: none; }"),
+    ("A22bb", "static/app.css", ".run b[data-mood=bad] { color: var(--bad); }", ".run b[data-mood=bad] { color: var(--line2); }"),
+    ("A22bc", "static/index.html", '<input name="ref" autocomplete="off" spellcheck="false" placeholder="main"></label>', '</label><input name="ref" autocomplete="off" spellcheck="false" placeholder="main">'),
 ]
 EXISTING = ("H01a", "H02a", "H02c", "H03a", "XCMD", "R08a", "R08b", "V01e", "W03")
 THIRTEEN = list(catalogue.SUITES)
@@ -795,7 +891,7 @@ def unmatched():
     root = Path(__file__).parent.parent / "agent_room"
     files = {"adapters": "adapters/__init__.py", "adapters.process": "adapters/process.py", "schema.sql": "schema.sql"}
     return m3_mutations.unmatched() + [label for label, short, old, _ in CASES
-                                       if (root / files.get(short, f"{short}.py")).read_text().count(old) != 1]
+                                       if (root / files.get(short, short if short.startswith("static/") else f"{short}.py")).read_text().count(old) != 1]
 
 
 def in_this_process(label, suite):
@@ -809,14 +905,19 @@ def in_this_process(label, suite):
 
     unittest.TestResult = Kept
     catalogue.CASES += CASES
-    catalogue.SUITES["m4_verify"] = "tests.m4_verify"
+    catalogue.SUITES |= {"m4_verify": "tests.m4_verify", "m4_ui": "tests.m4_ui"}
+    if static := [case for case in CASES if case[0] == label and case[1].startswith("static/")]:  # nothing here loads it: the browser is given it
+        (_, short, old, new), label, read = static[0], CONTROL, (Path.read_bytes, Path.read_text)
+        changed = Path(__file__).parent.parent / "agent_room" / short
+        Path.read_bytes = lambda self: read[0](self).replace(old.encode(), new.encode()) if self == changed else read[0](self)
+        Path.read_text = lambda self, *args, **kwargs: read[1](self, *args, **kwargs).replace(old, new) if self == changed else read[1](self, *args, **kwargs)
     catalogue.run_suite(label, suite)
     names = set()
     for case, text in kept[0].failures + kept[0].errors:
         if case.id() not in catalogue.SUPERSEDED:
-            lines = ">".join(re.findall(r'm4_verify\.py", line (\d+)', text))
+            lines = ">".join(re.findall(rf'{suite}\.py", line (\d+)', text))
             names.add(getattr(case, "test_case", case).id().rsplit(".", 1)[1] + (lines and ":" + lines)
-                      + "(waited)" * ("condition not met in time" in text or "\nTimeoutError" in text))
+                      + "(waited)" * bool(re.search(r"condition not met in time|^([\w.]+\.)?TimeoutError\b", text, re.M)))
     print("NAMES " + " ".join(sorted(names)), flush=True)
 
 
@@ -839,7 +940,7 @@ def run(job):
 def main(only):
     if wrong := unmatched():
         sys.exit(f"these fragments do not match exactly once: {wrong}")
-    cases = [(case[0], "m4_verify") for case in CASES] + [(label, suite) for label in EXISTING for suite in THIRTEEN]
+    cases = [(case[0], "m4_ui" if case[0].startswith("A22") else "m4_verify") for case in CASES] + [(label, suite) for label in EXISTING for suite in THIRTEEN]
     cases = [case for case in cases if not only or case[0] in only]
     print(f"every fragment matches exactly once; {len({label for label, _ in cases})} cases, {len(cases)} suite runs", flush=True)
     with ThreadPoolExecutor(int(os.environ.get("MUTATION_JOBS", "1"))) as pool:
