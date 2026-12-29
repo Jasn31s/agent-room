@@ -1119,8 +1119,9 @@ An agent saying "tests pass" is a claim. A `test_runs` row is a fact the hub pro
   agent's worktree (below): the tool's answer and the result name the commit instead.
 - An agent's run executes code that an agent wrote, so it is itself a supervised action: a request for the tool `verify`.
   The human can allow one run, or remember an allow for the agent or the room, which then covers the room's two commands on
-  any commit. The human's own request needs no other approval, and the page's action for it cannot name an agent. Only the hub
-  can ask for `verify`.
+  any commit. The human's own request needs no other approval. The page's action for it cannot name an agent, and sends the
+  commands that the page showed: if the room has others by the time the run is recorded, nothing runs. Only the hub can ask
+  for `verify`.
 - One run at a time in the whole hub, and one unfinished run per agent. When its turn comes, an agent's approval is
   judged again. Until then the run ends with its agent's launch or interrupt; after that it does not depend on it.
 - A name means a branch, a tag, a remote branch, a full SHA or the beginning of one (7 digits or more), exactly. The hub
@@ -1161,8 +1162,9 @@ symbolic link, and whose config is the hub's, locked and compared before each us
 own worktree, at any moment: a check of a path says nothing about the next use of it. So the hub fills a new worktree in
 its own home, and then moves it to its place. What it makes outside the home (the branch, the entry in `.git/worktrees`)
 it makes through folders that it has opened name by name without following a link, and takes back in the same way. Nothing
-outside the home is deleted recursively. A CLI's process looks for itself whether it is in the folder that is its agent's,
-before the CLI runs. `shortcut: the CLI is also told that path, and what it does with it later is its own affair.`
+outside the home is deleted recursively, and no clean-up changes a mode there: a folder that has to be made writable is changed
+through its own open descriptor, or, if nobody can read it, by its name without following a link. A CLI's process looks for
+itself whether it is in the folder that is its agent's, before the CLI runs. `shortcut: the CLI is also told that path, and what it does with it later is its own affair.`
 
 The hub's git gets nothing of the hub's environment but `PATH` and `HOME`, and at most 4 seconds for a call that takes
 none, because a named pipe in the project's `.git` would hold it up for ever. The price: a filter or a line-ending
