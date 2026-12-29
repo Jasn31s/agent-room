@@ -1,6 +1,6 @@
 # M5 plan: v1 on your Mac
 
-Status: plan only, 29 December 2026. Nothing in it is built or tried on a Mac, and no real AI was started for it.
+Status: accepted on 29 December 2026, decisions in section 7. Nothing is built or tried on a Mac yet.
 
 **v1** is one room on your Mac with the real Claude Code and Codex, where you press Allow or Deny. It ships on 5 January, without
 Antigravity, the lead, Turbo and the Mac app.
@@ -21,7 +21,8 @@ Antigravity, the lead, Turbo and the Mac app.
 | 5 Jan | Tag that commit `v1` | |
 
 - **For both AIs:** a room made with a relative path can open another project after a restart. The test commands can change between what
-  you see and your click. Clean-up can change the rights of a folder outside. One test depends on the computer.
+  you see and your click. Clean-up can change the rights of a folder outside. One test depends on the computer. The last
+  three are repaired at `8af139d`, not yet checked by Codex.
 - **Only Claude:** if its first report gets lost, the chat hangs, or repeats work after a restart.
 - **Only Codex:** a later Deny does not stop a move that is already waiting. Interrupt can say "done" while the command goes on. Four
   are smaller. The seventh can stay: Codex does not start in a folder more than about 120 levels deep.
@@ -88,16 +89,15 @@ An AI that gets one of steps 1 to 8 wrong does not ship.
 
 ## 6. If Codex isn't ready: v1 with Claude only
 
-One room with one or two Claude chats, each in its own copy of the project. The checklist stays the same. You miss a second maker's eye: two
-Claudes can review each other, but tend to make the same mistakes. The hub refuses Codex, because its fingerprint is left out. Six
-repairs and half the checklist wait. You add Codex later, and your rooms stay.
+One room with one or two Claude chats, each in its own copy of the project, and the same checklist. Two Claudes can review each other, but
+tend to make the same mistakes. The hub refuses Codex, because its fingerprint is left out. Six repairs and half the checklist wait. You
+add Codex later, and your rooms stay.
 
-## 7. What you need to decide
+## 7. What you decided
 
-1. **A second Mac account, and you work on its desktop?** Yes. Your own desktop is handier and keeps the page away from the AIs, but
-   Claude may then store its login in a plain file. Look at that after v1.
-2. **Log in there with your everyday Claude and ChatGPT plans?** Yes. With an API key every call costs money.
-3. **Claude only, if Codex's repairs are not accepted on 2 January?** Yes. Codex follows when it is ready.
-4. **How much checking before the 5th?** What section 1 says. The long run that breaks the code on purpose can follow: 86 of its 341
-   parts are still missing. If you want it first, the date is at risk.
-5. **Only `strict` in v1?** Yes. `workspace` asks you less and relies on the Mac's sandbox, which has not been tried here.
+1. **A second Mac account, and you work on its desktop.** Your own desktop can be tried after v1.
+2. **You log in there with your everyday Claude and ChatGPT plans.** With an API key every call costs money.
+3. **Claude only, if Codex's repairs are not accepted on 2 January.** Codex follows when it is ready.
+4. **Before the 5th, the checks of section 1 are enough.** The long run that breaks the code on purpose (D2 in the M5 fixes) follows after
+   v1, although the HOLD asks for it: 86 of its 341 parts are still missing.
+5. **Only `strict` in v1.** `workspace` asks you less and relies on the Mac's sandbox, which has not been tried here.
