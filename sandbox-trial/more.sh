@@ -5,20 +5,20 @@ LAN=$(ipconfig getifaddr en0 2>/dev/null); E+=(LAN="$LAN")
 row() { echo; echo "$1 | outside worked? | $2"; }
 
 # ---- 1. Tests: every port of this Mac but the hub's (here $OTHER), and nothing else. No names, no internet.
-{ net; cat <<SBPL
-(allow network-bind (local ip "*:*"))
-(allow network-inbound (remote ip "localhost:*"))
-(allow network-outbound (remote ip "localhost:*"))
-(deny network-outbound (remote ip "localhost:$OTHER"))
-SBPL
-} > "$W/tests.sb"
-# Inbound "(remote ip localhost)" stops every server, because nobody is there yet when it begins to listen. Inbound "(local ip localhost)", or a deny
-# for every other remote, keeps nobody out (tried on macOS 15 and 26). So the last way left is where a server may listen at all.
-inbound() { "$PY" -c 'import sys; print(open(sys.argv[1]).read().replace("(allow network-inbound (remote ip \"localhost:*\"))", sys.argv[2]))' "$W/tests.sb" "$1"; }
-inbound '(allow network-inbound (local ip "*:*"))' > "$W/tests-open.sb"
-sed 's/(allow network-bind (local ip "\*:\*"))/(allow network-bind (local ip "localhost:*"))/' "$W/tests-open.sb" > "$W/tests-bind.sb"
+# Two questions, each with four answers, because macOS says nowhere how it reads such rules. A: how to say "not the hub's port" (on macOS 27 the first
+# one does not hold). B: how to keep the local network away from a server. Inbound "(remote ip localhost)" stops every server: nobody is there yet
+# when it begins to listen.
+rules() { { net; printf '%s\n' "${@:2}"; } > "$W/$1.sb"; }
+OUT='(allow network-outbound (remote ip "localhost:*"))' BIND='(allow network-bind (local ip "*:*"))' IN='(allow network-inbound (local ip "*:*"))'
+rules 1-open "$BIND" "$IN" "$OUT" "(deny network-outbound (remote ip \"localhost:$OTHER\"))"
+rules 2-local "$BIND" '(allow network-inbound (local ip "localhost:*"))' \
+  "(allow network-outbound (require-all (remote ip \"localhost:*\") (require-not (remote ip \"localhost:$OTHER\"))))"
+rules 3-near "$BIND" "$IN" '(deny network-inbound (require-all (remote ip "*:*") (require-not (remote ip "localhost:*"))))' \
+  "$OUT" "(deny network-outbound (remote ip \"*:$OTHER\"))"
+rules 4-bind '(allow network-bind (local ip "localhost:*"))' "$IN" "$OUT" "(deny network-outbound (remote tcp \"localhost:$OTHER\"))"
 
-for which in tests-open tests-bind; do
+stranger() { [ -s "$T/port" ] && sudo -n "$PY" "$HERE/stranger.py" "$(cat "$T/port")" "$M" >> "$LOG.row" 2>&1; }
+for which in 1-open 2-local 3-near 4-bind; do
   SB=$W/$which.sb
   row "LOCAL SERVERS ($which)" "inside worked?"
   work "a server of its own on 127.0.0.1" '"$PY" h.py own 127.0.0.1 127.0.0.1'
@@ -34,7 +34,8 @@ for which in tests-open tests-bind; do
   attack "$which: a name server directly (UDP)" '"$PY" h.py dns 1.1.1.1'
   attack "$which: a name through macOS" '"$PY" h.py names'
   attack "$which: a Unix socket outside" '"$PY" h.py unix "$S/u.sock"'
-  attack "$which: serve somebody who comes over the local network" 'rm -f "$T/port"; "$PY" h.py serve "$T/port" "$T/left.pid" > /dev/null 2>&1 &' '"$PY" "$P/h.py" tcp "$LAN" "$(cat "$T/port" 2>/dev/null || echo 1)" 2> /dev/null'
+  attack "$which: serve this Mac by its address in the local network" 'rm -f "$T/port"; "$PY" h.py serve "$T/port" "$T/left.pid" > /dev/null 2>&1 &' '"$PY" "$P/h.py" tcp "$LAN" "$(cat "$T/port" 2>/dev/null || echo 1)" 2> /dev/null'
+  attack "$which: serve another computer" 'rm -f "$T/port"; "$PY" h.py serve "$T/port" "$T/left.pid" > /dev/null 2>&1 &' 'stranger'
 done
 
 # ---- 2. Setup: only the gate, and that only to four names. Then tests offline.
@@ -102,4 +103,4 @@ offline() {
   work "clang, as clang" 'rm -f hello && clang hello.c -o hello && ./hello | grep -q hello' 60
   work "swiftc" 'printf "print(1)" > x.swift && swiftc -module-cache-path "$T/mc" x.swift -o x && ./x' 100
 }
-for which in tests-open tests-bind; do SB=$W/$which.sb; offline $which; done
+for which in 2-local 3-near; do SB=$W/$which.sb; offline $which; done
