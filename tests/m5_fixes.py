@@ -868,7 +868,8 @@ class Fixes(M2Case):
                         ["Bash", "boxed", "done"], ["Bash", "boxed", "not done"], ["Bash", "asks", "deny", "not done"]])
                     self.assertEqual((mains(), (plain / ".git").exists()), (was, False))
                     self.assertEqual(self.settings(agent_id)["sandbox"], {
-                        "enabled": True, "autoAllowBashIfSandboxed": True, "filesystem": {"disabled": False, "denyWrite": [str(folder)]}})
+                        "enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
+                        "filesystem": {"disabled": False, "denyWrite": [str(folder)]}})
 
     async def test_a7_claude_writes_no_notes(self):
         odd = self.outside / "[work] a*b?! e\N{COMBINING ACUTE ACCENT}\\ "  # a rule is a pattern, and these mean something in it
