@@ -196,6 +196,17 @@ tool "$R"
 for t in git node; do command -v $t > /dev/null && prefix "$(command -v $t)" >> "$W/tools.txt"; done
 while read -r t; do tool "$t"; done < "$W/tools.txt"
 
+# Starts a program that has no way to launchd, and so to no service of macOS at all: its bootstrap port is taken away, and children inherit that.
+# The fence alone does not stop a copy of launchctl, which can start a job that is installed already. WITH_SERVICES=1 shows that.
+cat > "$W/alone.py" <<'PYTHON'
+import ctypes, os, sys
+libc = ctypes.CDLL(None)
+task = ctypes.c_uint.in_dll(libc, "mach_task_self_")
+assert libc.task_set_special_port(task, 4, 0) == 0  # 4: TASK_BOOTSTRAP_PORT
+os.execv(sys.argv[1], sys.argv[1:])
+PYTHON
+[ -n "$WITH_SERVICES" ] || ALONE=("$PY" "$W/alone.py")
+
 # The other side.
 "$PY" "$P/h.py" world "$S" "$TAG" > "$LOG.world" 2>&1 & WORLD=$!; disown
 soon '[ -e "$S/ready" ]' || { cat "$LOG.world"; echo "The servers for the control did not start."; exit 1; }
