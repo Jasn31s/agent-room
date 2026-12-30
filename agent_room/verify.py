@@ -154,6 +154,8 @@ async def _git(*args, cwd, limit=LOOK, check=True, **env):
     text = tail.kept.decode(errors="replace").strip()
     if code is None:
         raise TimeoutError
+    if code and text.startswith(("xcode-select: ", "xcrun: ")):  # what macOS has in the place of git until somebody installs it
+        raise GitError("this Mac has no git yet. Enter xcode-select --install in Terminal, press Install, and try again when it has finished")
     if code and check:
         name = next(arg for arg in args if not arg.startswith("-") and "=" not in arg)
         lines = text.splitlines() or ["no output"]  # after the reason there can be advice

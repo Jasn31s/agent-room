@@ -46,6 +46,8 @@ are off in it until you turn them on (below). Closing the window, or quitting, s
 goes on: end that in Codex. So does a container or a daemon that a room's setup or tests have started. The address of the room is a new one at each
 start: to let that session in again, press New token and put the new lines into Codex's config in place of the old ones.
 
+For projects with git it needs Apple's git. If your Mac has none yet, enter `xcode-select --install` in Terminal once, and press Install.
+
 1. Download the `.dmg`: on GitHub under Actions, Mac app, the newest run with a green tick, Artifacts. You have to be logged in to GitHub, which
    keeps it for 90 days. Changes on `main` are not built by themselves: for a new one press Run workflow there, or build it yourself (below).
 2. Open it and drag Agent Room into Applications.

@@ -53,6 +53,17 @@ class Get(Repository, HubCase):
             self.assertEqual(sorted(type(g).__name__ for g in got), ["HubError", "str"])  # Cancel, and then once more
             self.assertRegex(str(next(g for g in got if isinstance(g, HubError))), already)
 
+    async def test_a_mac_without_git_says_what_to_install(self):
+        there = self.outside / "bin"
+        there.mkdir()
+        (there / "git").write_text("#!/bin/sh\necho 'xcode-select: note: No developer tools were found, requesting install.' >&2; exit 1\n")
+        (there / "git").chmod(0o755)
+        self.hub.set_commands(self.room, "true")
+        with mock.patch.dict("os.environ", PATH=f"{there}:/usr/bin:/bin"):
+            await self.refused("https://github.com/ada/parser", "^this Mac has no git yet")
+            with self.assertRaisesRegex(HubError, "^this Mac has no git yet"):
+                await self.hub.verify(self.room, "main")
+
     async def test_no_project_can_say_where_the_next_one_goes(self):
         (self.user / ".config").mkdir(exist_ok=True)
         self.commit(f"ln -s {self.user}/.config sub")

@@ -532,11 +532,11 @@ class Hub:
                                 f"was confirmed stopped' WHERE kind='spawned' AND state IN {ACTIVE}")
             self._attached = {row[0]: row[1] for row in self.db.execute(f"SELECT attach_token_hash, id FROM agents WHERE {IN_FORCE}")}
             self._settle_runs()
+            git.tidy(self.home)
             for agent_id in [n for n, choice in self.choices.items() if live and choice.get(TURBO)]:  # it is not only out of force: it does not come back by itself
                 self._keep_choice(agent_id, {k: v for k, v in self.choices[agent_id].items() if k != TURBO})
                 if a := self.db.execute("SELECT room_id, name FROM agents WHERE id=?", (agent_id,)).fetchone():
                     self._system(a["room_id"], f"{a['name']} went back from Turbo to Auto, because the real programs are on. For them Turbo comes with the sandbox.")
-            git.tidy(self.home)
         except BaseException:
             if self._closed is not None:  # a quarantine in here scheduled a close of what is released right now:
                 self._closed.cancel()     # run later, it would close this descriptor's number under whoever has it then
