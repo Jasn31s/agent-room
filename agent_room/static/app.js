@@ -196,6 +196,7 @@ const MODE = {  // in a few words, and in full
   "read-only": ["can't edit files", "Can't edit files, but a command you allow can still change them. Asks before any command that could change something. Reads this project without asking. Codex can also read your files outside it without asking."],
   "strict": ["asks before changes", "Asks before anything that could change something. Reads this project without asking. Codex can also read your files outside it without asking."],
   "workspace": ["edits files in this project", "Edits files and runs commands in this project without asking. Asks before it changes your files outside the project, and before a command goes online. Can read your files outside the project without asking."],
+  "turbo": ["decides by itself", "Works without asking you, also online and outside this project, with your rights on this Mac. Still asks before it spends money, publishes, deletes, or uses a login, your connected services or an administrator's rights. Agent Room knows these by their words, so one can slip through."],
 };
 const MODELS = {  // what the dialog offers besides the program's own choice. shortcut: written down here; ask the programs when a list goes out of date
   claude: { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" },
@@ -332,9 +333,12 @@ function makeAgent(a) {
         confirm: on("confirm_stopped", "Confirm it exited") };
   const row = h("button", { type: "button", className: "row", onclick: () => { opened = opened === a.id ? null : a.id; renderAgents(); } },
     face(a.seat), h("span", {}, h("span", { className: "top" }, h("span", {}, a.name), h("span", { className: "state" })), h("span", { className: "second" }, h("span", { className: "on" }, PROVIDER[a.provider]), " ", h("span", { className: "doing" }))));
-  const about = `${PROVIDER[a.provider]}, ${a.profile} account.${a.kind === "attached" ? "" : ` ${MODE[a.mode][1]}`}`;
+  const access = a.kind !== "attached" && h("select", { ariaLabel: `Access of ${a.name}` }, ...[...$("modes").querySelectorAll("label")].map((el) => h("option", { value: el.firstElementChild.value }, el.querySelector("b").textContent)));
+  if (access) access.onchange = async () => {
+    if (!await act("set_mode", { agent_id: a.id, mode: access.value }, error)) access.value = access.dataset.now;
+  };
   const el = h("li", { className: `agent ${a.kind}`, ariaLabel: `Agent ${a.name}` }, row,
-    h("div", { className: "more" }, h("p", {}, about), brain(a) && h("p", {}, brain(a)), h("p", { className: "workplace" }), h("div", { className: "buttons" }, ...Object.values(buttons))), error);
+    h("div", { className: "more" }, h("p", {}, `${PROVIDER[a.provider]}, ${a.profile} account.`), access ? h("div", {}, h("label", { className: "access" }, "Access", access), h("p", { className: "can" })) : "", brain(a) && h("p", {}, brain(a)), h("p", { className: "workplace" }), h("div", { className: "buttons" }, ...Object.values(buttons))), error);
   el.buttons = buttons;
   return el;
 }
@@ -346,6 +350,11 @@ function updateAgent(el, a) {
   el.querySelector(".state").dataset.mood = mood;
   put(el.querySelector(".doing"), doing.replace("by the human", "by you"));
   put(el.querySelector(".workplace"), workplace(a));
+  const access = el.querySelector(".access select");
+  if (access && access.dataset.now !== a.mode) {
+    access.value = access.dataset.now = a.mode;
+    put(el.querySelector(".can"), MODE[a.mode][1]);
+  }
   el.classList.toggle("open", open);
   el.querySelector(".row").ariaExpanded = String(open);
   el.querySelector(".more").hidden = !open;
@@ -696,7 +705,7 @@ function renderStart() {
     step.dataset.opens = first ? "accounts" : "new-room";
     return;
   }
-  const careful = awake.every((a) => a.kind === "spawned" && a.mode !== "workspace"), many = awake.length > 1;
+  const careful = awake.every((a) => a.kind === "spawned" && ["read-only", "strict"].includes(a.mode)), many = awake.length > 1;
   put($("hello"), !names.length ? `Who's working on ${r.name}?` : names.length === 1 ? `What should ${names[0]} do first?` : "What should they do first?");
   put($("hello-more"), !names.length ? "Wake up one or more. They ask before they change anything."
     : !awake.length ? `${list(names)} ${names.length > 1 ? "are" : "is"} not running yet. Start them here or in the sidebar.`
@@ -1097,8 +1106,8 @@ function waited({ created_at: since }) {  // beside a request, and it goes on wh
 
 function said(r) {
   const what = { allowed: "Allowed", denied: "Denied", expired: "Withdrawn", pending: "No longer waiting" }[r.status];
-  const by = r.decided_by === "human" ? "by you" : r.decided_by?.startsWith("rule:") ? `by rule ${r.decided_by.slice(5)}` : "by Agent Room";
-  return { what, by, why: r.reason && !["allowed by the human", "denied by the human"].includes(r.reason) ? r.reason : "" };
+  const by = r.decided_by === "human" ? "by you" : r.decided_by === "turbo" ? "by Turbo" : r.decided_by?.startsWith("rule:") ? `by rule ${r.decided_by.slice(5)}` : "by Agent Room";
+  return { what, by, why: r.reason && !["allowed by the human", "denied by the human", "Turbo"].includes(r.reason) ? r.reason : "" };
 }
 
 function updateCard(el, r) {

@@ -81,7 +81,7 @@ class CodexAdapter:
                                                "capabilities": {"experimentalApi": True}})  # interrupt() needs it
         await self.rpc.notify("initialized")
         policy = {"cwd": self.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode],
-                  "developerInstructions": instructions(self.choice.get("lead")),
+                  "developerInstructions": instructions(self.choice),
                   **({"model": self.choice["model"]} if "model" in self.choice else {}),
                   "config": {**({"model_reasoning_effort": self.choice["effort"]} if "effort" in self.choice else {}),
                              "features": {"apps": False,  # no connectors of the user's ChatGPT account

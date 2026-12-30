@@ -1,7 +1,10 @@
-"""Several agents at once, their model and thinking level, and a lead that adds agents (ARCHITECTURE.md §8 and §9).
+"""Several agents at once, their model and thinking level, a lead that adds agents, and Turbo (ARCHITECTURE.md §8 and §9).
 
     uv run --locked --group ui python -m unittest -v tests.team
 """
+import asyncio
+import os
+import tempfile
 import unittest
 
 from playwright.async_api import expect
@@ -30,12 +33,12 @@ class Team(ServerCase):
 
     async def test_what_cannot_be_chosen_is_refused_and_leaves_nothing(self):
         for bad in ({"count": 0}, {"count": AT_ONCE + 1}, {"count": True}, {"count": "3"}, {"model": "--permission-mode"}, {"model": "a b"}, {"model": 7},
-                    {"effort": "auto"}, {"effort": ["high"]}, {"lead": "yes"}, {"name": "x" * 31, "count": 2}, {"name": "all"}, {"name": None}, {"mode": "turbo"}):
+                    {"effort": "auto"}, {"effort": ["high"]}, {"lead": "yes"}, {"name": "x" * 31, "count": 2}, {"name": "all"}, {"name": None}, {"mode": "Turbo"}, {"mode": True}):
             with self.subTest(bad), self.assertRaises(HubError):
                 self.many(**bad)
         self.hub.add_profile("antigravity", "main")
         self.hub.lock_provider("antigravity", "main")
-        for provider, more in (("antigravity", {"model": "x"}), ("antigravity", {"lead": True}), ("codex", {"kind": "attached", "lead": True})):
+        for provider, more in (("antigravity", {"model": "x"}), ("antigravity", {"lead": True}), ("codex", {"kind": "attached", "lead": True}), ("codex", {"kind": "attached", "mode": "turbo"})):
             with self.subTest(provider, more=more), self.assertRaises(HubError):
                 self.hub.create_agent(self.room, "x", provider, "main", **more)
         self.assertEqual((self.names(), self.hub.choices), ([], {}))
@@ -86,6 +89,91 @@ class Team(ServerCase):
         with self.assertRaisesRegex(RuntimeError, f"a lead can bring it to {TEAM}"):
             await call("add_agents", name="y", count=2)
         self.assertEqual(len(self.names()), AT_ONCE + 1)
+
+
+class Turbo(ServerCase):
+    async def one(self, name="t", mode="turbo", **more):
+        agent_id, = self.hub.create_agents(self.room, name, "claude", "main", mode, **more)
+        await self.hub.start_agent(agent_id)
+        return agent_id
+
+    async def asked(self, agent_id, tool, given):
+        """Whether the human is asked."""
+        request = asyncio.create_task(self.hub.request_permission(agent_id, tool, given))
+        await until(lambda: request.done() or self.hub.pending)
+        for rid in list(self.hub.pending):
+            self.hub.decide(rid, False)
+            await request
+            return True
+        self.answer = request.result()
+        return False
+
+    async def test_it_decides_by_itself_but_not_what_is_reserved(self):
+        t = await self.one()
+        self.addCleanup((elsewhere := tempfile.TemporaryDirectory()).cleanup)  # not the hub's own folder, which nobody may touch
+        outside = os.path.join(elsewhere.name, "elsewhere.txt")
+        os.symlink(os.path.expanduser("~/.ssh/config"), link := os.path.join(elsewhere.name, "innocent"))
+        for tool, field, free, reserved in (
+            ("Bash", "command", (
+                "npm ci && npm test", "git commit -m 'push the button'", "git checkout main", "cargo build --release", "curl -s http://localhost:3000/", "pip install requests",
+                "python3 /usr/local/bin/tool.py", "/bin/zsh -lc 'ls'", "grep -rn security src/", "cat firm.txt", "cat src/su.js src/at.py", "git log --format=%at", "echo warm", "npm run build",
+                "git fetch origin", "docker build .", "format --rm-dir x", "cat .profiles/x"),
+             ("sudo ls", "SUDO ls", "s'u'do ls", "su\\do ls", "/usr/bin/sudo ls", "true;sudo ls", "echo $(sudo ls)", "true\nsudo ls", "bash -c 'sudo ls'", "osascript -e 'beep'",
+              "rm -rf ~", "cd / && rm -r x", "find / -name x -delete", "git push", "git -C /x push --force origin main", "npm publish", "cargo publish", "npm login", "docker push x",
+              "gh pr create", "npx vercel", "npx vercel --prod", "npm run deploy", "./deploy.sh", "npm run release", "terraform apply", "aws s3 ls", "ssh host", "scp a host:",
+              "curl https://api.stripe.com/v1/charges -d amount=100", "buy --now", "cat ~/.ssh/id_rsa", "cat ~/.aws/credentials", "echo x >> ~/.zshrc", "crontab x", "security find-generic-password -w", "git -c a=b --no-pager push",
+              "cp x ~/Library/LaunchAgents/", "echo sk-ant-api03-" + "a" * 40)),
+            ("Write", "file_path", (outside, "src/deploy.py", "~/notes.txt"), ("~/.ssh/config", "~/.zshrc", link, "/etc/hosts", "~/Library/LaunchAgents/x.plist", "/Applications/x")),
+            ("Read", "file_path", (outside, "/etc/hosts"), ("~/.aws/credentials", link)),
+            ("WebFetch", "url", ("https://docs.stripe.com/",), ()),
+            ("mcp__bank__balance", "account", (), ("1",)),
+        ):
+            for is_reserved, values in ((False, free), (True, reserved)):
+                for value in values:
+                    with self.subTest(tool, value=value):
+                        self.assertEqual(await self.asked(t, tool, {field: value}), is_reserved)
+                        if not is_reserved:
+                            self.assertEqual(self.answer, (True, "Turbo"))
+        self.assertEqual({tuple(r) for r in self.q("SELECT status, decided_by FROM permission_requests")}, {("allowed", "turbo"), ("denied", "human")})
+
+    async def test_what_is_forbidden_stays_so(self):
+        t = await self.one()
+        self.hub.add_rule("room", self.room, "Bash", {"command": "make"}, "deny")
+        for tool, given in (("Bash", {"command": "make"}), ("Bash", {"command": f"cat {self.hub.home}/choices"}), ("Read", {"file_path": str(self.hub.home / "agent-room.db")}),
+                            ("Unheard", {"x": 1}), ("verify", {})):
+            with self.subTest(tool, given=given):
+                self.assertFalse(await self.asked(t, tool, given))
+                self.assertFalse(self.answer[0])
+
+    async def test_only_turbo_does_and_only_as_long_as_it_is_that(self):
+        t = await self.one(mode="workspace")
+        make = ("Bash", {"command": "make"})
+        self.assertTrue(await self.asked(t, *make))
+        self.hub.set_mode(t, "turbo")  # its program has the same settings with both, so it goes on
+        self.assertFalse(await self.asked(t, *make))
+        self.hub.set_mode(t, "workspace")
+        self.assertTrue(await self.asked(t, *make))
+        self.assertEqual(self.hub.choices, {})
+        with self.assertRaisesRegex(HubError, "stop t first"):
+            self.hub.set_mode(t, "strict")
+        await self.hub.stop_agent(t)
+        self.hub.set_mode(t, "read-only")
+        self.assertEqual(self.hub.agent(t)["permission_mode"], "read-only")
+        attached, _ = self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
+        for agent_id, mode in ((t, "Turbo"), (t, None), (attached, "turbo"), (99, "turbo")):
+            with self.subTest(mode), self.assertRaises(HubError):
+                self.hub.set_mode(agent_id, mode)
+
+    async def test_a_damaged_file_makes_nobody_turbo_and_a_lead_passes_it_on(self):
+        lead = await self.one("lead", lead=True, model="opus")
+        await self.fakes["lead"].call("add_agents", name="part")
+        part, = self.q("SELECT id FROM agents WHERE name='part'")[0]
+        self.assertEqual(self.hub.choices, {lead: {"model": "opus", "lead": True, "turbo": True}, part: {"model": "opus", "turbo": True}})
+        self.assertEqual(self.hub.agent(part)["permission_mode"], "workspace")
+        await self.hub.close()
+        (self.hub.home / "choices").write_text(f'{{"{lead}": {{"turbo": 1}}, "{part}": {{"turbo": "yes"}}}}')
+        self.hub = Hub(self.dir, self.factory)
+        self.assertEqual(self.hub.choices, {})
 
 
 class Page(UiCase):
@@ -141,6 +229,27 @@ class Page(UiCase):
         for n in (1, 2):
             await self.seen(self.agent_box(f"c-{n}"), "Idle")
         self.assertEqual(self.hub.choices, {})
+
+    async def test_access_is_chosen_when_adding_and_changed_later(self):
+        form = await self.open("Add an agent")
+        await self.fill(form, Name="c")
+        await form.get_by_role("radio", name="Turbo").check()
+        await self.seen(form, "c runs on Codex and decides by itself.")
+        await form.get_by_role("checkbox", name="Start right away").uncheck()
+        await self.press(form, "Add agent")
+        await self.open_row("c")
+        access = self.agent_box("c").get_by_label("Access of c")
+        await expect(access).to_have_value("turbo")
+        await self.seen(self.agent_box("c"), "Still asks before it spends money")
+        await access.select_option("Limited")
+        await self.seen(self.agent_box("c"), "Asks before anything that could change something.")
+        agent_id, = self.q("SELECT id FROM agents WHERE name='c'")[0]
+        self.assertEqual((self.hub.agent(agent_id)["permission_mode"], self.hub.choices), ("strict", {}))
+        write_scenario(self.home(agent_id), scenario("codex", ["start"], substitutions("codex", "strict")))
+        await self.hub.start_agent(agent_id)
+        await access.select_option("Turbo")
+        await self.seen(self.agent_box("c"), "stop c first")
+        await expect(access).to_have_value("strict")
 
     async def test_only_what_a_program_takes_is_offered(self):
         form = await self.open("Add an agent")

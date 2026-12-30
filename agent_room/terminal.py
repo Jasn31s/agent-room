@@ -6,12 +6,14 @@ with it, whichever comes first: the shell exits, the human closes the terminal, 
 import asyncio
 import codecs
 import os
+import re
 import sys
 import termios
 from contextlib import suppress
 
 from . import verify as git
 
+MODE = re.compile(r"\x1b\[\?(\d{1,4}(?:;\d{1,4}){0,9})([hl])")  # a program switches something on or off in the terminal
 KEEP = 1 << 18                # characters of what it printed that are kept, for a page that is loaded again
 CHUNK, PAUSE = 1 << 16, 0.02  # bytes taken at a time, and seconds until the next. A program that prints more waits, and not the hub
 TYPED = 1 << 20               # bytes, typed or pasted, that wait for the program to read them
@@ -43,6 +45,7 @@ class Terminal:
         self.room_id = self.task = None  # for the hub: where it was opened, and its run()
         self.changed, self.loop = changed, asyncio.get_running_loop()
         self.kept, self.start, self.code = "", 0, None  # the end of what it printed, where that begins, and how the shell ended
+        self.modes = {}  # number -> h or l: what was switched in the part that is not kept
         self.unsent, self.decoder = b"", codecs.getincrementaldecoder("utf-8")("replace")
         self.master, self.slave = os.openpty()  # both are held, so that nothing is lost while no program has it open
         os.set_blocking(self.master, False)
@@ -96,15 +99,19 @@ class Terminal:
 
     def _print(self, text):
         self.kept += text
-        if (over := len(self.kept) - KEEP) > 0:  # from a new line on: a cut could be in the middle of a control sequence
-            over = self.kept.find("\n", over) + 1 or over
+        if (over := len(self.kept) - KEEP) > 0:  # from a new line on, if one is near: a cut could be in the middle of a control sequence
+            over = self.kept.find("\n", over, over + 4096) + 1 or over
+            for numbers, on in MODE.findall(self.kept, 0, over):
+                self.modes.update(dict.fromkeys(numbers.split(";"), on))
             self.kept, self.start = self.kept[over:], self.start + over
         self.changed()
 
     def since(self, at):
         """What it has printed from `at` on, as far as it is kept, and where that begins."""
-        at = max(at, self.start)
-        return at, self.kept[at - self.start:]
+        if at >= self.start:
+            return at, self.kept[at - self.start:]
+        modes = "".join(f"\x1b[?{number}{on}" for number, on in self.modes.items())  # what a program has set still counts, such as how it wants a paste
+        return self.start - len(modes), modes + self.kept
 
     # ---- what the human does -----------------------------------------------------------------
 

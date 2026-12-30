@@ -35,6 +35,7 @@ log = logging.getLogger("agent_room")
 
 PROVIDERS = ("claude", "codex", "antigravity")
 MODES = ("read-only", "strict", "workspace")
+TURBO = "turbo"  # `workspace`, and the hub answers what is left to ask, all but RESERVED (§9)
 ACTIVE = ("starting", "idle", "running", "stopping")
 SCOPES = ("global", "room", "agent")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
@@ -98,6 +99,27 @@ ACTIONS = {
 # labels that describe or bound it, and flags whose value False is the documented default.
 COMMAND_LABELS = ("description", "timeout")
 COMMAND_FLAGS = ("run_in_background", "dangerouslyDisableSandbox")
+# What a Turbo agent still asks the human for: money, publishing, other machines, an administrator's rights, logins, and deleting (§9).
+# What only deletes in the project is not asked at all: the sandbox runs it. Quotes and backslashes are taken out first.
+# shortcut: words in a command's text. A script, or another way to say it, gets past them. What would hold is a sandbox for the whole agent.
+RESERVED = re.compile(r"""
+    (?:^|[\s;&|()`{=/])(?:
+        sudo|su|doas|osascript|launchctl|crontab|at|dscl|diskutil|csrutil|spctl|tccutil|systemsetup|nvram|shutdown|reboot
+        |rm|rmdir|unlink|shred|dd|mkfs\S*
+        |ssh|scp|sftp|rsync|mail|sendmail|mutt|msmtp
+        |gh|glab|hub|vercel|netlify|fly|flyctl|heroku|wrangler|firebase|surge|terraform|tofu|pulumi|kubectl|helm|aws|gcloud|az|doctl|hcloud
+        |twine|vsce|ovsx)(?=[\s;&|)`}<>]|$)
+    |\s-delete\b|\bsecurity\s+[a-z]+-|\bsecurity\s+(?:export|import|authorizationdb)\b
+    |\bgit(?:\s+-\S+(?:\s+[^-\s]\S*)??)*\s+(?:push|send-email|credential)\b
+    |\b(?:npm|pnpm|yarn|bun|npx|cargo|uv|poetry|hatch|flit|gem|flutter|dart|docker|podman|mvn|gradle\w?)\b[^;&|\n]{0,300}\s(?:publish|push|upload|login|adduser|owner|token)\b
+    |(?<![-\w])deploy|\brun\s+\S*(?:release|publish)
+    |stripe|paypal|venmo|braintree|coinbase|checkout\.|purchase|payment|payout|billing|\b(?:pay|buy|donate)\b
+    """, re.X | re.I)
+PRIVATE = re.compile(r"""  # places of logins, and what macOS or the human's shell runs by itself. In a command too
+    \.(?:ssh|aws|gnupg|azure|kube|netrc|npmrc|pypirc|git-credentials|zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|profile|gitconfig)\b
+    |\.docker/config|\.config/(?:gh|gcloud|git|fish)\b|\.cargo/credentials|\bKeychains?\b|\bLaunch(?:Agents|Daemons)\b
+    """, re.X | re.I)
+SYSTEM = re.compile(r"/(?:private/)?etc/|/(?:Library|System|usr|bin|sbin|opt|Applications)/", re.I)  # where a file belongs to the whole Mac
 _SLASHES = re.compile(r"/(?:\.?/)+")  # `//` and `/./` spell the same path as `/`
 REASONING = {"sender_kind": "agent", "kind": "reasoning"}  # stands for peers' reasoning where the pause policy decides a hand-over (§4)
 IN_FORCE = "kind='attached' AND state='attached' AND attach_token_hash IS NOT NULL"  # the rows that hold an attach token
@@ -289,7 +311,7 @@ def _rule_subject(tool, subject):
 
 def _choice(choice):
     """Whether this is what a human can choose for an agent."""
-    return (isinstance(choice, dict) and choice.keys() <= {"model", "effort", "lead"} and choice.get("lead", True) is True
+    return (isinstance(choice, dict) and choice.keys() <= {"model", "effort", "lead", TURBO} and choice.get("lead", True) is choice.get(TURBO, True) is True
             and choice.get("effort", EFFORTS[0]) in EFFORTS
             and isinstance(model := choice.get("model", "x"), str) and bool(MODEL.fullmatch(model)) and _plain(model))
 
@@ -468,7 +490,7 @@ class Hub:
         kept = self.home / "look"     # not in the database: that has one schema, and an existing one must still open
         look = kept.read_text(errors="replace") if kept.is_file() else ""  # a damaged file must not keep the hub from starting
         self.look = look if look in LOOKS else LOOKS[0]
-        self.choices = self._kept_choices()  # agent_id -> what the human chose for it: `model`, `effort`, `lead`
+        self.choices = self._kept_choices()  # agent_id -> what the human chose for it: `model`, `effort`, `lead`, `turbo`
         self.closing = False
         self._closed = None           # the task of the latest close(); a close that could not finish may be retried
         self.launches = {}            # agent_id -> Launch, from before its first await until exit is confirmed
@@ -778,10 +800,11 @@ class Hub:
         `model` and `effort`: None leaves it to the program, which then decides itself how hard to think. `lead`: it may add others.
         """
         self._open()
-        choice = {k: v for k, v in (("model", model), ("effort", effort), ("lead", lead)) if v}
+        choice = {k: v for k, v in (("model", model), ("effort", effort), ("lead", lead), (TURBO, mode == TURBO)) if v}
+        mode = "workspace" if mode == TURBO else mode
         if not _choice(choice):
             raise HubError(f"bad model {model!r} / thinking level {effort!r}")
-        if choice and (kind != "spawned" or provider not in ("claude", "codex")):
+        if choice and kind != "spawned" or choice.keys() - {TURBO} and provider not in ("claude", "codex"):
             raise HubError("only Claude Code and Codex agents that Agent Room starts take a model or a thinking level, or lead")
         if (not isinstance(name, str) or not NAME.fullmatch(name) or name in ("all", "human", "hub")
                 or not _plain(name) or mode not in MODES or kind not in ("spawned", "attached")):
@@ -820,6 +843,24 @@ class Hub:
                     raise HubError(f"bad agent {one!r}")
         return [self.create_agent(room_id, one, provider, profile_name, mode, "spawned", model, effort, lead)[0] for one in names]
 
+    def _mode_of(self, a):
+        """An agent's mode as the human chose it: one of MODES, or TURBO."""
+        return TURBO if self.choices.get(a["id"], {}).get(TURBO) else a["permission_mode"]
+
+    def set_mode(self, agent_id, mode):
+        """Human action: what an agent can do on its own from now on. Its program knows only MODES, and those from its start on."""
+        self._open()
+        a = self.agent(agent_id)
+        if mode not in (*MODES, TURBO) or a["kind"] != "spawned":
+            raise HubError(f"bad mode {mode!r} for {a['name']}")
+        own = "workspace" if mode == TURBO else mode
+        if own != a["permission_mode"] and (agent_id in self.launches or not a["exit_confirmed"]):
+            raise HubError(f"stop {a['name']} first: its program works with the access that it was started with")
+        choice = {k: v for k, v in self.choices.get(agent_id, {}).items() if k != TURBO} | ({TURBO: True} if mode == TURBO else {})
+        with self._tx():
+            self._write("UPDATE agents SET permission_mode=? WHERE id=?", (own, agent_id))
+            self._keep_choice(agent_id, choice)
+
     def add_agents(self, agent_id, name, count=1):
         """A lead's own action: more agents like itself, but none that leads. They start by themselves. Returns their names."""
         self._open()
@@ -830,7 +871,7 @@ class Hub:
         active = self.db.execute(f"SELECT COUNT(*) FROM agents WHERE room_id=? AND state IN {ACTIVE}", (a["room_id"],)).fetchone()[0]
         if type(count) is int and active + count > TEAM:
             raise HubError(f"{active} agents are running in this room, and a lead can bring it to {TEAM}")
-        ids = self.create_agents(a["room_id"], name, a["provider"], a["profile_name"], a["permission_mode"], count,
+        ids = self.create_agents(a["room_id"], name, a["provider"], a["profile_name"], self._mode_of(a), count,
                                  choice.get("model"), choice.get("effort"))
         names = [self.agent(new)["name"] for new in ids]
         self._system(a["room_id"], f"{a['name']} added {', '.join(names)}.")
@@ -1765,7 +1806,19 @@ class Hub:
             return True, "room tool", "builtin"
         if allowed and REDACTED not in subject:  # a redacted subject no longer identifies one action
             return True, "remembered rule", f"rule:{rule['id']}"
+        if self._mode_of(a) == TURBO and not self._reserved(a, action, tool, subject, tool_input):
+            return True, "Turbo", TURBO
         return None
+
+    def _reserved(self, a, action, tool, subject, tool_input):
+        """Whether also a Turbo agent asks the human for this (§9)."""
+        if action == "mcp_tool" or REDACTED in subject:  # someone else's service, with the human's account there; a credential
+            return True
+        if action == "command":
+            text = re.sub(r"[\\'\"]", "", tool_input[ACTIONS[tool][1]])
+            return bool(RESERVED.search(text) or PRIVATE.search(text))
+        return (action in ("file_change", "file_read") and any(map(PRIVATE.search, self._leads(a, tool, tool_input)))
+                or action == "file_change" and any(map(SYSTEM.match, self._leads(a, tool, tool_input))))
 
     async def request_permission(self, agent_id, tool, tool_input, asking=None, own=False, held=None) -> tuple[bool, str]:
         """Block until the request is decided. Whatever cannot be classified, stored or decided is denied.

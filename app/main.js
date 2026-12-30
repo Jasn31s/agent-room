@@ -38,17 +38,19 @@ function open(program) {
     if (start > 0) note(win, said.slice(0, start).trim());  // the demo's steps: it prints them first
     said = "";
     const room = /#\d+$/.exec(win.webContents.getURL())?.[0] ?? "";  // if the page has been there before: the one that was open
-    win.loadURL(found[1] + room).catch(again);
+    win.loadURL(found[1] + room).catch(() => win.isDestroyed() || unsaved(win) || again());  // if text is not saved, the human has just said no
   });
   hub.on("error", (error) => { wrong += error.message; });  // it could not be started
   hub.on("close", (code) => {
-    if (!win.isDestroyed()) win.destroy();
-    clearTimeout(late);  // after that, because "closed" sets it
     if (code !== 0) {
       try { execFileSync(PYTHON, ["-I", "-m", "agent_room.session", String(hub.pid)]); } catch { /* there is no more to be done */ }
       boxes.push([`${name} has stopped`, wrong.trim() || "It did not say why."]);
     }
-    done();
+    const end = () => { clearTimeout(late); done(); };  // after "closed", which sets it
+    if (win.isDestroyed()) return end();
+    if (unsaved(win) && !lose(win, `${name} has stopped. `)) return void win.once("closed", end);  // the page stays, and the text can be copied
+    win.destroy();
+    end();
   });
   function done() {
     hubs.delete(hub);
@@ -88,8 +90,10 @@ function open(program) {
   return win;
 }
 
-function lose(win) {
-  return !dialog.showMessageBoxSync(win, { type: "warning", message: "Close without saving?", detail: "A file in the editor has changes that are not saved.",
+const unsaved = (win) => win.getTitle().includes("●");  // the page's sign for text in the editor that is not saved
+
+function lose(win, why = "") {
+  return !dialog.showMessageBoxSync(win, { type: "warning", message: "Close without saving?", detail: `${why}A file in the editor has changes that are not saved.`,
     buttons: ["Close Without Saving", "Cancel"], defaultId: 1, cancelId: 1 });
 }
 
@@ -120,7 +124,7 @@ function note(parent, text) {
 app.on("before-quit", (event) => {  // also when the window has been closed, and when the human logs out
   if (!hubs.size) return;
   event.preventDefault();
-  for (const win of waiting.keys()) if (win.getTitle().includes("●") && !lose(win)) return;  // destroy() asks nobody
+  for (const win of waiting.keys()) if (unsaved(win) && !lose(win)) return;  // destroy() asks nobody
   for (const win of waiting.keys()) win.destroy();
 });
 

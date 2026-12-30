@@ -85,6 +85,8 @@ aside .small { margin: 0 10px; }
 @media (min-width: 832px) { .row:has([data-mood=wait], [data-mood=off]) :is(.second, .doing) { display: inline; white-space: normal; } .row { text-wrap: pretty; } }  /* what it wants, or why it is off, in full */
 .row { display: flex; align-items: center; gap: 10px; width: 100%; height: auto; padding: 7px 10px 7px 8px; border: 0; border-radius: var(--r-row); font-weight: 400; text-align: left; }
 .row > :last-child { flex: 1; min-width: 0; }
+.access { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.access select { flex: 0 1 auto; width: auto; height: 28px; padding: 0 8px; font-size: 13px; }
 .more { display: flex; flex-direction: column; gap: 10px; padding: 2px 10px 12px 52px; font-size: 12.5px; line-height: 18px; color: var(--dim); }
 .buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-left: -42px; }
 .agent > .error:not(:empty) { padding: 0 10px 10px; }

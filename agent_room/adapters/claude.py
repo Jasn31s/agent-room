@@ -108,7 +108,7 @@ class ClaudeAdapter:
                 "--permission-mode", PERMISSION_MODE[mode], "--settings", json.dumps(settings(mode, closed, here, str(git))),
                 "--setting-sources", "user",  # the project's own files start nothing and allow nothing
                 *(part for what in ("model", "effort") if what in self.choice for part in (f"--{what}", self.choice[what])),
-                "--tools", tools(mode), "--append-system-prompt", instructions(self.choice.get("lead"))]
+                "--tools", tools(mode), "--append-system-prompt", instructions(self.choice)]
         self.child = Child(argv, child_env("claude", self.run, self.config_dir, token, self.live), self.cwd, self._message, self._exited)
         await self.child.start()
         version = now = gate = None

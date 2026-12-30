@@ -55,12 +55,21 @@ goes on: end that in Codex.
 
 At the foot of the sidebar you choose one of three looks: Default, Developer, or Vibe coder. Developer also has your project's files, an editor
 and terminals: they are yours, no agent can use them, and nobody asks before a command that you type there runs. If a file changes on disk while
-you edit it, the page asks which one to keep. In a window narrower than 1200 pixels, Chat and Code at the top right switch between the two. Enter sends a message, and an agent that is working
+you edit it, the page asks which one to keep. In a window narrower than 1200 pixels, Chat and Code at the top right switch between the two, and below 832 pixels there is only the chat. Enter sends a message, and an agent that is working
 reads it at its next step. ⌘ Enter sends it for later: the agent reads it when it has finished its turn. Shift Enter begins a new line.
 
 The + beside "In this room" adds agents, up to ten at once. They are all the same: one program, one model, one thinking level and the same
 permissions. With Auto thinking on, no level is set and the model decides how hard to think. An agent that you tick as Lead can add more agents
 like itself whenever its work splits up, without asking you, until twelve are running in the room.
+
+What an agent can do on its own is one of four, and you can change it in the agent's row. Between Auto and Turbo that counts at once; for the
+others stop the agent first.
+
+- **Read only** and **Limited** ask before anything that could change something.
+- **Auto** works in the project without asking, and asks before it goes online or changes something elsewhere.
+- **Turbo** asks only before it spends money, publishes, deletes outside the project, or uses a login, another machine, a connected service or an
+  administrator's rights. Agent Room knows these by their words, so a script can get past it. Use it where you could bear to lose something: in a
+  project that is also on GitHub, and best in a macOS account of its own.
 
 The window that opens can't start an agent yet, whatever its page says about accounts, because the real programs are off. To see it at
 work, choose Open Demo Room in the File menu.

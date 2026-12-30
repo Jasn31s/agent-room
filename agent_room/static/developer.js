@@ -1,5 +1,5 @@
 // The panes of the Developer look: the project's files, an editor, and the human's own terminals beside the conversation (ARCHITECTURE §9).
-// The page loads this only for that look, and the editor under it only when a file is opened. No agent has a way to any of it.
+// The page loads this only for that look, or when one of these terminals prints, and the editor under it only when a file is opened. No agent has a way to any of it.
 // state, act(), h(), put(), sync(), button(), icon(), visible() and alertLine() are app.js's.
 import { Terminal } from "./vendor/xterm.mjs";
 
@@ -22,8 +22,10 @@ function turn(to) {  // in a narrow window, to the chat or to the code
   $("views").querySelector(`[value=${to}]`).checked = true;
   view(viewed);  // everything has moved: a press counts again once the screen shows it
   settle();
+  renderTerminals();  // one that has not been in view yet is drawn now
 }
 $("views").onchange = ({ target }) => turn(target.value);
+for (const width of [narrow, matchMedia("(max-width: 831.98px)")]) width.onchange = () => view(viewed);  // the window itself can bring the chat back
 
 function renderBar() {
   const n = state.requests.filter((r) => r.waiting).length;
@@ -168,7 +170,7 @@ const called = ({ path, where }) => {  // an agent's copy has the same name as t
 
 function bring(id) {
   put(wrong.code, "");
-  front.set(state.room, id);
+  front.set(files.get(id)?.where.room_id ?? state.room, id);  // it may have been read slowly, and another room be in view by now
   renderTabs();
   $("tabs").querySelector("[aria-current=true]")?.parentElement.scrollIntoView({ block: "nearest", inline: "nearest" });
   ahead()?.focus();
@@ -190,14 +192,14 @@ function renderTabs() {
   $("no-file").hidden = Boolean(one) || !state.room;
   $("crumbs").hidden = !one;
   if (one) {
-    put($("crumb"), one.path.replaceAll("/", " / "));
+    $("crumb").replaceChildren(visible(one.path.replaceAll("/", " / ")));
     const owner = state.agents.find((a) => a.id === one.where.agent_id);
     put($("owner"), one.where.agent_id ? `${owner?.name}'s copy` : "Your folder");
     $("save").disabled = !one.unsaved;
   }
   $("theirs").hidden = !one?.theirs;
   if (one?.theirs) {
-    put($("theirs-text"), one.theirs.version ? "This file has changed on disk since you opened it. Nothing was overwritten." : "This file is no longer there.");
+    put($("theirs-text"), one.theirs.version ? "This file has changed on disk since you opened it. Nothing was overwritten." : one.theirs.why.endsWith("No such file or directory") ? "This file is no longer there." : `This file can't be opened now: ${one.theirs.why}.`);
     put($("take"), one.theirs.version ? "Take the one on disk" : "Close it");
   }
   unsaved = [...files.values()].some((f) => f.unsaved);
@@ -218,22 +220,22 @@ async function check(file) {  // an agent, or a program in a terminal, may have 
   if (file.saving || !connected) return;
   const asked = file.version, answer = await act("read_file", { ...file.where, path: file.path }, quiet);
   if (file.saving || file.version !== asked || !connected || !files.has(file.id)) return;
-  const now = answer?.result ?? { version: null, text: "" };
+  const now = answer?.result ?? { version: null, text: "", why: quiet.textContent };
   if (now.version === asked) file.theirs = null;
   else if (file.unsaved || !now.version) file.theirs = now;
-  else take(file, now);
+  else take(file, now, true);
   if (file.theirs) put(wrong.code, "");  // the line above the text says it, with the choice
   renderTabs();
 }
 
-function take(file, { text, version }) {
+function take(file, { text, version }, unasked) {
   file.version = version;
   file.theirs = null;
-  file.editor.load(text);
+  file.editor.load(text, unasked);
 }
 $("take").onclick = () => {
   const file = ahead();
-  if (!file.theirs.version) return drop(file);
+  if (!file.theirs.version) return close(file);
   take(file, file.theirs);
   renderTabs();
   file.focus();
@@ -275,7 +277,7 @@ addEventListener("focus", lookAgain);
 
 // ---- terminals: the human's own shells. The hub holds them, and what they print comes with the page's one stream
 
-const KEEP = 1 << 18;  // characters that wait to be drawn. More than that, and the oldest are left out
+const KEEP = 1 << 19;  // characters that wait to be drawn: all that the hub keeps, and more. Above that, and the oldest are left out
 const terms = new Map(), facing = new Map();  // number -> a terminal; room -> the number of the one in view
 const inFront = () => terms.get(facing.get(state?.room));  // the stream can be faster than the first state
 let opening = 0;
@@ -330,6 +332,9 @@ function build(one) {  // only once it is in view: before that it has no size
     linkHandler: { activate() {} },  // else a link that a program prints opens a window
     theme: { background: css.backgroundColor, foreground: css.color, cursor: css.color, selectionBackground: "#264f78" },
   });
+  // xterm.js goes through these one by one, up to 2147483647 of them, and a file that is shown with `cat` can say so. No screen has that many.
+  for (const final of "bILMSTZ") screen.parser.registerCsiHandler({ final }, ([n]) => n > screen.rows + screen.cols);
+  for (const color of [4, 10, 11, 12]) screen.parser.registerOscHandler(color, (what) => !what.includes("?"));  // a program may ask for one, and set none: text must stay readable
   screen.open(one.host);
   screen.textarea.ariaLabel = `Terminal ${one.id}. Control ${"`"} leaves it`;
   screen.attachCustomKeyEventHandler((event) => {
@@ -340,6 +345,7 @@ function build(one) {  // only once it is in view: before that it has no size
   });
   screen.onData((text) => { if (!one.old) type(one, text); });
   screen.onResize((size) => { one.size = size; send(one); });
+  screen.textarea.addEventListener("focus", () => { one.size = { rows: screen.rows, cols: screen.cols }; send(one); });  // another tab may have another size
 }
 
 function type(one, text) {

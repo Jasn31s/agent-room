@@ -12,6 +12,7 @@ from pathlib import Path
 INTEGRITY = "sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg=="  # npm view @xterm/xterm@6.0.0 dist.integrity
 CHANGES = [('createElement("style")', 'createElement("own-style")', 3),
            ('t.setAttribute("style",`${t.getAttribute("style")||""}${e};`)', 't.style.cssText+=`${e};`', 1),
+           ("function kl(s,t){return t?", 'function kl(s,t){return s=s.replaceAll("\\x1B",""),t?', 1),  # else what is pasted can end the paste, and press Enter
            ("\n//# sourceMappingURL=xterm.mjs.map", "", 1)]  # the hub does not serve it
 
 

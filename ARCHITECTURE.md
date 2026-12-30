@@ -743,7 +743,7 @@ events(id, agent_id, type, payload_json, created_at)   -- sanitized adapter even
 ```
 
 **Two things are in files beside the database,** because its schema is fixed: `look`, the page's look, and `choices`, what the human chose for an
-agent when it was added (`model`, `effort`, `lead`), by the agent's number. The adapters pass a model and a level on as `--model` and `--effort`, or
+agent when it was added (`model`, `effort`, `lead`, `turbo`), by the agent's number. The adapters pass a model and a level on as `--model` and `--effort`, or
 in `thread/start`; without them the program decides, and with it how hard it thinks. What is damaged in either file counts as not chosen.
 
 **A row is referred to by its number.** SQLite would take the text `'1'` for agent 1 where the
@@ -1015,7 +1015,7 @@ ACP "always" option, because remembered approvals live in the hub's own rules, w
 can see and revoke them. A revoked rule is rescoped to an agent that cannot exist, so it matches
 nothing; its row stays, because recorded decisions name it (`rule:<id>`). At the gate, nothing but the broker's explicit `True` becomes an allow.
 
-**Per-agent modes.** Three, mapped onto each provider's native controls. There is no fourth.
+**Per-agent modes.** Three, mapped onto each provider's native controls. The page calls them Read only, Limited and Auto.
 
 | Mode | What the human is guaranteed | Claude Code | Codex | Antigravity |
 |---|---|---|---|---|
@@ -1025,6 +1025,20 @@ nothing; its row stays, because recorded decisions name it (`rule:<id>`). At the
 
 `workspace` rests on each vendor's OS sandbox (Seatbelt on macOS for all three) rather than on a
 prompt per command. It is safe to offer only because each agent has its own worktree (§11).
+
+**Turbo** is `workspace`, and the hub answers what is left to ask. No CLI is started with weaker settings, so all of this section still holds, and
+every answer is on record as `turbo` and has its line in the conversation. The human chooses it for an agent, when they add it or later on the
+page (`choices`, §7). No agent can: a lead that has it passes it on, and no other. What it does not answer:
+
+- What the hub denies to every agent, and what a rule of the human's denies, is denied.
+- The human is still asked for every tool of a connected service (MCP), for a request with a credential in it, and for a command whose words
+  stand for money, publishing, another machine, an administrator's rights, a login, or deleting (`RESERVED`, `PRIVATE`); and for a file that
+  holds logins, that macOS or the shell runs by itself, or that belongs to the whole Mac.
+
+A yes takes a command out of the sandbox, with all of the human's rights, and those words are only words: a script, or a program that the agent
+wrote, gets past them. An agent can also be talked into something by what it reads. Turbo is therefore for a project and a macOS account in
+which the human can bear to lose something, and its text on the page says that one can slip through. The agent is also told to leave these
+things to the human, which is a request and not a control.
 
 **Verifying native enforcement, failing closed.** The broker only sees what a CLI chooses to ask.
 So before an agent is allowed to take a turn, the hub checks that the CLI is enforcing what the
@@ -1228,15 +1242,16 @@ is typed, not what is printed. A shell starts only when the human opens one.
   came about. Closing hangs up first and gives the shell a second to save its history. What leaves the session on purpose stays, such as a
   `tmux` server. A reload of the page ends nothing: the hub keeps the last 262,144 characters, in memory only.
 - **Files** are reached as the hub reaches everything where agents can write (§10.1): folder by folder, following no link. A link is listed
-  and not opened. The folders that no agent may name (the home, a provider's logins) are closed here too, so that the page is no way to a
-  credential. A file is saved only if it is still, to the byte, what was read, and is then replaced whole. What could not be written back
+  and not opened. The folders that no agent may name (the home, a provider's logins) are closed here too, so that the list and the
+  editor open no credential by mistake; a terminal can, as the human can. A file is saved only if it is still, to the byte, what was read, and is then replaced whole. What could not be written back
   exactly is not opened: other encodings than UTF-8, mixed line ends, more than 2 MB. The human edits the project's own checkout, or an
   agent's worktree if they choose it; the hub merges nothing.
 - **Where they are on the page:** in the Developer look only, in panes of their own beside the conversation. They are never above or below a
-  request, so that no output and no change of their size moves an Allow. The keys that go to a terminal or to the editor go nowhere else.
+  request, so that no output and no change of the terminals' height moves an Allow. The width of the chat does, and then a press counts only once the screen
+  has shown the request where it is now. The keys that go to a terminal or to the editor go nowhere else.
   The editor (CodeMirror) and the terminal (xterm.js) are other people's programs, in `static/vendor`, loaded only when they are needed.
   `design/codemirror` and `design/xterm` make them from the packages at npm, by their checksums. The content policy is not relaxed for them:
-  xterm.js is changed in four places instead. The page looks at the disk again at most every two seconds, when there is news from the hub or a
+  xterm.js is changed in four places instead, and in one more so that a pasted text cannot end the paste itself. The page looks at the disk again at most every two seconds, when there is news from the hub or a
   terminal, or when the window comes to the front. A file without changes of the human's is then shown as it is now; otherwise the page asks
   which of the two counts. Text that is not saved is only in the page: the browser, or the app, asks before it closes over it.
 
@@ -1244,7 +1259,7 @@ is typed, not what is printed. A shell starts only when the human opens one.
 is a control on what agents are *permitted* to do, backed by each vendor's own permission engine
 and sandbox. It is not an OS-level boundary between agents. An agent that is granted an
 arbitrary shell command can do anything the user can, including reading another agent's files.
-The defences are: the human sees every such command before it runs; each vendor's OS sandbox
+The defences are: the human sees every such command before it runs, unless they chose Turbo for the agent; each vendor's OS sandbox
 limits what a command can change in `workspace` mode, but not what it can read; the built-in denies catch the obvious
 attempts on the hub's own state.
 
@@ -1355,7 +1370,7 @@ and one test that starts the real Claude Code and Codex, offline and with made-u
 | `unittest tests.m5_live` | M5: `doctor` and the switch for the real programs, with simulated ones in their place |
 | `unittest tests.mac_app` | the Mac app: the hub as the app starts it, and the app's window |
 | `unittest tests.developer` | the human's own files and terminals (§9), over the page's API and with the Developer look in a headless Chromium |
-| `unittest tests.team` | several agents at once, their model and thinking level, and a lead that adds agents (§8) |
+| `unittest tests.team` | several agents at once, their model and thinking level, a lead that adds agents (§8), and Turbo (§9) |
 | `tests.mac_app_packed` | the finished app from its `.dmg`, used through macOS's accessibility. On a Mac only; the workflow `mac-app.yml` runs it on one of GitHub's |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |

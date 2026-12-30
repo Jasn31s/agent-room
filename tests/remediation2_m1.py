@@ -949,7 +949,7 @@ class Boundary(HubCase):
                    "share_reasoning": (a, "c", "w"), "decide": (1, True), "add_rule": ("global", None, "Bash", "ls", "deny"),
                    "agent": (a,), "caller": ("a-token",), "stop_agent": (a,),  # a stop that would stop nothing says so
                    "interrupt_agent": (a,), "revoke_rule": (1,), "set_look": ("vibe",),
-                   "create_agents": (self.room, "x", "claude", "main"), "add_agents": (a, "x"),
+                   "create_agents": (self.room, "x", "claude", "main"), "add_agents": (a, "x"), "set_mode": (a, "strict"),
                    "list_folder": (self.room,), "read_file": (self.room, "a"), "save_file": (self.room, "a", "", None),
                    "open_terminal": (self.room, 24, 80), "type_terminal": (1, "x"), "resize_terminal": (1, 24, 80), "close_terminal": (1,),
                    "set_commands": (self.room, "true"), "verify": (self.room, "main"), "cancel_run": (1,)}

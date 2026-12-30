@@ -30,10 +30,15 @@ LEAD = (
     "MCP server `room` (mcp__room__add_agents), as many as the parts need and no more. Give each its own part with send_message, say "
     "what it has to hand back, and look at that yourself before you tell the human that the work is done."
 )
+TURBO = (
+    " The human does not want to be asked about single steps. Decide yourself, take the careful way where there are several, and go on until "
+    "the work is done and checked. Without the human's word in this room do not spend money, publish or send anything, use a login or an "
+    "administrator's rights, or delete what you did not make: say at the end what you left out for that reason."
+)
 
 
-def instructions(lead):
-    return ROOM_INSTRUCTIONS + (LEAD if lead else "")
+def instructions(choice):
+    return ROOM_INSTRUCTIONS + (LEAD if choice.get("lead") else "") + (TURBO if choice.get("turbo") else "")
 
 
 def _caller(hub: Hub, ctx: Context):

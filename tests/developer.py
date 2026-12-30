@@ -428,6 +428,17 @@ class Terminals(Case):
                 answer.set()
             await asyncio.gather(*asked)
 
+    async def test_what_is_cut_is_cut_softly(self):
+        t = await self.open()
+        await self.run_(t, "printf '\\e[?2004;1000h\\e[?25l'; seq 1 60000; echo do''ne", "done\r\n")
+        at, text = self.hub.terminals[t].since(0)
+        self.assertTrue(text.startswith("\x1b[?2004") and "\x1b[?1000h" in text[:60] and "\x1b[?25l" in text[:60], text[:80])  # how it wants a paste still counts
+        self.assertEqual(at + len(text), self.hub.terminals[t].start + len(self.hub.terminals[t].kept))
+        before = self.hub.terminals[t].start
+        await self.run_(t, "printf '%0300000d'; echo; echo do''ne", "done\r\n")
+        self.assertGreater(len(self.hub.terminals[t].kept), terminal.KEEP - 5000)  # one long line does not take all the others with it
+        self.assertGreater(self.hub.terminals[t].start, before)
+
     async def test_as_on_a_mac_where_a_pty_reads_as_empty_once_its_shell_has_exited(self):
         t, other = await self.open(), await self.open()
         master, read, write, empty = self.hub.terminals[t].master, os.read, os.write, []
@@ -577,23 +588,38 @@ class Page(Repository, UiCase):
         self.disk.write_text("const size = 1;\n")  # nothing here is unsaved: when the hub next has news, the page shows what is there now
         self.hub.create_agent(self.room, "bob", "codex", "sim", "strict")
         await self.text("const size = 1;")
+        await page.keyboard.press("ControlOrMeta+z")  # what the human typed before is not what this takes back
+        await self.text("const size = 1;")
         await page.keyboard.type("x")
         self.disk.write_text("const size = 2;\n")
         await page.keyboard.press("ControlOrMeta+s")
         await expect(page.locator("#theirs")).to_contain_text("has changed on disk")
         self.assertEqual(self.disk.read_text(), "const size = 2;\n")
+        await asyncio.sleep(0.6)  # what comes within half a second is one step for undo
         await self.press(page, "Take the one on disk")
+        await self.text("const size = 2;")
+        await page.keyboard.press("ControlOrMeta+z")
+        await self.text(re.compile("x.*= 1;"))  # the human asked for that, and can take it back
+        await page.keyboard.press("ControlOrMeta+Shift+Z")
         await self.text("const size = 2;")
         await page.keyboard.type("y")
         self.disk.write_text("const size = 3;\n")
         await page.keyboard.press("ControlOrMeta+s")
         await self.press(page, "Save mine")
         await expect(page.locator("#theirs")).to_be_hidden()
-        self.assertRegex(self.disk.read_text(), "y.* = 2;")
+        self.assertRegex(self.disk.read_text(), "(?s)y.* = 2;|= 2;.*y")
         self.disk.unlink()
         await page.keyboard.press("End")
         self.hub.create_agent(self.room, "eve", "codex", "sim", "strict")
         await expect(page.locator("#theirs")).to_contain_text("no longer there")
+        self.agree = False
+        await page.locator(".editor:not([hidden]) .cm-content").press("z")
+        await self.press(page, "Close it")
+        self.assertEqual(self.asked_to, ["confirm"])
+        self.disk.write_bytes(b"\xff")
+        self.hub.create_agent(self.room, "ann", "codex", "sim", "strict")
+        await expect(page.locator("#theirs")).to_contain_text("can't be opened now: snake.js is not text in UTF-8.")
+        self.disk.unlink()
         await self.press(page, "Save mine")
         await until(self.disk.exists)
 
@@ -719,6 +745,12 @@ class Page(Repository, UiCase):
         await asyncio.sleep(0.3)
         await self.press(card, "Deny")
         await self.seen(card, "Denied by you")
+        await page.locator("#views").get_by_text("Code").click()
+        _, rid = await self.ask(agent_id, "commandExecution", command="make again")
+        await page.set_viewport_size({"width": 1300, "height": 700})  # the window itself brings the chat back, and the request with it
+        await self.card(rid).get_by_role("button", name="Allow", exact=True).evaluate("(el) => el.click()")
+        await asyncio.sleep(0.3)
+        self.assertEqual(self.record(rid)[0], "pending")
         for width, height in ((1440, 900), (1200, 700), (1199, 700), (832, 600), (700, 560)):
             await page.set_viewport_size({"width": width, "height": height})
             self.assertEqual(await page.evaluate("[document.documentElement.scrollWidth, document.querySelector('#live').scrollWidth]"), [width, width])
@@ -735,6 +767,24 @@ class Page(Repository, UiCase):
         await asyncio.sleep(1)
         self.assertLess(len([url for url in asked if url.endswith("_terminal")]), 5)
         await self.seen(self.page.locator("#term-error"), "that terminal has ended")
+
+    async def test_what_an_agent_wrote_holds_up_or_disguises_nothing(self):
+        page = self.page
+        (self.disk.parent / "x.\u202egpj.sh").write_text("\x1b[2000000000S\x1b[2000000000Lstill here\x1b]10;#000000\x07\n")
+        (self.disk.parent / "y.constructor").write_text("built")
+        await self.file("y.constructor")
+        await self.text("built")
+        await page.locator("#tree button", has_text=".sh").click()
+        await expect(page.locator("#crumb")).to_have_text("src / x.\\u202egpj.sh")
+        await self.terminal()
+        await page.keyboard.type("cat src/x*\n")
+        await self.printed("still here")
+        # The end of a paste, in what is pasted: the shell would take the rest as typed, with its Enter.
+        await page.keyboard.type("bind 'set enable-bracketed-paste on'\n")
+        await page.evaluate("""() => { const data = new DataTransfer(); data.setData("text/plain", "echo one\\x1b[201~\\ntouch pasted\\n");
+            document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })); }""")
+        await asyncio.sleep(0.5)
+        self.assertFalse(Path(self.project, "pasted").exists())
 
     async def test_many_files_are_one_stop_for_tab_and_the_one_opened_has_its_tab_in_view(self):
         for n in range(20):

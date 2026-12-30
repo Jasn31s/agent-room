@@ -241,6 +241,28 @@ class Window(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.to_thread(app.wait, 20), 0)
         self.assertEqual(asked.read_text().count("without saving?"), 3)
 
+    async def test_text_that_is_not_saved_outlives_the_hub(self):
+        said, box = Path(self.user.parent, "said"), Path(self.user.parent, "box.js")
+        box.write_text(f"""const {{ dialog }} = require("electron"), note = (text) => require("node:fs").appendFileSync({json.dumps(str(said))}, text + "\\n"), answers = [1, 0];
+            dialog.showMessageBoxSync = (win, {{ detail }}) => {{ note(detail); return answers.shift(); }}; dialog.showErrorBox = (title) => note(title);""")
+        app, page = await self.begin("-r", str(box))
+        await page.get_by_role("button", name="Developer").click()
+        await page.locator("#tree button", has_text="hello.sh").click()
+        await expect(page.locator(".cm-content")).to_be_focused()
+        await page.keyboard.type("x")
+        await expect(page).to_have_title("● Agent Room")
+        page.on("dialog", lambda dialog: None)
+        hub, = [n for n, p in processes().items() if p.parent == app.pid and p.name.startswith("python")]
+        os.kill(hub, signal.SIGKILL)
+        await until(said.exists)
+        self.assertEqual(said.read_text(), "Agent Room has stopped. A file in the editor has changes that are not saved.\n")
+        await asyncio.sleep(1)
+        self.assertIsNone(app.poll())
+        await expect(page.locator(".cm-content")).to_contain_text("x")  # the page is there, and the text can be copied
+        await (await page.context.new_cdp_session(page)).send("Page.close")
+        self.assertEqual(await asyncio.to_thread(app.wait, 20), 0)
+        self.assertEqual(said.read_text().splitlines()[1:], ["A file in the editor has changes that are not saved.", "Agent Room has stopped"])
+
     async def test_if_the_app_is_killed_every_agent_ends_all_the_same(self):
         async def kill(app, page):
             app.kill()
