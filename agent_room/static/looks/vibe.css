@@ -83,8 +83,7 @@ dialog { --up: #fdf8f5; -webkit-backdrop-filter: none; backdrop-filter: none; }
   .row .top { display: block; padding: 0; line-height: 18px; }
   .row .top > :first-child { display: inline-block; max-width: 100%; padding: 1px 10px; border-radius: 99px; background: rgba(255, 255, 255, .86); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top; font-size: 13.5px; line-height: 18px; }
   .agent.open .row .top > :first-child { background: var(--ink); color: #fff; }
-  .row .state { display: none; }
-  .row .state:is([data-mood=wait]) { display: block; }
+  .row .state { display: block; line-height: 18px; }
   #agents .second { display: none; }
   .agent > .error:not(:empty), .agent > .more { position: absolute; bottom: calc(100% + 6px); left: 50%; translate: -50% 0; width: 300px; padding: 16px 18px; border-radius: 22px; background: #fff; box-shadow: var(--shadow), 0 0 0 1px var(--line); text-align: left; }
   .agent.open > .error:not(:empty) { bottom: auto; top: 0; }
