@@ -93,7 +93,7 @@ def start(home, **env):
     """Open the app as Finder does, and wake up the third of the demo's agents."""
     subprocess.run([PYTHON, "-I", "-c", PREPARE, home], check=True)
     said = home.with_name("said")
-    env = {"AGENT_ROOM_HOME": home, "ELECTRON_DEBUG_NOTIFICATIONS": "1"}
+    env = {"AGENT_ROOM_HOME": home, "ELECTRON_DEBUG_NOTIFICATIONS": "1", "ELECTRON_ENABLE_LOGGING": "1"}
     subprocess.run(["open", "-n", "-a", APP, "--stderr", said, *(word for name, value in env.items() for word in ("--env", f"{name}={value}"))], check=True)
     until("the window opens", lambda: len(hubs()) == 1 and json.loads(ax("windows", check=False) or "[]"))
     ax("wake")
@@ -123,40 +123,44 @@ def program():
     return next(pid for pid, args in ours().items() if args.startswith(str(PROGRAM)))
 
 
-PROBE = """const { app, BrowserWindow, Notification } = require("electron"), wait = (s) => new Promise((r) => setTimeout(r, s * 1000));
+PROBE = """const { app, BrowserWindow, Notification } = require("electron"), wait = (s) => new Promise((r) => setTimeout(r, s * 1000)), say = (...a) => console.error("PROBE", ...a);
 app.whenReady().then(async () => {
     new BrowserWindow({ width: 300, height: 200, x: 20, y: 60 });
-    console.error("PROBE badge without a question", app.setBadgeCount(3)); await wait(9);
-    if (process.env.ASK) { console.error("PROBE supported", Notification.isSupported()); await wait(12); }
+    say("badge without a question", app.setBadgeCount(3)); await wait(8);
+    say("supported", Notification.isSupported()); await wait(10);
     const n = new Notification({ title: "An agent needs you", body: "Open Agent Room to answer." });
-    for (const e of ["show", "failed", "click", "close"]) n.on(e, (event, more) => console.error("PROBE", e, more));
-    n.show(); await wait(6); console.error("PROBE badge again", app.setBadgeCount(4)); await wait(9); app.exit(0);
+    for (const e of ["show", "failed", "click", "close"]) n.on(e, (event, more) => say(e, more));
+    n.show(); await wait(6); say("badge again", app.setBadgeCount(4)); await wait(5);
+    app.setBadgeCount(0); app.dock.setIcon(__dirname + "/badge-3.png"); say("drawn"); await wait(8); app.exit(0);
 });"""
 
 
 def probe():
     """An experiment: when does the number in the Dock show, and does macOS ask about notifications?"""
     import shutil
-    for ask_first in ("1", ""):
-        name = f"Probe{len(ask_first)}"
-        copy = Path(f"/Applications/{name}.app")
-        subprocess.run(["ditto", APP, copy], check=True)
-        shutil.rmtree(copy / "Contents/Resources/python")
-        (copy / "Contents/Resources/app.asar").unlink()
-        (copy / "Contents/Resources/app").mkdir()
-        (copy / "Contents/Resources/app/package.json").write_text(json.dumps({"name": name, "main": "main.js"}))
-        (copy / "Contents/Resources/app/main.js").write_text(PROBE)
-        for key in ("CFBundleIdentifier", "CFBundleName", "CFBundleDisplayName"):
-            subprocess.run(["plutil", "-replace", key, "-string", f"io.github.jasn31s.{name}" if key.endswith("Identifier") else name, copy / "Contents/Info.plist"], check=True)
-        print(subprocess.run(["codesign", "--force", "--deep", "--sign", "-", copy], capture_output=True, text=True).stderr)
-        said = Path(tempfile.gettempdir()) / f"said-{name}"
-        subprocess.run(["open", "-a", copy, "--stderr", said, "--env", f"ASK={ask_first}", "--env", "ELECTRON_DEBUG_NOTIFICATIONS=1"], check=True)
-        for n in range(9):
-            time.sleep(3)
-            picture(f"{name}-{n}")
-            print(name, n, "badge", repr(ax("badge", name, check=False)), "center", ax("center", check=False)[:1500], sep="\n  ")
-        time.sleep(8)
-        print(said.read_text()[-3000:])
+    copy = Path("/Applications/Probe/Agent Room.app")
+    copy.parent.mkdir()
+    subprocess.run(["ditto", APP, copy], check=True)
+    shutil.rmtree(copy / "Contents/Resources/python")
+    (copy / "Contents/Resources/app.asar").unlink()
+    (copy / "Contents/Resources/app").mkdir()
+    (copy / "Contents/Resources/app/package.json").write_text(json.dumps({"name": "probe", "main": "main.js"}))
+    (copy / "Contents/Resources/app/main.js").write_text(PROBE)
+    shutil.copy("tests/fixtures/badge-3.png", copy / "Contents/Resources/app")
+    subprocess.run(["plutil", "-replace", "CFBundleIdentifier", "-string", "io.github.jasn31s.probe", copy / "Contents/Info.plist"], check=True)
+    print(subprocess.run(["codesign", "--force", "--deep", "--sign", "-", copy], capture_output=True, text=True).stderr)
+    print(subprocess.run(["codesign", "-dvv", copy], capture_output=True, text=True).stderr)
+    said = Path(tempfile.gettempdir()) / "said-probe"
+    subprocess.run(["open", "-a", copy, "--stderr", said, "--env", "ELECTRON_ENABLE_LOGGING=1", "--env", "ELECTRON_DEBUG_NOTIFICATIONS=1"], check=True)
+    begun = time.monotonic()
+    for n in range(12):
+        time.sleep(1.5)
+        picture(f"probe-{n:02}-{time.monotonic() - begun:.0f}s")
+        print(n, "badge", repr(ax("badge", "Agent Room", check=False)), "center", ax("center", check=False)[:1500], sep="\n  ")
+    time.sleep(5)
+    print(said.read_text()[-3000:])
+    log = subprocess.run(["log", "show", "--last", "3m", "--style", "compact", "--info", "--predicate", 'eventMessage CONTAINS[c] "jasn31s"'], capture_output=True, text=True).stdout
+    print("\n".join(line[:400] for line in log.splitlines() if any(word in line.lower() for word in ("notif", "badge", "authoriz", "usernoted")))[:9000])
 
 
 def main(dmg):
