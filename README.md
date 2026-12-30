@@ -42,16 +42,17 @@ uv run --locked python -m tests.m3_demo
 
 **As a Mac app,** without a terminal, on a Mac with Apple silicon. It is the same hub, home and page in a window of its own, with
 the number of waiting requests in the Dock and a notification when an agent needs you. The real programs are off in it. Closing the window, or quitting,
-stops every agent.
+stops every agent, also those of the demo.
 
-1. Download the `.dmg`: on GitHub under Actions, Mac app, the newest run, Artifacts. You have to be logged in to GitHub, which
+1. Download the `.dmg`: on GitHub under Actions, Mac app, the newest run with a green tick, Artifacts. You have to be logged in to GitHub, which
    keeps it for 90 days. After that, build it yourself (below).
 2. Open it and drag Agent Room into Applications.
 3. Open Agent Room. macOS refuses, because no paid Apple account stands behind it. Press Done, then open System Settings, Privacy & Security,
-   scroll down and press Open Anyway. That is needed once for each new version.
+   scroll down and press Open Anyway. The warning comes back once more: this time open the app, and enter your Mac password. That is
+   needed once for each new version.
 4. Allow the notifications when it asks. The number in the Dock needs that too.
 
-To see it at work, choose Open Demo Room in the File menu. To build it yourself, on a Mac with `uv` and Node 22:
+To see it at work, choose Open Demo Room in the File menu. To build it yourself, on a Mac with `uv` 0.11.21 or newer and Node 22:
 
 ```bash
 app/pack.sh && cd app && npm ci && npm run dmg

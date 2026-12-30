@@ -98,9 +98,8 @@ class Hub(UiCase):
         self.assertNotIn(b"Traceback", program.stderr.read())
 
     async def test_it_does_not_start_if_it_cannot_notice_the_end(self):
-        with open(Path(self.dir) / "a-file", "w+") as file:
-            done = await asyncio.to_thread(subprocess.run, [sys.executable, "-m", "agent_room", "--app"], stdin=file, capture_output=True, timeout=20,
-                                           env={**os.environ, "AGENT_ROOM_HOME": str(Path(self.dir) / "its-own")})
+        done = await asyncio.to_thread(subprocess.run, [sys.executable, "-m", "agent_room", "--app"], stdin=subprocess.DEVNULL, capture_output=True,
+                                       timeout=20, env={**os.environ, "AGENT_ROOM_HOME": str(Path(self.dir) / "its-own")})
         self.assertNotEqual(done.returncode, 0)
 
     async def test_the_app_and_the_real_programs_exclude_each_other(self):

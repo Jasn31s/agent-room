@@ -62,6 +62,7 @@ function open(program) {
     }, SLOW);
   });
   win.webContents.on("render-process-gone", again);
+  app.on("child-process-gone", (event, { serviceName }) => serviceName === "network.mojom.NetworkService" && again());  // the cookie was in it
   // shortcut: a request that comes in the moment another one goes leaves the number as it is, and brings no second notification.
   let shown = null;
   win.on("page-title-updated", (event, title) => {
@@ -75,6 +76,7 @@ function open(program) {
     shown.show();
   });
   confine(win);
+  return win;
 }
 
 function count() {
@@ -98,7 +100,7 @@ function note(parent, text) {
   parent.on("closed", () => win.isDestroyed() || win.destroy());  // a Mac leaves it open
 }
 
-app.on("before-quit", (event) => {  // also when the last window has been closed, and when the human logs out
+app.on("before-quit", (event) => {  // also when the window has been closed, and when the human logs out
   if (!hubs.size) return;
   event.preventDefault();
   for (const win of waiting.keys()) win.destroy();
@@ -111,5 +113,5 @@ app.whenReady().then(() => {
     { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },
   ]));
   Notification.isSupported();  // macOS asks now whether it may show notifications and the number in the Dock, and not at the first request
-  open("agent_room");
+  open("agent_room").on("closed", () => app.quit());  // also if the demo is open: nothing would bring this window back
 });
