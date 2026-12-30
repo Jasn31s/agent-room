@@ -131,15 +131,11 @@ def main(dmg):
             ask()
             picture(f"{name}-asked")
             print(name, len(ours()), "processes", ax("windows"), said.read_text())
-            if name == "close":
+            if name == "quit":  # with a second hub
                 ax("menu", "File", "Open Demo Room")
                 until("the demo opens", lambda: len(hubs()) == 3 and len(json.loads(ax("windows"))) == 3)
                 time.sleep(3)
                 picture("demo")
-                print(ax("windows"))
-                ENDS["quit"]()
-                until("two hubs end", lambda: not ours(), 30)
-                continue
             end()
             until(f"{name} ends everything", lambda: not ours(), 30)
             print(name, "left nothing")
