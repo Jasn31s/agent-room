@@ -1,0 +1,69 @@
+/* The Developer look: flat, dark and dense, like an editor. It stands by itself on app.css. The characters are those of the Default look. */
+:root {
+  color-scheme: dark;
+  --bg: #0e0f11; --side: #131417; --up: #17181b; --code: #0b0c0e;
+  --hover: #24262b; --sel: #2a2d34; --line: #25272c; --line2: #3a3e47;
+  --ink: #e7e8ea; --dim: #b4b8c1; --faint: #9a9da6; --btn: #e7e8ea; --onbtn: #0e0f11; --accent: #7db0ff;
+  --wait: #f0b54a; --waitline: #b9852b; --work: #7db0ff; --ok: #6fd08c; --bad: #f59a8f; --veil: rgba(0, 0, 0, .55);
+  --shadow: none; --log: 140px; --queue: 30px;
+  --r-small: 4px; --r-button: 6px; --r-field: 6px; --r-row: 6px; --r-panel: 7px; --r-chip: 6px; --r-bubble: 10px; --r-card: 8px; --r-side: 0; --r-dialog: 10px;
+}
+body { font-size: 13.5px; }
+.face { background: url(default.webp) calc(var(--which) * 12.5%) calc(var(--how, 0) * 100% / 3) / 900% 400%; }
+.face[data-mood=work] { --how: 1; }
+.face[data-mood=wait] { --how: 2; }
+.face[data-mood=off] { --how: 3; }
+[data-seat="0"] { --which: 0; --name: #e4b98a; } [data-seat="1"] { --which: 1; --name: #c7a6ff; } [data-seat="2"] { --which: 2; --name: #ff9ecb; }
+[data-seat="3"] { --which: 3; --name: #f0d265; } [data-seat="4"] { --which: 4; --name: #9ad98a; } [data-seat="5"] { --which: 5; --name: #7fdce6; }
+[data-seat="6"] { --which: 6; --name: #ffab8c; } [data-seat="7"] { --which: 7; --name: #9cc3f0; } [data-seat="8"] { --which: 8; --name: #ffb27a; }
+.face[data-seat=none] { background: none; border: 1.5px dashed var(--line2); border-radius: 50%; }
+
+aside { margin: 0; max-height: 100vh; padding: 10px 8px; gap: 18px; border-width: 0 1px 0 0; }
+h1 { font-size: 14px; }
+aside h2 { color: var(--faint); }
+.room { padding: 6px 10px; border-radius: var(--r-row); }
+.room, .row { background: transparent; }
+.room .doing { font-size: 12px; line-height: 16px; }
+.row { padding: 5px 10px 5px 8px; gap: 8px; }
+.row .face { --size: 28px; }
+.second { font-size: 12px; line-height: 16px; }
+.more { padding-left: 10px; }
+.buttons { margin-left: 0; }
+.side-foot button { height: 30px; }
+#looks { border-radius: 7px; border: 1px solid var(--line); }
+@media (max-width: 831.98px) { aside { border-width: 0 0 1px; } }
+@media (min-width: 832px) { aside { height: 100vh; } }
+
+header { min-height: 40px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+#here-bar { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+#here { font-size: 14px; }
+#path { font: 12px/20px var(--mono); }
+:is(#here, #path) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.column { max-width: 820px; padding: 14px 20px 18px; font-size: 14px; line-height: 21px; }
+#messages > li + li { margin-top: 18px; }
+#log { mask-image: none; }
+.from-agent { grid-template-columns: 24px minmax(0, 1fr); gap: 2px 10px; }
+.from-agent > .face { --size: 26px; }
+.from-human .body { background: var(--hover); padding: 8px 13px; }
+:is(.from-hub, .entry, .result) { padding-left: 34px; }
+.reasoning dl { font-size: 13px; }
+
+#dock { max-width: 820px; padding: 0 20px 12px; }
+.strip { background: var(--up); padding: 16px; }
+.strip-head .face { --size: 28px; }
+.strip-head h3 { font-size: 14px; }
+.strip-head > .waited { color: var(--wait); font: 12px/20px var(--mono); }
+.strip .input dd.main { font: 500 13px/20px var(--mono); }
+.choice button, .choice select { height: 34px; }
+.box { padding: 11px 12px 10px 14px; }
+#text { font-size: 14px; line-height: 22px; }
+.to { margin-top: 8px; }
+.chip { min-height: 28px; }
+#send { width: 30px; height: 30px; }
+#credits { padding: 0 2px; margin-top: 8px; }
+
+.seat .face { --size: 56px; }
+.seat { width: 124px; padding: 12px 8px; }
+#hello { font-size: 20px; line-height: 26px; letter-spacing: -.01em; }
+#hello-more { font-size: 14px; }

@@ -280,6 +280,26 @@ class Routing(HubCase):
         await until(lambda: len(self.fakes["a"].turns) == 2)
         self.assertIn("from a peer", self.fakes["a"].turns[1])
 
+    async def test_a_message_for_later_waits_for_the_end_of_the_turn(self):
+        release = asyncio.Event()
+
+        async def slow(adapter, text):
+            await release.wait()
+
+        self.behaviors["a"] = slow
+        a = await self.agent("a")
+        await self.hub.post(self.room, None, ["a"], "start", later=True)  # nothing runs yet, so nothing waits
+        await until(lambda: self.state(a) == "running")
+        await self.hub.post(self.room, None, ["a"], "after that", later=True)
+        await self.hub.post(self.room, None, ["a"], "in between")
+        self.assertEqual(len(self.fakes["a"].steers), 1)
+        self.assertIn("in between", self.fakes["a"].steers[0])
+        self.assertNotIn("after that", self.fakes["a"].steers[0])
+        release.set()
+        await until(lambda: len(self.fakes["a"].turns) == 2)
+        self.assertIn("after that", self.fakes["a"].turns[1])
+        self.assertNotIn("in between", self.fakes["a"].turns[1])
+
     async def test_loop_guard_pauses_agent_ping_pong(self):
         self.hub.db.execute("UPDATE rooms SET auto_turn_budget=3, auto_turns_left=3")
 

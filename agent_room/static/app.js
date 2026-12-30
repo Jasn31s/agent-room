@@ -220,6 +220,7 @@ function render(next) {
     put($("simulated"), "The real Claude Code and Codex are on. They use your plan.");
     put($("binary-help"), "Leave this and the settings directory empty to use the program and login that doctor checks.");
   }
+  renderLook();
   renderCards(state.requests.filter((r) => r.waiting));
   renderRooms();
   renderAgents();
@@ -231,6 +232,16 @@ function render(next) {
   offer();  // when everything around the requests has its size
   follow();  // and last, when the conversation has its own
 }
+
+// ---- looks
+
+function renderLook() {
+  for (const el of document.querySelectorAll("[data-look]")) el.ariaPressed = String(el.dataset.look === state.look);
+  const file = `looks/${state.look}.css`;
+  if ($("look").getAttribute("href") !== file) $("look").setAttribute("href", file);
+}
+$("look").onload = () => { view(viewed); };  // everything has moved: a press counts again once the screen shows it
+for (const el of document.querySelectorAll("[data-look]")) el.onclick = () => act("set_look", { name: el.dataset.look }, $("look-error"));
 
 // ---- rooms
 
@@ -691,15 +702,20 @@ function renderSend() {
 
 $("resume").onclick = () => act("resume_room", { room_id: state.room }, $("composer").querySelector(".error"));
 $("text").oninput = renderSend;
+let later = false;  // the message that is being sent is for when the agents are done, and not for between two of their steps
 $("text").onkeydown = (event) => {
-  if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) $("composer").requestSubmit();
+  if (event.key !== "Enter" || event.shiftKey || event.altKey || event.isComposing) return;  // with Shift or Option it is a new line
+  event.preventDefault();
+  later = event.metaKey || event.ctrlKey;
+  $("composer").requestSubmit();
+  later = false;
 };
 $("composer").onsubmit = async (event) => {
   event.preventDefault();
   const form = event.target, box = $("text"), text = box.value, sentFrom = state.room, to = recipients();
   if (form.busy || !text.trim() || !to.length) return;
   form.busy = true;
-  const sent = await act("post", { room_id: sentFrom, to, text }, form.querySelector(".error"));
+  const sent = await act("post", { room_id: sentFrom, to, text, later }, form.querySelector(".error"));
   form.busy = false;
   if (!sent) return;
   if (state.room !== sentFrom) drafts.delete(sentFrom);

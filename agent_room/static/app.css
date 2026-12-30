@@ -89,6 +89,10 @@ aside .small { margin: 0 10px; }
 .side-foot { margin-top: auto; }
 .side-foot .state { margin-left: auto; }
 .side-foot button { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; text-align: left; }
+#looks { display: flex; margin: 10px 8px 0; padding: 3px; border-radius: var(--r-button); background: var(--code); }
+.side-foot #looks button { flex: 1 1 auto; justify-content: center; height: 28px; padding: 0 6px; border-radius: var(--r-button); font-size: 12.5px; }
+.side-foot #looks [aria-pressed=true] { background: var(--sel); color: var(--ink); font-weight: 600; }
+.side-foot .error:not(:empty) { margin: 6px 10px 0; }
 #simulated { margin: 8px 10px 0; font-size: 12px; line-height: 16px; color: var(--faint); }
 
 /* the conversation */

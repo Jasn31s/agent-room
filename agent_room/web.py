@@ -13,7 +13,7 @@ from pathlib import Path
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 
-from .hub import REDACTED, UNFINISHED, Hub, HubError, _action, _hash, _new_token
+from .hub import LOOKS, REDACTED, UNFINISHED, Hub, HubError, _action, _hash, _new_token
 from .sanitize import scrub
 
 log = logging.getLogger("agent_room")
@@ -21,9 +21,10 @@ log = logging.getLogger("agent_room")
 COOKIE, SECRET = "agent_room_ui", "X-Agent-Room-Secret"
 STATIC = Path(__file__).parent / "static"
 FILES = {"": ("index.html", "text/html"), "app.js": ("app.js", "text/javascript"), "app.css": ("app.css", "text/css"),
-         # a look: its colors, shapes and background, and the pictures that these name
-         "looks/default.css": ("looks/default.css", "text/css"), "looks/default.svg": ("looks/default.svg", "image/svg+xml"),
-         "looks/default-soft.webp": ("looks/default-soft.webp", "image/webp"), "looks/default.webp": ("looks/default.webp", "image/webp")}
+         # the looks: their colors, shapes and backgrounds, and the pictures that these name
+         **{f"looks/{name}": (f"looks/{name}", kind) for name, kind in (
+             *((f"{look}.css", "text/css") for look in LOOKS), ("default.svg", "image/svg+xml"), ("default-soft.webp", "image/webp"),
+             ("default.webp", "image/webp"), ("vibe.webp", "image/webp"), ("vibe-crew.webp", "image/webp"))}}
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
                                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
@@ -41,13 +42,14 @@ ACTIONS = {
     "confirm_stopped": {"agent_id"},
     "issue_attach_token": {"agent_id"},
     "revoke_attach_token": {"agent_id"},
-    "post": {"room_id", "to", "text"},
+    "post": {"room_id", "to", "text", "later"},
     "resume_room": {"room_id"},
     "decide": {"rid", "allow", "remember", "note"},
     "revoke_rule": {"rule_id"},
     "set_commands": {"room_id", "test_command", "setup_command"},
     "verify": {"room_id", "ref", "shown"},  # and no agent_id: here it is always the human who asks, and approves what the page showed
     "cancel_run": {"run_id"},
+    "set_look": {"name"},
 }
 POLL = 0.2  # seconds between two looks at whether anything changed
 DECISIONS = 50
@@ -111,7 +113,7 @@ class Ui:
             if "token" in request.query_params:
                 return self._sign_in(request)
             file, kind = FILES[name]
-            return Response((STATIC / file).read_bytes(), media_type=kind)
+            return Response((STATIC / file).read_bytes() if name else self._page(), media_type=kind)
         if not self._signed_in(request):
             return _refuse(401, "not signed in")
         if request.method == "GET" and name == "api/state":
@@ -133,10 +135,13 @@ class Ui:
         cookie = next((c for c in self._cookies(request) if _hash(c) in self.sessions), None) or _new_token()
         secret = _new_token()
         self.sessions.setdefault(_hash(cookie), set()).add(_hash(secret))
-        page = (STATIC / "index.html").read_text().replace('name="secret" content=""', f'name="secret" content="{secret}"')
-        response = Response(page, media_type="text/html")
+        response = Response(self._page(secret), media_type="text/html")
         response.set_cookie(COOKIE, cookie, path=self.path, httponly=True, samesite="strict")
         return response
+
+    def _page(self, secret=""):
+        return (STATIC / "index.html").read_text().replace('name="secret" content=""', f'name="secret" content="{secret}"').replace(
+            "looks/default.css", f"looks/{self.hub.look}.css")
 
     def _cookies(self, request):
         # Every cookie of that name is looked at: another local server can set one too, and must not lock the human out.
@@ -175,7 +180,7 @@ class Ui:
         shortcut: polls; add notifications if more than a few tabs are ever open."""
         seen = None
         while not (self.ending or self.hub.closing):
-            now = self.hub.db.total_changes, *self.hub.pending
+            now = self.hub.db.total_changes, self.hub.look, *self.hub.pending
             if now != seen:
                 seen = now
                 yield "data: changed\n\n"
@@ -227,7 +232,7 @@ class Ui:
         cards = {int(c) for c in query.get("cards", "").split(",") if c.isascii() and c.isdigit() and len(c) < 19}
         ids = ",".join(map(str, sorted(cards | self.hub.pending.keys())))  # whole numbers, checked above
         return {
-            "live": self.hub.live, "rooms": rooms, "room": room,
+            "live": self.hub.live, "look": self.hub.look, "rooms": rooms, "room": room,
             "profiles": rows("SELECT p.id, p.provider, p.name, p.config_dir, p.binary_path, l.provider IS NOT NULL AS locked "
                              "FROM profiles p LEFT JOIN provider_locks l ON l.profile_id=p.id ORDER BY p.provider, p.id"),
             "agents": [{**a, "launched": a["id"] in self.hub.launches} for a in rows(

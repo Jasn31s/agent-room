@@ -473,7 +473,7 @@ The delivery task applies one rule:
 - **Agent is idle:** flush the whole inbox as one new turn.
 - **Agent is running, sender is the human:** steer into the running turn (Claude
   `priority: "next"`, Codex `turn/steer`; Antigravity cannot steer and waits for idle). If steering
-  fails, wait for idle.
+  fails, wait for idle. The human can also send a message for later (⌘ Enter on the page): then it waits for the end of the turn.
 - **Agent is running, sender is an agent:** wait for idle. Peers do not derail each other mid-task.
 
 If the CLI does not accept a delivery, the messages stay queued, the agent goes back to idle and

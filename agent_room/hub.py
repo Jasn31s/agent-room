@@ -438,6 +438,9 @@ def envelope(row) -> str:
             f'at="{row["created_at"]}">\n{body}\n</room-message>')
 
 
+LOOKS = ("default", "developer", "vibe")  # static/looks has a file for each
+
+
 class Hub:
     def __init__(self, home: Path, adapter_factory, live=False):
         """`adapter_factory(hub, agent_row)` returns the adapter for a spawned agent. `live`: the human has switched the real programs on."""
@@ -446,6 +449,8 @@ class Hub:
         self._lock = _own(self.home)
         self.adapter_factory, self.live = adapter_factory, live
         self.base_url = ""            # set by the server once it listens
+        kept = self.home / "look"     # not in the database: that has one schema, and an existing one must still open
+        self.look = kept.read_text() if kept.is_file() and kept.read_text() in LOOKS else LOOKS[0]
         self.closing = False
         self._closed = None           # the task of the latest close(); a close that could not finish may be retried
         self.launches = {}            # agent_id -> Launch, from before its first await until exit is confirmed
@@ -460,6 +465,7 @@ class Hub:
         self._held = defaultdict(set)    # room_id -> inboxes the pause turned away, offered a returned credit once
         self._relaunch = set()           # agent_ids whose CLI exited because of an interrupt, and that nobody stopped since
         self._attached = {}              # sha256(attach token) -> agent_id, for the attach tokens in force
+        self._later = set()              # message ids: the human wants them read only when the agent is done with what it does now
         self._runs = {}                  # test_runs id -> Run, for the runs this hub has not seen end
         self._turn = asyncio.Lock()      # one run at a time: they share a folder, and must not disturb each other
         self._db = None
@@ -1104,10 +1110,11 @@ class Hub:
     def _members(self, room_id):
         return [r[0] for r in self.db.execute("SELECT id FROM agents WHERE room_id=? ORDER BY id", (room_id,))]
 
-    async def post(self, room_id, sender_id, to, text):
+    async def post(self, room_id, sender_id, to, text, later=False):
         """Send a chat message and return its id once it is stored.
 
-        sender_id None means the human. `to`: agent names, "all", "human". Delivery runs in its own
+        sender_id None means the human, whose message joins a running turn unless it is for `later`: then it waits for the end of
+        that turn. `to`: agent names, "all", "human". Delivery runs in its own
         task per recipient, so a slow or failing recipient never holds the sender up (§4).
         """
         self._open()
@@ -1129,6 +1136,8 @@ class Hub:
         targets = list(peers.values()) if "all" in to else list(dict.fromkeys(peers[n] for n in to if n in peers))
         with self._tx():  # the message, every delivery and the budget reset land together or not at all
             mid = self._insert_message(room_id, sender_id, "agent" if sender_id else "human", "chat", None, text)
+            if later is True:  # kept in memory only: after a restart no turn is running
+                self._later.add(mid)
             self._write("INSERT INTO deliveries(message_id, agent_id) VALUES (?,?)", [(mid, t) for t in targets], len(targets))
             if sender_id is None:  # a human message resets the loop guard
                 self._write("UPDATE rooms SET auto_turns_left=auto_turn_budget, paused=0 WHERE id=?", (room_id,))
@@ -1259,7 +1268,7 @@ class Hub:
         rows, reservation = self._queued(agent_id), None
         with self._tx():  # the credit and the turn it pays for are recorded together
             if steer:
-                rows = [r for r in rows if r["sender_kind"] == "human"]
+                rows = [r for r in rows if r["sender_kind"] == "human" and r["id"] not in self._later]
             else:
                 offered = len(rows)
                 rows, reservation = self._release(a["room_id"], rows)
@@ -1807,6 +1816,14 @@ class Hub:
         self._write("UPDATE permission_rules SET scope='agent', scope_id=NULL WHERE id=?", (rule_id,))
         if not self._holds("permission_rules", rule_id, scope="agent", scope_id=None):
             raise sqlite3.IntegrityError("the rule is still in force on record")
+
+    def set_look(self, name):
+        """Human action: how the page looks, in every tab and from now on."""
+        self._open()
+        if name not in LOOKS:
+            raise HubError("no such look")
+        (self.home / "look").write_text(name)
+        self.look = name
 
     # ---- shutdown (§7) -----------------------------------------------------------------------
 

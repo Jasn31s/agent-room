@@ -7,7 +7,7 @@
 <meta name="color-scheme" content="dark">
 <title>Agent Room</title>
 <link rel="stylesheet" href="app.css">
-<link rel="stylesheet" href="looks/default.css">
+<link rel="stylesheet" href="looks/default.css" id="look">
 <script src="app.js" defer></script>
 </head>
 <body>
@@ -48,6 +48,12 @@
         <button type="button" class="plain" data-opens="record" aria-label="Decisions and rules"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Rules</button>
         <button type="button" class="plain" data-opens="accounts"><svg class="icon" aria-hidden="true"><use href="#i-person"/></svg>Accounts</button>
       </div>
+      <div id="looks" role="group" aria-label="Look">
+        <button type="button" class="plain" data-look="default">Default</button>
+        <button type="button" class="plain" data-look="developer">Developer</button>
+        <button type="button" class="plain" data-look="vibe">Vibe coder</button>
+      </div>
+      <p class="error" role="alert" id="look-error"></p>
       <p id="simulated">Only simulated agents can start. Live ones are off.</p>
     </div>
   </aside>
@@ -95,7 +101,7 @@
           </div>
         </div>
         <p class="error" role="alert"></p>
-        <p id="credits"><span id="credits-text"></span> <button type="button" class="line" id="resume" hidden>Resume</button> <span>⌘ Enter sends</span></p>
+        <p id="credits"><span id="credits-text"></span> <button type="button" class="line" id="resume" hidden>Resume</button> <span title="Enter: an agent at work reads it after its current step. ⌘ Enter: only when it's done. Shift Enter: a new line.">Enter sends, ⌘ Enter queues</span></p>
       </form>
     </div>
     <div id="spacer" hidden></div>

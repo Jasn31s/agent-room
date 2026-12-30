@@ -25,7 +25,7 @@ from playwright.async_api import async_playwright, expect
 
 from agent_room.adapters import FAKES
 from agent_room.fake import mcp_call
-from agent_room.hub import MODES, Hub
+from agent_room.hub import MODES, Hub, HubError
 from agent_room.server import serve
 
 from .m2_util import FAKE, M2Case, scenario, substitutions, write_scenario
@@ -61,6 +61,7 @@ class UiCase(M2Case):
         self.attacker = await playwright.request.new_context(timeout=5000)  # no cookies; it can forge every header
         self.addAsyncCleanup(self.attacker.dispose)
         self.asked, self.broken = [], []
+        self.hub.set_look(os.environ.get("LOOK", "default"))  # LOOK=vibe runs these tests with that one
         self.page = await self.sign_in()
 
     async def asyncTearDown(self):
@@ -3309,13 +3310,62 @@ class Redesign(UiCase):
                          f"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'; img-src {self.ui}looks/")
         self.assertNotRegex(await answer.text(), r"(?i)\sstyle=|<style|<script(?! src=\"app\.js\")|https?://|\son\w+=")
         loaded = {url.removeprefix(self.ui).split("?")[0] for url in self.asked}
-        look = {"looks/default.css": "text/css", "looks/default.svg": "image/svg+xml", "looks/default-soft.webp": "image/webp", "looks/default.webp": "image/webp"}
+        look = {"looks/developer.css": "text/css", "looks/vibe.css": "text/css", "looks/vibe.webp": "image/webp", "looks/vibe-crew.webp": "image/webp",
+                "looks/default.css": "text/css", "looks/default.svg": "image/svg+xml", "looks/default-soft.webp": "image/webp", "looks/default.webp": "image/webp"}
         self.assertLessEqual(loaded, {"", "app.js", "app.css", "api/state", "api/changes", *look})
         for name, kind in look.items():
             got = await self.attacker.get(self.ui + name)
             self.assertEqual((got.status, got.headers["content-type"].split(";")[0], got.headers["content-security-policy"]), (200, kind, answer.headers["content-security-policy"]))
         for name in ("looks", "looks/", "looks/..%2fapp.css", "looks/../../web.py", "looks/default", "looks/other.css"):  # only the files on the list
             self.assertIn((await self.attacker.get(self.ui + name)).status, (401, 404), name)
+
+
+class Looks(UiCase):
+    async def test_a_look_is_there_in_every_tab_at_once_and_stays(self):
+        other, home = await self.sign_in(), Path(self.dir)
+        for name, file in (("Vibe coder", "vibe"), ("Developer", "developer"), ("Default", "default"), ("Vibe coder", "vibe")):
+            await self.press(self.page.get_by_role("group", name="Look"), name)
+            for page in (self.page, other):
+                await expect(page.locator("#look")).to_have_attribute("href", f"looks/{file}.css")
+                await expect(page.get_by_role("group", name="Look").get_by_role("button", pressed=True)).to_have_text(name)
+        await self.restart()
+        self.assertIn('href="looks/vibe.css"', await (await self.attacker.get(self.ui)).text())  # from the first moment, and not after another one
+        (home / "look").write_text("../app")
+        await self.restart()
+        self.assertEqual(self.hub.look, "default")
+        with self.assertRaisesRegex(HubError, "no such look"):
+            self.hub.set_look("../app")
+
+    async def test_a_press_that_was_for_the_look_before_answers_nothing(self):
+        agent_id = await self.launch("a", "codex")
+        waiting, rid, card = await self.request(agent_id, command="make deploy")
+        await self.press(self.page.get_by_role("group", name="Look"), "Vibe coder")
+        await expect(self.page.locator("#look")).to_have_attribute("href", "looks/vibe.css")
+        await expect(card.get_by_role("button", name="Allow", exact=True)).to_be_visible()
+        self.assertFalse(waiting.done())
+        await self.press(card, "Allow")  # and a new one does
+        self.assertIs((await asyncio.wait_for(waiting, 5))[0], True)
+
+
+class Keys(UiCase):
+    async def test_enter_sends_command_enter_queues_and_shift_enter_is_a_new_line(self):
+        await self.launch("a", "codex")
+        box, sent = self.page.get_by_label("Message", exact=True), []
+
+        async def post(room_id, sender_id, to, text, later=False):
+            sent.append((to, text, later))
+
+        with mock.patch.object(self.hub, "post", post):
+            for keys, later in (("Enter", False), ("Control+Enter", True), ("Meta+Enter", True)):
+                await box.press_sequentially("one")
+                await box.press("Shift+Enter")
+                await box.press_sequentially("two")
+                await box.press(keys)
+                await expect(box).to_have_value("")
+                self.assertEqual(sent.pop(), (["a"], "one\ntwo", later))
+            await box.press("Enter")  # nothing is written, so nothing is sent
+            await asyncio.sleep(0.2)
+            self.assertEqual(sent, [])
 
 
 if __name__ == "__main__":
