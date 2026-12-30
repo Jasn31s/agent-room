@@ -174,16 +174,17 @@ class UiCase(M2Case):
     async def dim(self):
         """The texts that are hard to read on what is really behind them: glass, and the hills. It is measured in two pictures' worth of pixels:
         where each text is and its color, and the page with every text made invisible."""
-        texts = await self.page.evaluate("""() => { const root = document.querySelector('dialog[open]') ?? document.body, walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), out = [], range = document.createRange();
+        texts = await self.page.evaluate("""() => { const root = document.querySelector('dialog[open]') ?? document.body, walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), out = [], range = document.createRange(),
+                foot = document.querySelector('#new-agent[open] .ends'), under = (el, end) => foot && !foot.contains(el) && end > foot.getBoundingClientRect().top;  // the form scrolls behind its buttons
             while (walk.nextNode()) { const node = walk.currentNode, el = node.parentElement;
                 if (!node.data.trim() || !el.checkVisibility({ visibilityProperty: true }) || el.closest('.unseen, svg, option, select, button:disabled, label:has(:disabled)')) continue;
                 if (root === document.body && el.closest('dialog')) continue;
                 range.selectNodeContents(node);
                 for (const { left, top, width, height } of range.getClientRects()) { const shown = el.closest('#log, .strip'), edge = shown?.id === 'log' ? 20 : 0, frame = shown?.getBoundingClientRect();
-                    if (width < 3 || frame && (top < frame.top + edge || top + height > frame.bottom - edge) || !((on) => el.contains(on) || on?.matches('label > input') && on.parentElement.contains(el))(document.elementFromPoint(left + width / 2, top + height / 2))) continue;  // out of view, or where the edge fades
+                    if (width < 3 || under(el, top + height) || frame && (top < frame.top + edge || top + height > frame.bottom - edge) || !((on) => el.contains(on) || on?.matches('label > input') && on.parentElement.contains(el))(document.elementFromPoint(left + width / 2, top + height / 2))) continue;  // out of view, or where the edge fades
                     out.push([node.data.trim().slice(0, 30), getComputedStyle(el).color, left, top, width, height]) } }
             for (const el of root.querySelectorAll('input:not([type=radio], [type=checkbox]), textarea')) { const { left, top, width, height } = el.getBoundingClientRect(), text = el.value || el.placeholder;
-                if (text && el.contains(document.elementFromPoint(left + width / 2, top + height / 2))) out.push([text.slice(0, 30), getComputedStyle(el, el.value ? null : '::placeholder').color, left + 12, top + 8, Math.min(width - 24, 120), height - 16]) }
+                if (text && !under(el, top + height) && el.contains(document.elementFromPoint(left + width / 2, top + height / 2))) out.push([text.slice(0, 30), getComputedStyle(el, el.value ? null : '::placeholder').color, left + 12, top + 8, Math.min(width - 24, 120), height - 16]) }
             return out }""")
         rule = await self.page.evaluate_handle("() => { const sheet = document.styleSheets[0]; return sheet.cssRules[sheet.insertRule('*, *::placeholder { color: transparent !important; caret-color: transparent !important }', sheet.cssRules.length)] }")
         picture = base64.b64encode(await self.page.screenshot(animations="disabled")).decode()

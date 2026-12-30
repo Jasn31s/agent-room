@@ -1726,7 +1726,7 @@ class Hub:
         a, job = self.agent(launch.agent_id), launch.job
 
         def later():  # it has its next turn already, or gets one with the result that is still to come
-            return (launch.job is not job or launch.halted or self.agent(a["id"])["state"] != "idle" or self._queued(a["id"])
+            return (launch.job is not job or launch.halted or self.agent(a["id"])["state"] != "idle"
                     or any(run.launch is launch for run in self._runs.values()))
         if later():
             return

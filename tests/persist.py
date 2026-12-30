@@ -164,6 +164,18 @@ class Tasks(Repository, ServerCase):
         await self.hub.post(self.room, None, ["a"], "how is it going?")
         await self.over(PASSED)
 
+    async def test_it_goes_on_in_a_room_that_is_paused(self):
+        """The others have used up the room's turns, and what one of them wrote to it waits for the human."""
+        async def paused(fake):
+            await self.hub.post(self.room, other, ["a"], "hello")
+            return "ok"
+        await self.play(paused, "echo 1 > x", "touch done", None)
+        other = await self.agent("b", provider="codex")
+        await self.hub.persist(self.a, "make it")
+        self.hub.db.execute("UPDATE rooms SET auto_turns_left=0, paused=1 WHERE id=?", (self.room,))
+        await self.over(PASSED)
+        self.assertEqual([r[0] for r in self.q("SELECT d.state FROM deliveries d JOIN messages m ON m.id=d.message_id WHERE m.sender_agent_id=?", other)], ["queued"])
+
     # ---- how it begins
 
     async def test_what_cannot_begin_leaves_nothing_behind(self):
