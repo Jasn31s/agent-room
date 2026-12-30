@@ -8,6 +8,7 @@ import inspect
 import json
 import logging
 import secrets
+from contextlib import suppress
 from pathlib import Path
 
 from starlette.requests import Request
@@ -21,6 +22,10 @@ log = logging.getLogger("agent_room")
 COOKIE, SECRET = "agent_room_ui", "X-Agent-Room-Secret"
 STATIC = Path(__file__).parent / "static"
 FILES = {"": ("index.html", "text/html"), "app.js": ("app.js", "text/javascript"), "app.css": ("app.css", "text/css"),
+         # the Developer look's editor and terminal, which the page loads only for that look. The last two are not ours: see design/
+         "developer.js": ("developer.js", "text/javascript"), "editor.js": ("editor.js", "text/javascript"),
+         "vendor/codemirror.js": ("vendor/codemirror.js", "text/javascript"),
+         "vendor/xterm.mjs": ("vendor/xterm.mjs", "text/javascript"), "vendor/xterm.css": ("vendor/xterm.css", "text/css"),
          # the looks: their colors, shapes and backgrounds, and the pictures that these name
          **{f"looks/{name}": (f"looks/{name}", kind) for name, kind in (
              *((f"{look}.css", "text/css") for look in LOOKS), ("default.svg", "image/svg+xml"), ("default-soft.webp", "image/webp"),
@@ -50,6 +55,13 @@ ACTIONS = {
     "verify": {"room_id", "ref", "shown"},  # and no agent_id: here it is always the human who asks, and approves what the page showed
     "cancel_run": {"run_id"},
     "set_look": {"name"},
+    "list_folder": {"room_id", "path", "agent_id"},  # the human's own files and terminals: nothing of them is stored
+    "read_file": {"room_id", "path", "agent_id"},
+    "save_file": {"room_id", "path", "text", "version", "agent_id"},
+    "open_terminal": {"room_id", "rows", "cols"},
+    "type_terminal": {"terminal_id", "text"},
+    "resize_terminal": {"terminal_id", "rows", "cols"},
+    "close_terminal": {"terminal_id"},
 }
 POLL = 0.2  # seconds between two looks at whether anything changed
 DECISIONS = 50
@@ -177,14 +189,23 @@ class Ui:
 
     async def _changes(self):
         """One event each time there may be something new to read. It carries nothing itself.
+        Another one, `terminal`, carries what a terminal printed and where that begins: first all that is kept, then what is new.
+        A tab that takes it slower than it comes skips what is not kept any more.
         shortcut: polls; add notifications if more than a few tabs are ever open."""
-        seen = None
+        seen, shown = None, {}
         while not (self.ending or self.hub.closing):
-            now = self.hub.db.total_changes, self.hub.look, *self.hub.pending
+            bell, terminals = self.hub.bell, self.hub.terminals
+            now = self.hub.db.total_changes, self.hub.look, *self.hub.pending, *((n, t.code) for n, t in terminals.items())
             if now != seen:
                 seen = now
                 yield "data: changed\n\n"
-            await asyncio.sleep(POLL)
+            for number, terminal in list(terminals.items()):
+                at, text = terminal.since(shown.get(number, 0))
+                if text:
+                    shown[number] = at + len(text)
+                    yield f"event: terminal\ndata: {json.dumps({'id': number, 'at': at, 'text': text})}\n\n"
+            with suppress(TimeoutError):
+                await asyncio.wait_for(bell.wait(), POLL)
 
     def _state(self, query):
         """Everything the page shows. No token, token hash, session id or event payload is ever part of it.
@@ -233,6 +254,7 @@ class Ui:
         ids = ",".join(map(str, sorted(cards | self.hub.pending.keys())))  # whole numbers, checked above
         return {
             "live": self.hub.live, "look": self.hub.look, "rooms": rooms, "room": room,
+            "terminals": [{"id": n, "room": t.room_id, "code": t.code} for n, t in self.hub.terminals.items()],  # code: null while it runs
             "profiles": rows("SELECT p.id, p.provider, p.name, p.config_dir, p.binary_path, l.provider IS NOT NULL AS locked "
                              "FROM profiles p LEFT JOIN provider_locks l ON l.profile_id=p.id ORDER BY p.provider, p.id"),
             "agents": [{**a, "launched": a["id"] in self.hub.launches} for a in rows(

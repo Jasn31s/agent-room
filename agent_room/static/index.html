@@ -42,6 +42,13 @@
       <ul id="agents"></ul>
     </section>
 
+    <section aria-label="Files" id="files" hidden>
+      <div class="side-title"><h2>Files</h2><select id="whose" aria-label="Whose files"></select>
+        <button type="button" class="plain square" data-opens="new-file" aria-label="New file" title="New file"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+      <p class="error" role="alert" id="files-error"></p>
+      <div id="tree"></div>
+    </section>
+
     <div class="side-foot">
       <div class="places">
         <button type="button" class="plain" data-opens="tests" id="open-tests" hidden><svg class="icon" aria-hidden="true"><use href="#i-tests"/></svg>Tests<span class="state" data-mood="work" id="testing"></span></button>
@@ -107,6 +114,29 @@
     <div id="spacer" hidden></div>
   </main>
 
+  <!-- the panes of the Developer look (developer.js) -->
+  <div class="grip" id="grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Width of the chat" aria-valuenow="34"></div>
+  <section id="code" aria-label="Editor">
+    <div id="tabs"></div>
+    <div id="crumbs" hidden><span id="crumb"></span><span id="owner"></span><button type="button" class="line" id="save">Save</button></div>
+    <p class="error" role="alert" id="code-error"></p>
+    <div id="theirs" role="alert" hidden><span id="theirs-text"></span><button type="button" class="line" id="take"></button><button type="button" class="line" id="keep">Save mine</button></div>
+    <div id="editors"></div>
+    <p id="no-file">Open a file from the list on the left.<br>You edit the one in your project folder. Agents with a branch of their own have their own copies.</p>
+  </section>
+  <section id="term" aria-label="Terminals">
+    <div class="grip" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Height of the terminals" aria-valuenow="26"></div>
+    <div id="term-head"><h2>Terminal</h2><div id="terms"></div>
+      <button type="button" class="plain square" id="add-term" aria-label="Another terminal" title="Another terminal" hidden><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button><span id="term-ended" role="status"></span>
+      <button type="button" class="plain square" id="fold" aria-label="Show the terminals" aria-expanded="true" title="Hide or show"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></button></div>
+    <p class="error" role="alert" id="term-error"></p>
+    <div id="screens"><div id="no-term"><button type="button" class="line" id="open-term">Open a terminal</button>
+      <p>Your own shell, in this project's folder. No agent can use it, and Agent Room doesn't check what you run there.</p></div></div>
+  </section>
+  <fieldset id="views"><legend class="unseen">Show</legend>
+    <label><input type="radio" name="view" value="chat" checked>Chat</label><label><input type="radio" name="view" value="code">Code</label></fieldset>
+  <footer id="bar"><button type="button" id="needs" disabled>Nobody needs you</button><span>⌘S saves</span><span>Control ` goes to the terminal and back</span></footer>
+
   <dialog id="new-agent" aria-labelledby="new-agent-title">
     <form data-action="create_agent" aria-label="Add an agent">
       <div class="dialog-face"><span id="new-face"></span>
@@ -123,6 +153,15 @@
       <p id="attached-help" class="small" hidden>Codex Desktop decides what it can do. Agent Room can't check that.</p>
       <p class="error" role="alert"></p>
       <div class="ends"><button type="button" class="line" data-closes>Cancel</button><button class="solid">Add agent</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="new-file" aria-labelledby="new-file-title">
+    <form aria-label="New file">
+      <h2 id="new-file-title">New file</h2>
+      <label>Name, with its folder <input name="path" required autocomplete="off" spellcheck="false" placeholder="src/snake.js"></label>
+      <p class="error" role="alert"></p>
+      <div class="ends"><button type="button" class="line" data-closes>Cancel</button><button class="solid">Create file</button></div>
     </form>
   </dialog>
 

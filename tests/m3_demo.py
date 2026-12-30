@@ -19,6 +19,7 @@ from .m2_util import FAKE, scenario, substitutions, write_scenario
 
 AGENTS = {"a": ("claude", "e2e"), "b": ("codex", "e2e"), "c": ("antigravity", "interrupt", "turn")}
 STEPS = """Three simulated agents wait in the room "demo". They follow a script and understand nothing you write.
+Whatever you make here is gone when the demo ends.
 
   1. Wake up a, b and c: click a face in the middle, or an agent and then Start.
   2. Send "Build the parser." (exactly that) to a only: untick b and c. a asks b for a review.
@@ -28,8 +29,8 @@ STEPS = """Three simulated agents wait in the room "demo". They follow a script 
   6. Send anything to c again. It answers.
 
 Any other answer or message is not in the script, and that simulated CLI exits: the page says so.
-To begin again, quit and start the demo once more. Whatever you have made in it is gone then,
-but in a git project of your own the branches of its agents stay."""
+To begin again, quit and start the demo once more.
+In a git project of your own the branches of its agents stay."""
 
 
 async def prepare(home):
@@ -37,7 +38,9 @@ async def prepare(home):
     for provider, fake in FAKE.items():
         hub.add_profile(provider, "simulated", binary_path=str(FAKES / fake))
         hub.lock_provider(provider, "simulated")
-    room = hub.create_room("demo", home, 10)
+    project = Path(home).parent / "project"  # not the home itself, which no editor opens
+    project.mkdir()
+    room = hub.create_room("demo", str(project), 10)
     for name, (provider, *parts) in AGENTS.items():
         agent_id, _ = hub.create_agent(room, name, provider, "simulated", "strict")
         write_scenario(hub.home / "run" / str(agent_id) / "home",

@@ -10,6 +10,7 @@ const ADDRESS = /^ {2}(http:\/\/127\.0\.0\.1:\d+\/ui\/[\w-]+\/\?token=[\w-]+)\n/
 const SLOW = 25_000;  // milliseconds: more than one try of the hub's to stop every agent takes
 
 const hubs = new Set();     // the ones that have not exited. The app waits for them, but no longer than SLOW
+const boxes = [];           // what they had to say. It is shown when no other one is left: a box holds up everything, also the end of the demo's agents
 const waiting = new Map();  // window -> how many requests wait for the human in it
 
 // Chrome refuses the first two for a browser that is in use, because whoever sets them can use its logins. The last writes them to a file.
@@ -44,13 +45,15 @@ function open(program) {
     clearTimeout(late);  // after that, because "closed" sets it
     if (code !== 0) {
       try { execFileSync(PYTHON, ["-I", "-m", "agent_room.session", String(hub.pid)]); } catch { /* there is no more to be done */ }
-      dialog.showErrorBox(`${name} has stopped`, wrong.trim() || "It did not say why.");
+      boxes.push([`${name} has stopped`, wrong.trim() || "It did not say why."]);
     }
     done();
   });
   function done() {
     hubs.delete(hub);
-    if (!hubs.size) app.exit(0);
+    if (hubs.size) return;
+    for (const box of boxes) dialog.showErrorBox(...box);
+    app.exit(0);
   }
 
   win.on("closed", () => {
@@ -64,6 +67,8 @@ function open(program) {
       done();
     }, SLOW);
   });
+  // The page says no when the human closes it with text in the editor that is not saved. Then it is the human who decides.
+  win.webContents.on("will-prevent-unload", (event) => { if (lose(win)) event.preventDefault(); });  // that is: close it all the same
   win.webContents.on("render-process-gone", again);
   app.on("child-process-gone", (event, { serviceName }) => serviceName === "network.mojom.NetworkService" && again());  // the cookie was in it
   // shortcut: a request that comes in the moment another one goes leaves the number as it is, and brings no second notification.
@@ -80,6 +85,11 @@ function open(program) {
   });
   confine(win);
   return win;
+}
+
+function lose(win) {
+  return !dialog.showMessageBoxSync(win, { type: "warning", message: "Close without saving?", detail: "A file in the editor has changes that are not saved.",
+    buttons: ["Close Without Saving", "Cancel"], defaultId: 1, cancelId: 1 });
 }
 
 // Drawn into the icon: macOS hides the real badge of an app that uses notifications until the human has allowed them.
@@ -109,6 +119,7 @@ function note(parent, text) {
 app.on("before-quit", (event) => {  // also when the window has been closed, and when the human logs out
   if (!hubs.size) return;
   event.preventDefault();
+  for (const win of waiting.keys()) if (win.getTitle().includes("●") && !lose(win)) return;  // destroy() asks nobody
   for (const win of waiting.keys()) win.destroy();
 });
 

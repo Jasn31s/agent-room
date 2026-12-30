@@ -51,9 +51,10 @@ OUTPUT = 4000          # characters of a run's output that are kept
 RAW, EDGE = 1 << 16, 1 << 14  # bytes held while it runs, and how much of their beginning may be half a secret
 # The command runs in a session of its own, with no stdin. A watcher beside it reads a pipe that only the hub holds
 # open. When that closes, however the hub ended, the watcher kills the whole session, and at least its group if that fails.
-# It is a grandchild: a test program that waits for all its children would wait for the watcher too.
+# It is a grandchild: a test program that waits for all its children would wait for the watcher too. And it ignores the hang-up
+# that a terminal sends when the hub that held it has gone (terminal.py): the watcher shares the group of the shell.
 KILLER = shlex.join((sys.executable, "-I", session.__file__))
-WATCHED = f'exec 3<&0; ( (exec >/dev/null 2>&1; cat <&3; {KILLER} $$; kill -KILL 0) & ); exec 3<&- </dev/null; exec "$@"'
+WATCHED = f'exec 3<&0; ( (trap "" HUP; exec >/dev/null 2>&1; cat <&3; {KILLER} $$; kill -KILL 0) & ); exec 3<&- </dev/null; exec "$@"'
 
 
 class GitError(Exception):
@@ -102,8 +103,8 @@ async def _whole(coro):
     return task.result()
 
 
-async def _execute(argv, env, cwd, limit=None):
-    """Run one program. Returns (exit code, or None at the limit, and its _Tail). Its whole session is gone by then."""
+async def _execute(argv, env, cwd, limit=None, fds=()):
+    """Run one program. Returns (exit code, or None at the limit, and its _Tail). Its whole session is gone by then. It gets `fds`, too."""
     tail, spawning, transport = _Tail(), None, None
     stdin, held = os.pipe()  # `held` is this process's end of the watcher's pipe
     read, stdout = os.pipe()
@@ -130,7 +131,7 @@ async def _execute(argv, env, cwd, limit=None):
     try:
         transport, _ = await asyncio.get_running_loop().connect_read_pipe(lambda: tail, os.fdopen(read, "rb", 0))
         spawning = asyncio.ensure_future(asyncio.create_subprocess_exec(
-            "/bin/sh", "-c", WATCHED, "sh", *argv, env=env, cwd=cwd, start_new_session=True,
+            "/bin/sh", "-c", WATCHED, "sh", *argv, env=env, cwd=cwd, start_new_session=True, pass_fds=fds,
             stdin=stdin, stdout=stdout, stderr=asyncio.subprocess.STDOUT))
         process = await asyncio.shield(spawning)
         with suppress(TimeoutError):

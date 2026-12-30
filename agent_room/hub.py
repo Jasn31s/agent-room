@@ -23,10 +23,12 @@ import unicodedata
 from collections import defaultdict
 from contextlib import contextmanager
 from functools import partial
+from itertools import count
 from pathlib import Path
 
-from . import verify as git
+from . import files, verify as git
 from .sanitize import REDACTED, TOKEN_PREFIX, persistable, sanitize, scrub
+from .terminal import Terminal
 
 log = logging.getLogger("agent_room")
 
@@ -59,6 +61,7 @@ LIST_LIMIT, ITEM_LIMIT = 10, 1000
 PEER_REASONING = 5
 PEER_REASONING_CHARS = 2000
 CUT = " …[cut]"
+TERMINALS = 8  # that the human can have open at a time
 # Where providers keep credentials when a profile uses the default location.
 DEFAULT_DIRS = {"claude": ["~/.claude", "~/.claude.json"], "codex": ["~/.codex"], "antigravity": ["~/.gemini"]}
 # Normalized action types (§9): tool name -> (type, field that holds the subject; None = the whole input).
@@ -450,7 +453,8 @@ class Hub:
         self.adapter_factory, self.live = adapter_factory, live
         self.base_url = ""            # set by the server once it listens
         kept = self.home / "look"     # not in the database: that has one schema, and an existing one must still open
-        self.look = kept.read_text() if kept.is_file() and kept.read_text() in LOOKS else LOOKS[0]
+        look = kept.read_text(errors="replace") if kept.is_file() else ""  # a damaged file must not keep the hub from starting
+        self.look = look if look in LOOKS else LOOKS[0]
         self.closing = False
         self._closed = None           # the task of the latest close(); a close that could not finish may be retried
         self.launches = {}            # agent_id -> Launch, from before its first await until exit is confirmed
@@ -468,6 +472,8 @@ class Hub:
         self._later = set()              # message ids: the human wants them read only when the agent is done with what it does now
         self._runs = {}                  # test_runs id -> Run, for the runs this hub has not seen end
         self._turn = asyncio.Lock()      # one run at a time: they share a folder, and must not disturb each other
+        self.terminals, self._numbers = {}, count(1)  # number -> Terminal, until the human closes it. Nothing of it is ever stored
+        self.bell = asyncio.Event()      # set, and replaced, when a terminal has something new
         self._db = None
         try:
             self._db = connect(self.home / DB_NAME)
@@ -1519,6 +1525,92 @@ class Hub:
         if run.stopped is None:
             run.stopped = CANCELLED
             run.task.cancel()
+
+    # ---- the human's own files and terminals (§9) ------------------------------------------
+
+    async def _file(self, do, room_id, agent_id, path, *more):
+        """One look at, or change of, a file of the room's project, or of an agent's own worktree. It is the human's, so no rule is asked.
+        Only the folders that no agent may name are closed here too: the page is not to become a way to a credential."""
+        self._open()
+        self._room(room_id)
+        root = (self._project(room_id)[0],)
+        if agent_id is not None:
+            a = self.agent(agent_id)
+            if a["room_id"] != room_id or not a["worktree_path"]:
+                raise HubError(f"agent {a['name']} has no folder of its own in this room yet")
+            root = str(Path(a["worktree_path"]).parents[2]), *Path(a["worktree_path"]).parts[-3:]  # so that no link leads there
+        if self._touches_protected([f"{os.path.realpath(os.path.join(*root))}/{path}"]):
+            raise HubError("this is Agent Room's own folder, or one where a provider keeps its login: it is not opened here")
+        try:
+            return await asyncio.to_thread(do, root, path, *more)
+        except git.GitError as e:
+            raise HubError(e) from None
+        except OSError as e:
+            raise HubError(f"{path or root[-1]}: {e.strerror}") from None
+
+    async def list_folder(self, room_id, path="", agent_id=None):
+        """Human action: what is in a folder of the project."""
+        return await self._file(files.look, room_id, agent_id, path)
+
+    async def read_file(self, room_id, path, agent_id=None):
+        """Human action: a text file, and its version."""
+        return await self._file(files.read, room_id, agent_id, path)
+
+    async def save_file(self, room_id, path, text, version=None, agent_id=None):
+        """Human action: replace a file that is still the version that was read, or make a new one (no version)."""
+        return await self._file(files.save, room_id, agent_id, path, text, version)
+
+    def open_terminal(self, room_id, rows, cols):
+        """Human action: start their own shell in the project's folder. Returns its number.
+
+        Not in an agent's worktree: a shell whose prompt asks git would run there what the agent has put into its `.git`."""
+        self._open()
+        self._room(room_id)
+        self._size(rows, cols)
+        if len(self.terminals) >= TERMINALS:
+            raise HubError(f"{TERMINALS} terminals are open: close one first")
+        terminal = Terminal(rows, cols, self._ring)
+        number = next(self._numbers)
+        self.terminals[number] = terminal
+        terminal.room_id = room_id
+        terminal.task = self._background(terminal.run(self._project(room_id)[0]))  # so that close() ends it, and waits for that
+        return number
+
+    def _size(self, *size):
+        if any(type(n) is not int or not 0 < n <= 1000 for n in size):
+            raise HubError("a terminal has 1 to 1000 rows and columns")
+
+    def _terminal(self, terminal_id, ended=False):
+        terminal = self.terminals.get(terminal_id) if type(terminal_id) is int else None
+        if terminal is None or (terminal.master is None and not ended):
+            raise HubError("that terminal has ended")
+        return terminal
+
+    def _ring(self):
+        bell, self.bell = self.bell, asyncio.Event()
+        bell.set()
+
+    def type_terminal(self, terminal_id, text):
+        """Human action: what they typed or pasted."""
+        if not isinstance(text, str):
+            raise HubError("only text can be typed")
+        try:
+            self._terminal(terminal_id).type(text)
+        except git.GitError as e:
+            raise HubError(e) from None
+
+    def resize_terminal(self, terminal_id, rows, cols):
+        """Human action: the pane has another size."""
+        self._size(rows, cols)
+        self._terminal(terminal_id).resize(rows, cols)
+
+    async def close_terminal(self, terminal_id):
+        """Human action: end a terminal's shell and all that it has started, or take away one that has ended."""
+        terminal = self._terminal(terminal_id, ended=True)
+        terminal.task.cancel()
+        await asyncio.wait([terminal.task])
+        self.terminals.pop(terminal_id, None)
+        self._ring()
 
     # ---- permission broker (§9) -----------------------------------------------------------
 

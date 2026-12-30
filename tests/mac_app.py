@@ -7,6 +7,7 @@ of the hub or the demo, because the window runs the copy that it makes. On Linux
 tests.mac_app_packed looks at the finished app, on a Mac.
 """
 import asyncio
+import json
 import os
 import re
 import signal
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import suppress
 from pathlib import Path
 
 import httpx2
@@ -138,17 +140,24 @@ class Window(unittest.IsolatedAsyncioTestCase):
         self.playwright = await async_playwright().start()
         self.addAsyncCleanup(self.playwright.stop)
 
-    async def begin(self):
+    async def begin(self, *more):
         """Open the app. Returns its process and its page."""
-        options = [f"--user-data-dir={self.user}", "--remote-debugging-port=0", *(["--no-sandbox"] if os.geteuid() == 0 else [])]
+        options = [*more, f"--user-data-dir={self.user}", "--remote-debugging-port=0", *(["--no-sandbox"] if os.geteuid() == 0 else [])]
         app = subprocess.Popen([ELECTRON, *options, ROOT / "app"], env={**os.environ, "AGENT_ROOM_HOME": str(self.home)}, stderr=subprocess.PIPE)
         self.addCleanup(app.stderr.close)
-        self.addCleanup(app.wait, 30)
-        self.addCleanup(app.terminate)  # nothing, if it has ended already
+        self.addCleanup(self.end, app)
         while not (found := re.search(rb"DevTools listening on (ws://\S+)", await asyncio.wait_for(asyncio.to_thread(app.stderr.readline), 20))):
             self.assertIsNone(app.poll())
         self.window = found[1].decode()
         return app, await self.shown()
+
+    def end(self, app):
+        """Nothing of the app stays, also if its hub hangs. Then the app would wait for it, and show a box."""
+        now = processes()
+        for n in family({app.pid}, now) if app.pid in now else ():
+            with suppress(ProcessLookupError):
+                os.kill(n, signal.SIGKILL)
+        app.wait(10)
 
     async def shown(self):
         browser = await self.playwright.chromium.connect_over_cdp(self.window)
@@ -208,6 +217,29 @@ class Window(unittest.IsolatedAsyncioTestCase):
             app.send_signal(signal.SIGTERM)
 
         self.assertEqual(await self.ends(quit_) & processes().keys(), set())
+
+    async def test_it_asks_before_text_that_is_not_saved_is_lost(self):
+        """In the place of the box is a program that notes the question and presses Cancel twice, and then the other button."""
+        asked, box = Path(self.user.parent, "asked"), Path(self.user.parent, "box.js")
+        box.write_text(f"""const answers = [1, 1, 0]; require("electron").dialog.showMessageBoxSync = (win, {{ message }}) => {{
+            require("node:fs").appendFileSync({json.dumps(str(asked))}, message + "\\n"); return answers.shift(); }};""")
+        app, page = await self.begin("-r", str(box))
+        await page.get_by_role("button", name="Developer").click()
+        await expect(page.get_by_role("button", name="Open a terminal")).to_be_visible()
+        await page.evaluate("unsaved = true; entitle()")  # as the editor says it
+        await expect(page).to_have_title("● Agent Room")
+        page.on("dialog", lambda dialog: None)  # else Playwright answers for a browser's own box, which there is none of
+        close = await page.context.new_cdp_session(page)
+        await close.send("Page.close")
+        await until(lambda: asked.exists())
+        app.send_signal(signal.SIGTERM)
+        await until(lambda: asked.read_text().count("without saving?") == 2)
+        await asyncio.sleep(1)
+        self.assertIsNone(app.poll())
+        await expect(page.get_by_role("button", name="Open a terminal")).to_be_visible()
+        await close.send("Page.close")
+        self.assertEqual(await asyncio.to_thread(app.wait, 20), 0)
+        self.assertEqual(asked.read_text().count("without saving?"), 3)
 
     async def test_if_the_app_is_killed_every_agent_ends_all_the_same(self):
         async def kill(app, page):

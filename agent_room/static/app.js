@@ -85,7 +85,8 @@ const color = (seat) => seat === null ? "none" : String(seat % 9);
 // ---- talking to the hub ----------------------------------------------------------------
 
 let state = null, room = Number(location.hash.slice(1)) || 0, limit = 200;
-let connected = false, reading = false, again = false;
+let connected = false, reading = false, again = false, unsaved = false;  // the last: a file in the editor
+const developer = () => import("./developer.js");  // the Developer look's files, editor and terminals
 
 // The one-time address gives this tab a secret beside the browser's cookie, and the hub wants both: the browser sends the
 // cookie to any local server that is opened under this path, and the secret to none.
@@ -116,9 +117,14 @@ async function listen() {  // not an EventSource, which cannot send the secret
     try {
       const answer = await call("changes");
       if (answer.ok) {
-        const stream = answer.body.getReader();
+        const stream = answer.body.pipeThrough(new TextDecoderStream()).getReader();
         connected = true;
-        while (!(await stream.read()).done) refresh();
+        for (let part, rest = ""; !(part = await stream.read()).done;) {
+          const events = (rest + part.value).split("\n\n"), printed = "event: terminal\ndata: ";
+          rest = events.pop();
+          for (const event of events) if (event.startsWith(printed)) developer().then((panes) => panes.print(JSON.parse(event.slice(printed.length))));
+          if (events.some((event) => !event.startsWith(printed))) refresh();
+        }
       }
     } catch { /* cut off, or no answer */ }
     connected = false;
@@ -229,6 +235,7 @@ function render(next) {
   renderMessages();
   renderComposer();
   renderRecord();
+  if (state.look === "developer") developer().then((panes) => panes.render());
   offer();  // when everything around the requests has its size
   follow();  // and last, when the conversation has its own
 }
@@ -857,8 +864,13 @@ function offer() {  // the next one, if the one in view has gone
   settle();
 }
 
+function entitle() {  // the Mac app goes by it: the number is in the Dock, and it asks before a file that is not saved is lost
+  const n = state.requests.filter((r) => r.waiting).length;
+  document.title = `${n ? `(${n}) ` : ""}${unsaved ? "● " : ""}Agent Room`;
+}
+
 function renderCards(waiting) {
-  document.title = waiting.length ? `(${waiting.length}) Agent Room` : "Agent Room";
+  entitle();
   const onScreen = new Set(cards().map((el) => el.dataset.key));
   sync($("cards"), state.requests.filter((r) => r.waiting || onScreen.has(String(r.id))), makeCard, updateCard);  // by id: a new one is always last
   const fresh = waiting.filter((r) => !announced.has(r.id));

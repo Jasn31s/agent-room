@@ -53,7 +53,9 @@ goes on: end that in Codex.
    needed once for each new version.
 4. Allow the notifications when it asks. If you missed that: System Settings, Notifications, Agent Room.
 
-At the foot of the sidebar you choose one of three looks: Default, Developer, or Vibe coder. Enter sends a message, and an agent that is working
+At the foot of the sidebar you choose one of three looks: Default, Developer, or Vibe coder. Developer also has your project's files, an editor
+and terminals: they are yours, no agent can use them, and nobody asks before a command that you type there runs. If a file changes on disk while
+you edit it, the page asks which one to keep. In a window narrower than 1200 pixels, Chat and Code at the top right switch between the two. Enter sends a message, and an agent that is working
 reads it at its next step. ⌘ Enter sends it for later: the agent reads it when it has finished its turn. Shift Enter begins a new line.
 
 The window that opens can't start an agent yet, whatever its page says about accounts, because the real programs are off. To see it at
@@ -211,6 +213,10 @@ uv run --locked --group ui python -m unittest -v tests.mac_app
 ```
 
 ```bash
+uv run --locked --group ui python -m unittest -v tests.developer
+```
+
+```bash
 uv run --locked python -m tests.superseded
 ```
 
@@ -247,7 +253,7 @@ kept exactly as they were written. The third, fifth and seventh cover what the t
 changed beyond those. The eighth covers F1 of the functional verification (M1_FOLLOWUP.md). The
 four M2 suites cover the live-connection gate, the CLI process and JSON-RPC client, each adapter
 against its simulated CLI, and the hub end to end with simulated Claude and Codex (M2_IMPLEMENTATION.md).
-`tests.m3_ui`, `tests.m4_ui`, `tests.m5_live` and `tests.mac_app` drive the page in a headless Chromium. They and `tests.mac_app_packed` are the only suites that need the `ui` group, and
+`tests.m3_ui`, `tests.m4_ui`, `tests.m5_live`, `tests.mac_app` and `tests.developer` drive the page in a headless Chromium. They and `tests.mac_app_packed` are the only suites that need the `ui` group, and
 Playwright's browser once: `uv run --locked --group ui playwright install chromium`.
 `tests.m4_verify` and `tests.m4_ui` need `git`, and use only repositories that they make in temporary folders.
 

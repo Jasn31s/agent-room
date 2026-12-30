@@ -1202,6 +1202,37 @@ would allow a page: other addresses, new windows and permissions. The page can s
 the agents. The page has no other way to the app, and the app has none to answer a request: a click on a notification only shows the
 window. A notification says that an agent waits, and not for what, because it can be read on a locked screen.
 
+**The human's own files and terminals.** The page can list, read and save the files of a room's project, and open terminals in its
+folder: the human's login shell, in a pty that the hub holds. No agent has a way to either. Each action passes the same checks as every
+other one of the page's (`Host`, cookie, secret, `Origin`), no rule is asked, and nothing of them is stored: not a file's text, not what
+is typed, not what is printed. A shell starts only when the human opens one.
+
+- **What a signed-in page gains by it.** No new authority: with a room's commands (§10.1) it could already run anything as the human, and read
+  and write every file of theirs. That is why there is no switch for terminals: it would promise a border that is not there. But a terminal
+  is more convenient for a thief than a verification: it has the human's logins (`ssh-agent`, whatever their shell sets up), no time limit,
+  output that is neither redacted nor cut, and it leaves no message in the room. And what is typed passes through the page: a password too,
+  and after `sudo` for as long as `sudo` remembers it. So what a terminal prints, which can be an agent's text, is data to the page, never markup.
+- **Nothing is supervised there.** What the human starts in a terminal has all of the human's rights and no sandbox. `npm test`, where agents
+  can write, runs what they wrote; so does a prompt that asks git, in a folder whose `.git` they could change. A terminal therefore begins in
+  the project's folder, never in an agent's worktree. In a room without git the two are the same folder.
+- **Its pty cannot be opened by name** (mode 0). A process of the same user could otherwise read there what is typed, and no mode asks for
+  reading. A command that the human has allowed to run without a sandbox can undo that (threat model, below).
+- **It ends with all of its session,** as a run does (§10.1): when the shell exits, when it is closed, and when the hub ends, however that
+  came about. Closing hangs up first and gives the shell a second to save its history. What leaves the session on purpose stays, such as a
+  `tmux` server. A reload of the page ends nothing: the hub keeps the last 262,144 characters, in memory only.
+- **Files** are reached as the hub reaches everything where agents can write (§10.1): folder by folder, following no link. A link is listed
+  and not opened. The folders that no agent may name (the home, a provider's logins) are closed here too, so that the page is no way to a
+  credential. A file is saved only if it is still, to the byte, what was read, and is then replaced whole. What could not be written back
+  exactly is not opened: other encodings than UTF-8, mixed line ends, more than 2 MB. The human edits the project's own checkout, or an
+  agent's worktree if they choose it; the hub merges nothing.
+- **Where they are on the page:** in the Developer look only, in panes of their own beside the conversation. They are never above or below a
+  request, so that no output and no change of their size moves an Allow. The keys that go to a terminal or to the editor go nowhere else.
+  The editor (CodeMirror) and the terminal (xterm.js) are other people's programs, in `static/vendor`, loaded only when they are needed.
+  `design/codemirror` and `design/xterm` make them from the packages at npm, by their checksums. The content policy is not relaxed for them:
+  xterm.js is changed in four places instead. The page looks at the disk again at most every two seconds, when there is news from the hub or a
+  terminal, or when the window comes to the front. A file without changes of the human's is then shown as it is now; otherwise the page asks
+  which of the two counts. Text that is not saved is only in the page: the browser, or the app, asks before it closes over it.
+
 **Threat model, stated plainly.** All agents run as the same macOS user as the hub. Supervision
 is a control on what agents are *permitted* to do, backed by each vendor's own permission engine
 and sandbox. It is not an OS-level boundary between agents. An agent that is granted an
@@ -1292,7 +1323,7 @@ hub-run result.
 Fake CLIs are selected through the profile's `binary_path`, the same field production uses, so
 tiers 1 and 2 exercise production code only.
 
-**What runs today.** Nineteen suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
+**What runs today.** Twenty suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
 and one test that starts the real Claude Code and Codex, offline and with made-up logins:
 
 | Command (after `uv run --locked python -m`) | What it is |
@@ -1316,6 +1347,7 @@ and one test that starts the real Claude Code and Codex, offline and with made-u
 | `unittest tests.m5_fixes` | the M5 fixes: a test for each row of their plan |
 | `unittest tests.m5_live` | M5: `doctor` and the switch for the real programs, with simulated ones in their place |
 | `unittest tests.mac_app` | the Mac app: the hub as the app starts it, and the app's window |
+| `unittest tests.developer` | the human's own files and terminals (§9), over the page's API and with the Developer look in a headless Chromium |
 | `tests.mac_app_packed` | the finished app from its `.dmg`, used through macOS's accessibility. On a Mac only; the workflow `mac-app.yml` runs it on one of GitHub's |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |
@@ -1358,7 +1390,7 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
   hub packed inside (`pack.sh`). It is for Apple silicon.
   - It starts the hub with `--app`, never with `--live`: only simulated agents can start in it. (An attached session, §3.4, is not
     started by the hub, so it can join, and the app cannot stop it.)
-  - **The app and its agents end together.** With `--app` the end of the hub's input is an order to quit. The app ends it when the window is closed
+  - **The app, its agents and its terminals end together.** With `--app` the end of the hub's input is an order to quit. The app ends it when the window is closed
     and when the human quits or logs out, and waits until the hub has exited, but no longer than 25 seconds: then it says that Agent Room
     has not finished, and goes. macOS ends it if the app crashes or is killed. The hub
     tries again five seconds after each try that failed, also when the app has gone. If the hub itself is
