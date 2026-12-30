@@ -1699,7 +1699,8 @@ class Hub:
             raise HubError(f"{a['name']} is not running; start it first")
         if launch.job or a["state"] != "idle":
             raise HubError(f"{a['name']} is still at work; wait until it is done, or interrupt it")
-        launch.job = job = {"tries": 0, "failed": 0, "until": time.time() + minutes * 60, "news": asyncio.Event()}  # before git is asked: a second press finds it
+        launch.job = job = {"tries": 0, "failed": 0, "until": time.time() + minutes * 60, "news": asyncio.Event(),  # before git is asked: a second press finds it
+                            "after": self.db.execute("SELECT coalesce(max(id), 0) FROM messages").fetchone()[0]}
         try:
             job["start"] = job["last"] = await git.head(self.home, project, a["branch"])
             if launch.job is not job or launch.halted:
@@ -1754,7 +1755,8 @@ class Hub:
 
         def later():  # it has its next turn already, or gets one with the result that is still to come
             return (launch.job is not job or launch.halted or self.agent(a["id"])["state"] != "idle" or launch.delivery and not launch.delivery.done()
-                    or any(run.launch is launch for run in self._runs.values()))
+                    or self._tested(a["id"]))
+        self._settle_runs()
         if later():
             return
         head = await git.head(self.home, self._project(a["room_id"])[0], a["branch"])
@@ -1768,10 +1770,10 @@ class Hub:
             "AND t.command=r.test_command AND t.setup_command=r.setup_command ORDER BY t.id DESC", (a["id"], head)).fetchone()
         if tests and new and not row:
             await self.verify(a["room_id"], "HEAD", a["id"])
+        elif self._awaits(a, job["after"]):
+            pass
         elif row and row[0] == "passed":
             self._job_over(launch, f"FINISHED, the tests pass on its commit {head[:12]}. What it has not committed was not tested")
-        elif self._awaits(a):
-            pass
         elif job["tries"]:
             self._job_over(launch, "it did not take what it was told" if any(r["sender_kind"] != "agent" for r in self._queued(a["id"]))
                            else "it has nothing more to commit, and " + (
@@ -1785,13 +1787,18 @@ class Hub:
             job["tries"] = 1
             self._deliver_soon(a["id"])
 
-    def _awaits(self, a):
-        """Whether another agent still owes it an answer, and is at work or about to be. The answer can only come as its next turn."""
-        last = "(SELECT coalesce(max(m.id), 0) FROM deliveries d JOIN messages m ON m.id=d.message_id WHERE d.agent_id=%s AND m.sender_agent_id=%s)"
-        return self.db.execute(
-            "SELECT 1 FROM agents o WHERE o.room_id=:room AND o.id<>:me AND (o.state='running' OR o.state='idle' AND EXISTS "
-            f"(SELECT 1 FROM deliveries WHERE agent_id=o.id AND state='queued')) AND {last % ('o.id', ':me')} > {last % (':me', 'o.id')}",
-            {"room": a["room_id"], "me": a["id"]}).fetchone()
+    def _tested(self, agent_id):
+        """Whether a verification that this agent asked for has not ended yet, also one from before it was started again."""
+        return any(run.launch and run.launch.agent_id == agent_id for run in self._runs.values())
+
+    def _awaits(self, a, after):
+        """Whether another agent has got a message of this one's since the task began, and is at work: what it finds comes as its next turn.
+
+        An answer like "on it" does not count as the end of that. One that cannot take a turn, as in a paused room, holds nothing up."""
+        others = self.db.execute("SELECT id, state FROM agents o WHERE id<>? AND EXISTS (SELECT 1 FROM deliveries d JOIN messages m ON m.id=d.message_id "
+                                 "WHERE d.agent_id=o.id AND m.sender_agent_id=? AND m.id>?)", (a["id"], a["id"], after)).fetchall()
+        return any(state in ("starting", "running") or self._tested(o)
+                   or (launch := self.launches.get(o)) and launch.delivery and not launch.delivery.done() for o, state in others)
 
     # ---- the human's own files and terminals (§9) ------------------------------------------
 

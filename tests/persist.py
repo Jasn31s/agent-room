@@ -5,7 +5,9 @@
 Each case plays an agent turn by turn: a step is a command to commit the result of, None for a turn without a commit, or a function.
 """
 import asyncio
+import sqlite3
 import time
+from pathlib import Path
 from unittest import mock
 
 from playwright.async_api import expect
@@ -202,6 +204,77 @@ class Tasks(Repository, ServerCase):
             await self.hub.post(self.room, None, ["b"], "something else")
             await self.hub.persist(self.a, "and now this")
             await until(lambda: sum(s.startswith("a no longer") for s in self.said()) == 2)
+
+    async def with_a_helper(self, helper, does=None, budget=20, tests="true", first="echo skeleton > s"):
+        """a gives b a part and can then only wait. What it commits meanwhile passes. It is done once it has b's part."""
+        async def lead(fake, text):
+            if "make it" in text:
+                if first:
+                    self.commit(first, self.worktree(self.a))
+                await fake.call("send_message", to=["b"], text="your part")
+            elif "here it is" in text:
+                self.commit("touch part", self.worktree(self.a))
+        self.behaviors["b"] = helper
+        with mock.patch.object(hub_module, "ROUND", 0.1):
+            await self.play(budget=budget, tests=tests)
+            self.fakes["a"].behavior = does or lead
+            self.b = await self.agent("b", provider="codex", mode="workspace")
+            await self.hub.persist(self.a, "make it, with b")
+            await self.over(PASSED)
+        self.assertTrue((Path(self.worktree(self.a)) / "part").exists(), self.said())
+
+    async def test_it_waits_for_one_that_first_says_on_it(self):
+        async def helper(fake, text):
+            await fake.call("send_message", to=["a"], text="on it")
+            await asyncio.sleep(2)
+            await fake.call("send_message", to=["a"], text="here it is")
+        await self.with_a_helper(helper)
+
+    async def test_it_waits_while_the_others_commit_is_tested(self):
+        async def helper(fake, text):
+            if "your part" in text:
+                self.commit("echo b > b.txt", self.worktree(self.b))
+                await fake.call("request_verification")
+            elif "erification" in text:
+                await fake.call("send_message", to=["a"], text="here it is")
+        await self.with_a_helper(helper, tests="test ! -e b.txt || sleep 2", first=None)
+
+    async def test_one_that_can_take_no_turn_holds_nothing_up(self):
+        async def asks(fake, text):
+            if "if anything is left" in text:
+                self.commit("touch part", self.worktree(self.a))
+            elif "erification" not in text:
+                await fake.call("send_message", to=["b"], text="which one?")
+
+        async def helper(fake, text):
+            await fake.call("send_message", to=["a"], text="the second")
+        await self.with_a_helper(helper, asks, budget=4)
+        self.assertEqual(self.q("SELECT paused FROM rooms WHERE id=?", self.room)[0][0], 1)
+
+    async def test_tests_from_before_a_stop_are_waited_for(self):
+        await self.play("echo 1 > x", "touch done", None, tests="sleep 2; test -e done")
+        with mock.patch.object(hub_module, "ROUND", 0.1):
+            await self.hub.persist(self.a, "make it")
+            await until(lambda: self.runs() and self.runs()[0]["state"] == "running")
+            await self.hub.stop_agent(self.a)
+            await self.hub.start_agent(self.a)
+            self.hub.db.execute("DELETE FROM messages WHERE body LIKE 'a no longer%'")
+            await self.hub.persist(self.a, "go on")
+            await self.over(PASSED)
+
+    async def test_a_result_that_could_not_be_stored_ends_it_once(self):
+        finish, full = self.hub._finish, [True]
+
+        def once(*args, **more):
+            if full:
+                full.pop()
+                with self.hub._tx():
+                    raise sqlite3.OperationalError("database or disk is full")
+            return finish(*args, **more)
+        with mock.patch.object(hub_module, "ROUND", 0.1), mock.patch.object(self.hub, "_finish", once):
+            await self.play("touch done", None)
+            await self.hub.persist(self.a, "make it")
+            await self.over("verification 1: interrupted")
 
     async def test_only_what_the_rooms_own_commands_say_counts(self):
         await self.play("echo 1 > x", None, None, tests="fasle")

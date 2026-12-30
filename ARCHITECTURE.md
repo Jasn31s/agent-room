@@ -1352,7 +1352,7 @@ because a program can refuse a turn. A look that fails (git took too long, the d
 | new, in a room without a test command | asks the agent once whether anything is left |
 | `passed` | ends the task: finished |
 | anything else, for the first time | asks the agent once whether anything is left |
-| the same again | ends the task, and says whether the tests failed or nothing was tested. Not while another agent of the room still owes this one an answer and is at work |
+| the same again | ends the task, and says whether the tests failed or nothing was tested. Not while another agent, to which this one has written since the task began, is starting, at work or having its commit tested. That goes for `passed` too |
 
 It also ends when a run is `denied`, `cancelled`, `interrupted` or an `error`, with a stop or an interrupt, and after the time that the human chose (at most
 12 hours), which stops the agent even in the middle of a turn. That time goes by the clock on the wall: a sleeping Mac does not add to it. What the agent
