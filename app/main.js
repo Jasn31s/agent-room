@@ -26,7 +26,8 @@ function open(program) {
   hubs.add(hub);
   waiting.set(win, 0);
 
-  const again = () => setTimeout(() => hub.stdin.write("\n"), 1000);  // for another address. Not at once: it may fail each time
+  let soon;
+  const again = () => { clearTimeout(soon); soon = setTimeout(() => hub.stdin.write("\n"), 1000); };  // for one other address. Not at once: it may fail each time
   hub.stdin.on("error", () => {});  // it has exited, and "close" says so
   hub.stderr.setEncoding("utf8").on("data", (text) => { wrong = (wrong + text).slice(-2000); });
   hub.stdout.setEncoding("utf8").on("data", (text) => {

@@ -41,6 +41,7 @@ ACTIONS = {
     "lock_provider": {"provider", "profile_name"},
     "create_room": {"name", "project_path", "auto_turn_budget"},
     "create_agent": {"room_id", "name", "provider", "profile_name", "mode", "kind"},
+    "create_agents": {"room_id", "name", "provider", "profile_name", "mode", "count", "model", "effort", "lead"},
     "start_agent": {"agent_id"},
     "interrupt_agent": {"agent_id"},
     "stop_agent": {"agent_id"},
@@ -257,7 +258,7 @@ class Ui:
             "terminals": [{"id": n, "room": t.room_id, "code": t.code} for n, t in self.hub.terminals.items()],  # code: null while it runs
             "profiles": rows("SELECT p.id, p.provider, p.name, p.config_dir, p.binary_path, l.provider IS NOT NULL AS locked "
                              "FROM profiles p LEFT JOIN provider_locks l ON l.profile_id=p.id ORDER BY p.provider, p.id"),
-            "agents": [{**a, "launched": a["id"] in self.hub.launches} for a in rows(
+            "agents": [{**a, "launched": a["id"] in self.hub.launches, **self.hub.choices.get(a["id"], {})} for a in rows(
                 "SELECT a.id, a.name, a.kind, a.permission_mode AS mode, a.state, a.state_reason AS reason, a.exit_confirmed, "
                 f"a.attach_token_hash IS NOT NULL AS has_token, a.branch, {SEAT}, p.provider, p.name AS profile FROM agents a "
                 "JOIN profiles p ON p.id=a.profile_id WHERE a.room_id=? ORDER BY a.id", room)],

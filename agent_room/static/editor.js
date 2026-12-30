@@ -14,23 +14,23 @@ const LANGUAGES = {
 };
 
 const COLORS = HighlightStyle.define([  // Dark+
-  { tag: [t.comment, t.meta], color: "#6a9955" },
+  { tag: [t.comment, t.meta], color: "#719f5c" },
   { tag: [t.keyword, t.bool, t.null, t.self, t.tagName, t.definitionKeyword, t.modifier, t.operatorKeyword, t.atom], color: "#569cd6" },
   { tag: [t.controlKeyword, t.moduleKeyword], color: "#c586c0" },
   { tag: [t.string, t.special(t.string), t.attributeValue, t.monospace], color: "#ce9178" },
   { tag: [t.number, t.unit, t.color], color: "#b5cea8" },
-  { tag: t.regexp, color: "#d16969" },
+  { tag: t.regexp, color: "#d97777" },
   { tag: [t.escape, t.character], color: "#d7ba7d" },
   { tag: [t.variableName, t.propertyName, t.attributeName, t.labelName], color: "#9cdcfe" },
   { tag: [t.function(t.variableName), t.function(t.propertyName), t.function(t.definition(t.variableName)), t.function(t.definition(t.propertyName))], color: "#dcdcaa" },
   { tag: [t.typeName, t.className, t.namespace], color: "#4ec9b0" },
-  { tag: t.angleBracket, color: "#808080" },
+  { tag: t.angleBracket, color: "#929292" },
   { tag: t.heading, color: "#569cd6", fontWeight: "bold" },
   { tag: t.strong, fontWeight: "bold" },
   { tag: t.emphasis, fontStyle: "italic" },
   { tag: t.strikethrough, textDecoration: "line-through" },
   { tag: [t.link, t.url], color: "#4daafc", textDecoration: "underline" },
-  { tag: t.invalid, color: "#f44747" },
+  { tag: t.invalid, color: "#f76060" },
 ]);
 
 const THEME = EditorView.theme({

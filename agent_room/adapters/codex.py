@@ -8,7 +8,7 @@ import os
 import re
 from pathlib import Path
 
-from ..server import ROOM_INSTRUCTIONS
+from ..server import instructions
 from ..verify import GitError
 from . import GONE, child_env, command, loopback
 from .jsonrpc import JsonRpc, RpcError
@@ -53,8 +53,8 @@ class CodexAdapter:
     START_TIMEOUT = 30.0  # seconds for each handshake answer
     ACK_TIMEOUT = 30.0    # seconds for the answer to turn/start or turn/steer
 
-    def __init__(self, binary, run, config_dir, cwd, live=False):
-        self.binary, self.run, self.config_dir, self.cwd, self.live = binary, run, config_dir, cwd, live
+    def __init__(self, binary, run, config_dir, cwd, live=False, choice={}):
+        self.binary, self.run, self.config_dir, self.cwd, self.live, self.choice = binary, run, config_dir, cwd, live, choice  # as in Hub.choices
         self.child = self.rpc = None
         self.thread_id = self.turn_id = self.reply = None
         self.items, self.finished = {}, set()  # finished: the turns this launch ended, a record only
@@ -81,8 +81,10 @@ class CodexAdapter:
                                                "capabilities": {"experimentalApi": True}})  # interrupt() needs it
         await self.rpc.notify("initialized")
         policy = {"cwd": self.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode],
-                  "developerInstructions": ROOM_INSTRUCTIONS,
-                  "config": {"features": {"apps": False,  # no connectors of the user's ChatGPT account
+                  "developerInstructions": instructions(self.choice.get("lead")),
+                  **({"model": self.choice["model"]} if "model" in self.choice else {}),
+                  "config": {**({"model_reasoning_effort": self.choice["effort"]} if "effort" in self.choice else {}),
+                             "features": {"apps": False,  # no connectors of the user's ChatGPT account
                                           "goals": False,  # no turns that nobody asked for
                                           "multi_agent_v2": False},  # no helpers: they go on after an interrupt
                              "agents": {"enabled": False},  # this too, for each of the two brings them

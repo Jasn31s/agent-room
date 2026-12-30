@@ -45,7 +45,10 @@ addEventListener("keydown", (event) => {  // Control ` as in VS Code: Tab belong
   if (!event.ctrlKey || event.metaKey || event.altKey || event.code !== "Backquote" || !$("bar").checkVisibility() || document.querySelector("dialog[open]")) return;
   event.preventDefault();
   event.stopPropagation();
-  if (low.contains(document.activeElement)) return void (ahead() ?? $("text")).focus();
+  if (low.contains(document.activeElement)) {
+    if (!ahead()) turn("chat");  // in a narrow window the message box is there
+    return void (ahead() ?? $("text")).focus();
+  }
   turn("code");
   fold(false);
   (inFront()?.screen ?? $("open-term")).focus();
@@ -94,13 +97,22 @@ async function list(el, folder, line = wrong.files) {  // what is in a folder, a
   const { entries, more } = answer.result;
   sync(el, [...entries, ...more ? [{ name: `${more} more are not shown`, kind: "more" }] : []].map((e) => ({ ...e, id: `${e.kind} ${e.name}` })),
     (e) => entry(e, folder ? `${folder}/${e.name}` : e.name));
+  if (el === $("tree")) put(wrong.files, "");
+  stop();
   for (const one of [...el.children]) if (one.open) await list(one.lastChild, one.path, line);
 }
+
+function stop(row) {  // the list is one stop for Tab: the row that had the keyboard last. The arrow keys lead on from there
+  const rows = [...$("tree").querySelectorAll("summary, button")];
+  row ??= rows.find((el) => el.tabIndex === 0 && el.checkVisibility()) ?? rows[0];
+  for (const el of rows) if ((el.tabIndex === 0) !== (el === row)) el.tabIndex = el === row ? 0 : -1;
+}
+$("tree").addEventListener("focusin", ({ target }) => stop(target));
 
 function entry({ name, kind }, path) {
   if (kind === "folder") {
     const inside = h("div"), el = h("details", { path }, h("summary", {}, icon("more"), visible(name)), inside);
-    el.ontoggle = () => { if (el.open) list(inside, path); };
+    el.ontoggle = () => { stop(); if (el.open) list(inside, path); };
     return el;
   }
   if (kind === "file") return h("button", { type: "button", className: "file", path, onclick: () => open(place(), path) }, visible(name));
@@ -149,17 +161,24 @@ async function open(where, path) {
   bring(id);
 }
 
+const called = ({ path, where }) => {  // an agent's copy has the same name as the human's own file
+  const owner = where.agent_id && state.agents.find((a) => a.id === where.agent_id);
+  return `${path.split("/").at(-1)}${owner ? ` (${owner.name})` : ""}`;
+};
+
 function bring(id) {
+  put(wrong.code, "");
   front.set(state.room, id);
   renderTabs();
+  $("tabs").querySelector("[aria-current=true]")?.parentElement.scrollIntoView({ block: "nearest", inline: "nearest" });
   ahead()?.focus();
   if (ahead()) check(ahead());
 }
 
 function renderTabs() {
   const all = [...files.values()].filter((f) => f.where.room_id === state.room), one = ahead();
-  sync($("tabs"), all, ({ id, path }) => {
-    const name = path.split("/").at(-1), el = h("div", { className: "tab" }, h("button", { type: "button", title: path, onclick: () => bring(id) }, visible(name)),
+  sync($("tabs"), all, ({ id, path, where }) => {
+    const name = called({ path, where }), el = h("div", { className: "tab" }, h("button", { type: "button", title: path, onclick: () => bring(id) }, visible(name)),
       h("button", { type: "button", className: "close", title: "Close", ariaLabel: `Close ${name}`, onclick: () => close(files.get(id)) }, icon("no")));
     return el;
   }, (el, file) => {
@@ -168,7 +187,7 @@ function renderTabs() {
     el.firstChild.ariaDescription = file.unsaved ? "not saved" : null;
   });
   for (const file of files.values()) file.host.hidden = file !== one;
-  $("no-file").hidden = Boolean(one);
+  $("no-file").hidden = Boolean(one) || !state.room;
   $("crumbs").hidden = !one;
   if (one) {
     put($("crumb"), one.path.replaceAll("/", " / "));
@@ -228,7 +247,7 @@ $("keep").onclick = async () => {
 };
 
 function close(file) {
-  if (!file.unsaved || confirm(`Close ${file.path} without saving it?`)) drop(file);
+  if (!file.unsaved || confirm(`Close ${called(file)} without saving it?`)) drop(file);
 }
 
 function drop(file) {
@@ -245,10 +264,11 @@ function lookAgain() {  // at the disk: agents and terminals change it, and the 
   if (soon) return;
   soon = true;
   setTimeout(async () => {
-    soon = false;
-    if (document.hidden || !connected || !state.room || !$("bar").checkVisibility()) return;
-    await list($("tree"), "", quiet);
-    if (ahead()) await check(ahead());
+    if (!document.hidden && connected && state.room && $("bar").checkVisibility()) {
+      await list($("tree"), "", quiet);
+      if (ahead()) await check(ahead());
+    }
+    soon = false;  // only now: a folder that does not answer must not take every connection that the browser has, and an Allow with them
   }, 2000);
 }
 addEventListener("focus", lookAgain);
@@ -257,7 +277,7 @@ addEventListener("focus", lookAgain);
 
 const KEEP = 1 << 18;  // characters that wait to be drawn. More than that, and the oldest are left out
 const terms = new Map(), facing = new Map();  // number -> a terminal; room -> the number of the one in view
-const inFront = () => terms.get(facing.get(state.room));
+const inFront = () => terms.get(facing.get(state?.room));  // the stream can be faster than the first state
 let opening = 0;
 
 // The content policy refuses a <style>. This takes its place in xterm.js (design/xterm/vendor.py): the same rules in a constructed style sheet.
@@ -304,8 +324,9 @@ function build(one) {  // only once it is in view: before that it has no size
   one.host = h("div", { className: "screen" });
   $("screens").append(one.host);
   const css = getComputedStyle(low);
-  const screen = one.screen = new Terminal({
+  const screen = one.screen = new Terminal({  // shortcut: a screen reader gets none of what it prints. screenReaderMode loses letters like ü; try it with a new xterm.js
     fontFamily: css.getPropertyValue("--mono"), fontSize: 12.5, lineHeight: 1.2, scrollback: 5000, cursorBlink: !matchMedia("(prefers-reduced-motion: reduce)").matches,
+    minimumContrastRatio: 4.5,
     linkHandler: { activate() {} },  // else a link that a program prints opens a window
     theme: { background: css.backgroundColor, foreground: css.color, cursor: css.color, selectionBackground: "#264f78" },
   });
@@ -332,7 +353,7 @@ async function send(one) {  // one request at a time: of two, the later one coul
   while (one.typed || one.size) {
     const { typed, size } = one;
     Object.assign(one, { typed: "", size: null });
-    if (size) await act("resize_terminal", { terminal_id: one.id, rows: size.rows, cols: size.cols }, wrong.term);
+    if (size) await act("resize_terminal", { terminal_id: one.id, rows: size.rows, cols: size.cols }, quiet);  // a line about it would change the size again
     if (typed) await act("type_terminal", { terminal_id: one.id, text: typed }, wrong.term);
   }
   one.sending = false;
@@ -384,6 +405,7 @@ function renderTerminals() {
     h("button", { type: "button", onclick: () => { facing.set(state.room, id); wanted = id; renderTerminals(); } }, `Terminal ${id}`),
     h("button", { type: "button", className: "close", title: "End this terminal", ariaLabel: `End terminal ${id}`, onclick: () => act("close_terminal", { terminal_id: id }, wrong.term) }, icon("no"))),
   (el, { id }) => { el.firstChild.ariaCurrent = id === one?.id ? "true" : null; });
+  if (one && one.id === wanted) $("terms").querySelector("[aria-current=true]").parentElement.scrollIntoView({ block: "nearest", inline: "nearest" });
   $("no-term").hidden = Boolean(one) || !state.room;
   $("add-term").hidden = !one;
   put($("term-ended"), ended ? "This shell has ended." : "");

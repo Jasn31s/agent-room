@@ -59,6 +59,8 @@ header { min-height: 40px; padding: 8px 16px; border-bottom: 1px solid var(--lin
 .strip-head h3 { font-size: 14px; }
 .strip-head > .waited { color: var(--wait); font: 12px/20px var(--mono); }
 .strip .input dd.main { font: 500 13px/20px var(--mono); }
+.choice { justify-content: flex-end; }  /* where there is no room for one row, Allow stays beside Deny */
+.choice > :is(label, .plain) { margin-right: auto; }
 .choice button, .choice select { height: 34px; }
 .box { padding: 11px 12px 10px 14px; }
 #text { font-size: 14px; line-height: 22px; }
@@ -95,7 +97,9 @@ header { min-height: 40px; padding: 8px 16px; border-bottom: 1px solid var(--lin
   #views label:has(:checked) { background: var(--sel); color: var(--ink); font-weight: 600; }
   #views label:has(:focus-visible) { outline: 2px solid var(--accent); }
   #views input { position: absolute; opacity: 0; }
+  .codes #views { height: 35px; background: var(--side); }  /* the tabs go under it */
   header, #tabs { padding-right: 124px; }
+  #tabs { scroll-padding-right: 124px; }
 }
 
 /* ---- the files */
@@ -135,6 +139,7 @@ header { min-height: 40px; padding: 8px 16px; border-bottom: 1px solid var(--lin
 /* ---- the terminals */
 #term { position: relative; min-width: 0; border-left: 1px solid var(--line); border-top: 1px solid var(--line); background: var(--bg); color: var(--ink); overflow: hidden; }
 #term-head { flex: none; display: flex; align-items: center; gap: 8px; height: 29px; padding: 0 6px 0 14px; font-size: 12px; color: var(--faint); }
+#term-head > :not(#terms) { flex: none; }
 #term-head h2 { font-size: 12px; line-height: 20px; font-weight: 500; color: var(--dim); }
 #terms { height: 100%; }
 #terms .tab { border: 0; }

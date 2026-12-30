@@ -25,6 +25,15 @@ ROOM_INSTRUCTIONS = (
     "with claim, why, evidence, assumptions and ask. If your folder has a CLAUDE.md or an AGENTS.md, read it "
     "before you start: it holds the project's rules."
 )
+LEAD = (
+    " You lead this room. When the work splits into parts that can be done side by side, add agents with the tool add_agents of the "
+    "MCP server `room` (mcp__room__add_agents), as many as the parts need and no more. Give each its own part with send_message, say "
+    "what it has to hand back, and look at that yourself before you tell the human that the work is done."
+)
+
+
+def instructions(lead):
+    return ROOM_INSTRUCTIONS + (LEAD if lead else "")
 
 
 def _caller(hub: Hub, ctx: Context):
@@ -76,6 +85,14 @@ def build_app(hub: Hub):
         with _answering("request_verification"):
             a = _caller(hub, ctx)
             return await hub.verify(a["room_id"], ref, a["id"])
+
+    @room.tool()
+    async def add_agents(name: str, ctx: Context, count: int = 1) -> dict:
+        """Only for an agent that the human made the lead of this room: add agents like yourself, with the same model, thinking level and
+        permissions. With a count above 1 they are called name-1, name-2 and so on. They start by themselves; what you send them with
+        send_message waits until then. Returns their names."""
+        with _answering("add_agents"):
+            return {"added": hub.add_agents(_caller(hub, ctx)["id"], name, count)}
 
     gate = MCPServer("gate")
 

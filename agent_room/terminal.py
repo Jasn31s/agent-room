@@ -16,7 +16,7 @@ KEEP = 1 << 18                # characters of what it printed that are kept, for
 CHUNK, PAUSE = 1 << 16, 0.02  # bytes taken at a time, and seconds until the next. A program that prints more waits, and not the hub
 TYPED = 1 << 20               # bytes, typed or pasted, that wait for the program to read them
 GRACE = 1                     # second for the shell to save its history once the terminal is closed
-PASSED_ON = ("HOME", "USER", "LOGNAME", "TMPDIR", "SSH_AUTH_SOCK", "LANG", "LC_ALL", "LC_CTYPE")
+PASSED_ON = ("HOME", "USER", "LOGNAME", "TMPDIR", "SSH_AUTH_SOCK", "LANG", "LC_ALL")  # not LC_CTYPE: Python sets that itself
 # In the new session: the pty becomes its terminal, and the login shell takes this process's place. Python ignores two signals, and
 # the shell would go on ignoring them.
 BEGIN = """import fcntl, os, signal, sys, termios
@@ -46,7 +46,8 @@ class Terminal:
         self.unsent, self.decoder = b"", codecs.getincrementaldecoder("utf-8")("replace")
         self.master, self.slave = os.openpty()  # both are held, so that nothing is lost while no program has it open
         os.set_blocking(self.master, False)
-        os.fchmod(self.slave, 0)  # nobody can open it by its name: there an agent could read what the human types, and reading is not asked for
+        os.fchmod(self.slave, 0)  # nobody can open it by its name: there an agent could read what the human types, and reading is not asked for.
+        # shortcut: a program that tries all the time can be faster than this line; the kernel would have to make the pty closed
         self.resize(rows, cols)
 
     async def run(self, folder):
@@ -88,9 +89,9 @@ class Terminal:
 
     def _take(self, most):
         data = b""
-        with suppress(BlockingIOError):
-            while len(data) < most:
-                data += os.read(self.master, CHUNK)
+        with suppress(OSError):  # there is no more for now
+            while len(data) < most and (more := os.read(self.master, CHUNK)):  # nothing: on a Mac, once the shell has exited
+                data += more
         self._print(self.decoder.decode(data))
 
     def _print(self, text):
@@ -114,12 +115,17 @@ class Terminal:
         self._write()
 
     def _write(self):
-        with suppress(BlockingIOError):
+        try:
             self.unsent = self.unsent[os.write(self.master, self.unsent):]
+        except BlockingIOError:
+            pass
+        except OSError:  # on a Mac, once the shell has exited: nobody reads this any more
+            self.unsent = b""
         if self.unsent:
             self.loop.add_writer(self.master, self._write)
         else:
             self.loop.remove_writer(self.master)
 
     def resize(self, rows, cols):
-        termios.tcsetwinsize(self.master, (rows, cols))
+        with suppress(termios.error):  # as above
+            termios.tcsetwinsize(self.master, (rows, cols))

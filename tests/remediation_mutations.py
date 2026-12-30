@@ -394,7 +394,7 @@ CASES = [
     # --- M2: each forbidden value
     ("FCa", "adapters.claude", '"--verbose", "--replay-user-messages",', '"--verbose", "--replay-user-messages", "--dangerously-skip-permissions",'),
     ("FCb", "adapters.claude", '"workspace": "acceptEdits"}', '"workspace": "bypassPermissions"}'),
-    ("FCc", "adapters.claude", '"--append-system-prompt", ROOM_INSTRUCTIONS]', '"--append-system-prompt", ROOM_INSTRUCTIONS, "--bare"]'),
+    ("FCc", "adapters.claude", '"--append-system-prompt", instructions(self.choice.get("lead"))]', '"--append-system-prompt", instructions(self.choice.get("lead")), "--bare"]'),
     ("FXa", "adapters.codex", 'policy = {"cwd": self.cwd, "approvalPolicy": "on-request",', 'policy = {"cwd": self.cwd, "approvalPolicy": "never",'),
     ("FXb", "adapters.codex", '"workspace": "workspace-write"}', '"workspace": "danger-full-access"}'),
     ("FXc", "adapters.codex", 'self.rpc.call("turn/interrupt",', 'self.rpc.call("thread/shellCommand",'),

@@ -414,6 +414,46 @@ class Terminals(Case):
         self.assertEqual((await self.tab.state())["terminals"], [])
         await self.refused("has ended", "close_terminal", terminal_id=t)
 
+    async def test_a_folder_that_does_not_answer_holds_up_no_agent(self):
+        """Such as one on a network that is gone. What stops agents and terminals has threads of its own."""
+        answer = threading.Event()
+        with mock.patch.object(files, "look", lambda *_: answer.wait(20)):
+            asked = [asyncio.create_task(self.tab.post("list_folder", room_id=self.room)) for _ in range(40)]
+            await asyncio.sleep(0.5)
+            try:
+                await asyncio.wait_for(asyncio.to_thread(int), 3)
+                t = await asyncio.wait_for(self.open(), 5)
+                await asyncio.wait_for(self.tab.do("close_terminal", terminal_id=t), 5)
+            finally:
+                answer.set()
+            await asyncio.gather(*asked)
+
+    async def test_as_on_a_mac_where_a_pty_reads_as_empty_once_its_shell_has_exited(self):
+        t, other = await self.open(), await self.open()
+        master, read, write, empty = self.hub.terminals[t].master, os.read, os.write, []
+
+        def like_a_mac(fd, most):
+            try:
+                return read(fd, most)
+            except BlockingIOError:
+                if fd != master or "\nbye\r\n" not in self.hub.terminals[t].kept:
+                    raise
+                self.assertLess(len(empty), 1000, "it reads for ever")
+                empty.append(fd)
+                return b""
+
+        def refuse(fd, data):
+            if fd == master and empty:
+                raise OSError(5, "Input/output error")
+            return write(fd, data)
+
+        with mock.patch.object(os, "read", like_a_mac), mock.patch.object(os, "write", refuse):
+            await self.tab.do("type_terminal", terminal_id=t, text="echo by''e; exit 4\r")
+            await until(lambda: self.hub.terminals[t].code == 4)
+            self.assertTrue(empty)
+        self.assertIn("\nbye\r\n", self.tab.printed[t])
+        await self.run_(other, "echo st''ill", "still")
+
     async def test_closing_it_ends_what_it_has_started(self):
         t, _, ours = await self.busy()
         before = len(os.listdir("/dev/fd"))
@@ -597,6 +637,7 @@ class Page(Repository, UiCase):
         await self.file("a.txt", None)
         await self.text("bob's")
         await expect(page.locator("#owner")).to_have_text("bob's copy")
+        await expect(page.locator("#tabs [aria-current=true]")).to_have_text("a.txt (bob)")  # the human's own can be open beside it
 
     async def test_a_terminal_runs_what_the_human_types_and_is_there_after_a_reload(self):
         page = self.page
@@ -663,6 +704,11 @@ class Page(Repository, UiCase):
         await page.set_viewport_size({"width": 1024, "height": 700})
         agent_id = await self.launch("bob", "codex")
         await expect(page.locator("#code")).to_be_hidden()
+        await page.keyboard.press("Control+`")
+        await self.press(page, "Open a terminal")
+        await self.printed("^> *$")
+        await page.keyboard.press("Control+`")  # no file is open: the only way out leads to the chat
+        await expect(page.get_by_label("Message", exact=True)).to_be_focused()
         await self.file("a.txt", None)
         await expect(page.locator("main")).to_be_hidden()
         _, rid = await self.ask(agent_id, "commandExecution", command="make")
@@ -677,6 +723,34 @@ class Page(Repository, UiCase):
             await page.set_viewport_size({"width": width, "height": height})
             self.assertEqual(await page.evaluate("[document.documentElement.scrollWidth, document.querySelector('#live').scrollWidth]"), [width, width])
         await expect(page.locator("#files")).to_be_hidden()  # the page is one column there
+
+    async def test_a_terminal_that_has_ended_keeps_quiet(self):
+        asked = []
+        await self.terminal()
+        await self.page.keyboard.type("exit\n")
+        await self.seen(self.page.locator("#term-ended"), "This shell has ended.")
+        self.page.on("request", lambda request: asked.append(request.url))
+        await self.page.keyboard.type("x")  # the line about it makes the pane smaller
+        await self.seen(self.page.locator("#term-error"), "that terminal has ended")
+        await asyncio.sleep(1)
+        self.assertLess(len([url for url in asked if url.endswith("_terminal")]), 5)
+        await self.seen(self.page.locator("#term-error"), "that terminal has ended")
+
+    async def test_many_files_are_one_stop_for_tab_and_the_one_opened_has_its_tab_in_view(self):
+        for n in range(20):
+            (self.disk.parent / f"module_number_{n}.js").write_text(f"{n}\n")
+        await self.page.locator("#tree summary", has_text="src").click()
+        for n in range(20):
+            await self.page.locator("#tree button", has_text=f"module_number_{n}.js").click()
+            await self.text(f"{n}")
+        await expect(self.page.locator("#tabs [aria-current=true]")).to_be_in_viewport(ratio=1)
+        await self.page.get_by_label("Whose files").focus()
+        await self.press_keys("Tab", "Tab", "Tab")
+        self.assertFalse(await self.page.evaluate("document.activeElement.closest('#tree') !== null"))
+
+    async def press_keys(self, *keys):
+        for key in keys:
+            await self.page.keyboard.press(key)
 
     async def test_the_other_looks_have_no_panes_and_do_not_load_them(self):
         asked = []

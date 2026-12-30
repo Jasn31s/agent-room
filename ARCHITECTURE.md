@@ -742,6 +742,10 @@ test_runs(id, room_id, requested_by_agent_id,    -- NULL = the human
 events(id, agent_id, type, payload_json, created_at)   -- sanitized adapter events
 ```
 
+**Two things are in files beside the database,** because its schema is fixed: `look`, the page's look, and `choices`, what the human chose for an
+agent when it was added (`model`, `effort`, `lead`), by the agent's number. The adapters pass a model and a level on as `--model` and `--effort`, or
+in `thread/start`; without them the program decides, and with it how hard it thinks. What is damaged in either file counts as not chosen.
+
 **A row is referred to by its number.** SQLite would take the text `'1'` for agent 1 where the
 hub's own registries of live launches would not, and the two halves of one operation would then
 disagree (a running agent's account released, a stop reported that stopped nothing). So every
@@ -946,7 +950,7 @@ cannot be confirmed is not one. The call itself is then judged by the broker's
 policy (§9), whoever makes it. An agent is told why a call was refused in the hub's own words; an
 unexpected failure is reported to it only as `internal error`.
 
-**Tools.** Four. None waits for the human or for a run (`request_verification` waits for a look at the repository):
+**Tools.** Five. None waits for the human or for a run (`request_verification` waits for a look at the repository):
 
 | Tool | Arguments | Effect |
 |---|---|---|
@@ -954,6 +958,7 @@ unexpected failure is reported to it only as `internal error`.
 | `read_messages` | `include_reasoning?` | Returns room members with their state, the caller's queued messages (marking them delivered), and optionally peers' recent reasoning. |
 | `share_reasoning` | `claim`, `why`, `evidence?`, `assumptions?`, `ask?` | Stores a structured `reasoning` record, source `self` (§5). |
 | `request_verification` | `ref?` | Asks the hub to test a commit (§10.1): the one the agent's worktree is on, or a branch or commit it names. Returns the run's id and commit; the result arrives as a `test` message. Spawned agents only. |
+| `add_agents` | `name`, `count?` | For a lead only, which is an agent that the human ticked as one: adds up to 10 agents to its room. They get the lead's provider, account, model, thinking level and permission mode, are no leads themselves, and start by themselves. A lead adds none that would bring the room above 12 running agents. |
 
 No room tool blocks. Tool-call time limits differ widely (Codex 60 seconds by default,
 Antigravity 180, Claude Code five minutes without a word), and Claude Code can move a slow MCP call to the
@@ -1216,7 +1221,9 @@ is typed, not what is printed. A shell starts only when the human opens one.
   can write, runs what they wrote; so does a prompt that asks git, in a folder whose `.git` they could change. A terminal therefore begins in
   the project's folder, never in an agent's worktree. In a room without git the two are the same folder.
 - **Its pty cannot be opened by name** (mode 0). A process of the same user could otherwise read there what is typed, and no mode asks for
-  reading. A command that the human has allowed to run without a sandbox can undo that (threat model, below).
+  reading. A command that the human has allowed to run without a sandbox can undo that (threat model, below), and one that tries all the time
+  can be faster than the hub, which closes a pty only once it is there. A program that opens the terminal by its name cannot either, such as
+  the question of `gpg` for a passphrase: `chmod u+rw $(tty)` typed there opens it, and gives up this protection.
 - **It ends with all of its session,** as a run does (§10.1): when the shell exits, when it is closed, and when the hub ends, however that
   came about. Closing hangs up first and gives the shell a second to save its history. What leaves the session on purpose stays, such as a
   `tmux` server. A reload of the page ends nothing: the hub keeps the last 262,144 characters, in memory only.
@@ -1323,7 +1330,7 @@ hub-run result.
 Fake CLIs are selected through the profile's `binary_path`, the same field production uses, so
 tiers 1 and 2 exercise production code only.
 
-**What runs today.** Twenty suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
+**What runs today.** Twenty-one suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
 and one test that starts the real Claude Code and Codex, offline and with made-up logins:
 
 | Command (after `uv run --locked python -m`) | What it is |
@@ -1348,6 +1355,7 @@ and one test that starts the real Claude Code and Codex, offline and with made-u
 | `unittest tests.m5_live` | M5: `doctor` and the switch for the real programs, with simulated ones in their place |
 | `unittest tests.mac_app` | the Mac app: the hub as the app starts it, and the app's window |
 | `unittest tests.developer` | the human's own files and terminals (§9), over the page's API and with the Developer look in a headless Chromium |
+| `unittest tests.team` | several agents at once, their model and thinking level, and a lead that adds agents (§8) |
 | `tests.mac_app_packed` | the finished app from its `.dmg`, used through macOS's accessibility. On a Mac only; the workflow `mac-app.yml` runs it on one of GitHub's |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |

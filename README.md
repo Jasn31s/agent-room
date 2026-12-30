@@ -58,6 +58,10 @@ and terminals: they are yours, no agent can use them, and nobody asks before a c
 you edit it, the page asks which one to keep. In a window narrower than 1200 pixels, Chat and Code at the top right switch between the two. Enter sends a message, and an agent that is working
 reads it at its next step. ⌘ Enter sends it for later: the agent reads it when it has finished its turn. Shift Enter begins a new line.
 
+The + beside "In this room" adds agents, up to ten at once. They are all the same: one program, one model, one thinking level and the same
+permissions. With Auto thinking on, no level is set and the model decides how hard to think. An agent that you tick as Lead can add more agents
+like itself whenever its work splits up, without asking you, until twelve are running in the room.
+
 The window that opens can't start an agent yet, whatever its page says about accounts, because the real programs are off. To see it at
 work, choose Open Demo Room in the File menu.
 
@@ -217,6 +221,10 @@ uv run --locked --group ui python -m unittest -v tests.developer
 ```
 
 ```bash
+uv run --locked --group ui python -m unittest -v tests.team
+```
+
+```bash
 uv run --locked python -m tests.superseded
 ```
 
@@ -253,7 +261,7 @@ kept exactly as they were written. The third, fifth and seventh cover what the t
 changed beyond those. The eighth covers F1 of the functional verification (M1_FOLLOWUP.md). The
 four M2 suites cover the live-connection gate, the CLI process and JSON-RPC client, each adapter
 against its simulated CLI, and the hub end to end with simulated Claude and Codex (M2_IMPLEMENTATION.md).
-`tests.m3_ui`, `tests.m4_ui`, `tests.m5_live`, `tests.mac_app` and `tests.developer` drive the page in a headless Chromium. They and `tests.mac_app_packed` are the only suites that need the `ui` group, and
+`tests.m3_ui`, `tests.m4_ui`, `tests.m5_live`, `tests.mac_app`, `tests.developer` and `tests.team` drive the page in a headless Chromium. They and `tests.mac_app_packed` are the only suites that need the `ui` group, and
 Playwright's browser once: `uv run --locked --group ui playwright install chromium`.
 `tests.m4_verify` and `tests.m4_ui` need `git`, and use only repositories that they make in temporary folders.
 

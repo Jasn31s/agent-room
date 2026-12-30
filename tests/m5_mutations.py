@@ -27,7 +27,7 @@ CLOSED = 'closed = self.run.parents[1], self.config_dir or self.run / "config"'
 GIT = '_git_dirs(self.repository)[1] if self.repository else here / ".git"'
 UNASKED = '*(f"Edit(/{_literal(here)}/**/.claude/{name})" for name in UNASKED), '
 WORKSPACE = 'if mode == "workspace":\n        s["sandbox"]'
-BRIEFING = '"--append-system-prompt", ROOM_INSTRUCTIONS]'
+BRIEFING = '"--append-system-prompt", instructions(self.choice.get("lead"))]'
 CHECK = 'if message.get("permissionMode") != REPORTED[PERMISSION_MODE[self.mode]]:'
 STATE = 'message.get("state") in ("queued", "started")'
 RUNNING = 'await self.emit({"type": "state", "state": "running"})'
@@ -328,8 +328,8 @@ CASES = [
     ("C6g", "adapters.claude", "**MCP[name]}", '**(MCP[name] if name == "gate" or mode == "strict" else {})}'),
     ("C6h", "adapters.claude", BRIEFING, f"*(({BRIEFING[:-1]}) if not resume_id else ())]"),
     ("C6i", "adapters.claude", BRIEFING, BRIEFING[:-1] + '.split(" If your folder")[0]]'),
-    ("C6j", "adapters.codex", '"developerInstructions": ROOM_INSTRUCTIONS,', '**({"developerInstructions": ROOM_INSTRUCTIONS} if not resume_id else {}),'),
-    ("C6k", "adapters.codex", '"developerInstructions": ROOM_INSTRUCTIONS,', '"developerInstructions": ROOM_INSTRUCTIONS.split(" If your folder")[0],'),
+    ("C6j", "adapters.codex", '"developerInstructions": instructions(self.choice.get("lead")),', '**({"developerInstructions": instructions(False)} if not resume_id else {}),'),
+    ("C6k", "adapters.codex", '"developerInstructions": instructions(self.choice.get("lead")),', '"developerInstructions": instructions(False).split(" If your folder")[0],'),
     ("C6l", "adapters.claude", "**MCP[name]}", '**(MCP[name] if name == "gate" or self.config_dir else {})}'),
     ("C7a", "adapters.claude", '"env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}', '"env": {}'),
     ("C7b", "adapters.codex", '"goals": False,', ""),

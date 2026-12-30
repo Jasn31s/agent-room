@@ -14,7 +14,7 @@ from pathlib import Path
 
 from ..hub import ACTIONS
 from ..sanitize import persistable
-from ..server import ROOM_INSTRUCTIONS
+from ..server import instructions
 from ..verify import _git_dirs
 from . import GONE, child_env, command, loopback
 from .process import Child, NotRunning
@@ -80,8 +80,9 @@ class ClaudeAdapter:
     START_TIMEOUT = 60.0  # seconds for the answers to the start check: with some logins the first took 33 without a network
     ACK_TIMEOUT = 30.0    # seconds until the CLI has a message in its queue
 
-    def __init__(self, binary, run, config_dir, cwd, repository, live=False):
-        """`repository`: the project's folder if its agents work in git worktrees, else None."""
+    def __init__(self, binary, run, config_dir, cwd, repository, live=False, choice={}):
+        """`repository`: the project's folder if its agents work in git worktrees, else None. `choice`: as in Hub.choices."""
+        self.choice = choice
         self.binary, self.run, self.config_dir, self.cwd, self.repository, self.live = binary, run, config_dir, cwd, repository, live
         self.child = None
         self.asked, self.sent, self.tool_uses, self.tasks = {}, {}, {}, set()
@@ -106,7 +107,8 @@ class ClaudeAdapter:
                 "--mcp-config", str(mcp), "--permission-prompt-tool", "mcp__gate__permission_prompt",
                 "--permission-mode", PERMISSION_MODE[mode], "--settings", json.dumps(settings(mode, closed, here, str(git))),
                 "--setting-sources", "user",  # the project's own files start nothing and allow nothing
-                "--tools", tools(mode), "--append-system-prompt", ROOM_INSTRUCTIONS]
+                *(part for what in ("model", "effort") if what in self.choice for part in (f"--{what}", self.choice[what])),
+                "--tools", tools(mode), "--append-system-prompt", instructions(self.choice.get("lead"))]
         self.child = Child(argv, child_env("claude", self.run, self.config_dir, token, self.live), self.cwd, self._message, self._exited)
         await self.child.start()
         version = now = gate = None

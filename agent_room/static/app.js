@@ -197,6 +197,11 @@ const MODE = {  // in a few words, and in full
   "strict": ["asks before changes", "Asks before anything that could change something. Reads this project without asking. Codex can also read your files outside it without asking."],
   "workspace": ["edits files in this project", "Edits files and runs commands in this project without asking. Asks before it changes your files outside the project, and before a command goes online. Can read your files outside the project without asking."],
 };
+const MODELS = {  // what the dialog offers besides the program's own choice. shortcut: written down here; ask the programs when a list goes out of date
+  claude: { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" },
+  codex: { "gpt-6.3-astra": "GPT-6.3-Astra", "gpt-6.2-sol": "GPT-6.2-Sol", "gpt-6.2-astra": "GPT-6.2-Astra", "gpt-6.1-sol": "GPT-6.1-Sol", "gpt-6.1-terra": "GPT-6.1 Terra" },
+};
+const THINKING = { low: "low", medium: "medium", high: "high", xhigh: "very high", max: "the highest" };
 const WANTS = {  // what a request is for: on the request, beside the agent, and in the conversation
   command: ["run this", "run a command", "run"],
   file_change: ["change this file", "change a file", "change"],
@@ -306,6 +311,8 @@ function workplace(a) {
   return here().repository ? "Gets a branch of its own when it first starts." : "Shares the project folder with you and with the others here.";
 }
 
+const brain = (a) => [a.model && `Model: ${MODELS[a.provider]?.[a.model] ?? a.model}.`, a.effort && `Thinking: ${THINKING[a.effort]}.`, a.lead && "Can add more agents like itself."].filter(Boolean).join(" ");
+
 let opened = null;  // the one agent whose row is open
 
 function renderAgents() {
@@ -327,7 +334,7 @@ function makeAgent(a) {
     face(a.seat), h("span", {}, h("span", { className: "top" }, h("span", {}, a.name), h("span", { className: "state" })), h("span", { className: "second" }, h("span", { className: "on" }, PROVIDER[a.provider]), " ", h("span", { className: "doing" }))));
   const about = `${PROVIDER[a.provider]}, ${a.profile} account.${a.kind === "attached" ? "" : ` ${MODE[a.mode][1]}`}`;
   const el = h("li", { className: `agent ${a.kind}`, ariaLabel: `Agent ${a.name}` }, row,
-    h("div", { className: "more" }, h("p", {}, about), h("p", { className: "workplace" }), h("div", { className: "buttons" }, ...Object.values(buttons))), error);
+    h("div", { className: "more" }, h("p", {}, about), brain(a) && h("p", {}, brain(a)), h("p", { className: "workplace" }), h("div", { className: "buttons" }, ...Object.values(buttons))), error);
   el.buttons = buttons;
   return el;
 }
@@ -394,7 +401,7 @@ function renderForms() {
 }
 
 function renderNewAgent() {  // what the form would make, as it is filled in
-  const { account, kind, mode, name } = agentForm.elements, programs = [...account].filter((el) => el.value);
+  const { account, kind, mode, name, count, model, auto } = agentForm.elements, programs = [...account].filter((el) => el.value);
   if (!account.value && programs.length) (programs.find((el) => el.value.startsWith("codex/")) ?? programs[0]).checked = true;
   agentForm.querySelector(".solid").disabled = !account.value;  // no account is approved yet
   const provider = account.value.split("/")[0] || "codex", called = name.value.trim() || "tester";
@@ -402,7 +409,18 @@ function renderNewAgent() {  // what the form would make, as it is filled in
   if (provider !== "codex") kind.checked = false;
   $("modes").hidden = kind.checked;
   $("attached-help").hidden = !kind.checked;
-  put($("new-line"), kind.checked ? `${called} is a Codex Desktop session that you open.` : `${called} runs on ${PROVIDER[provider]} and ${MODE[mode.value][0]}.`);
+  for (const el of [count.parentElement, $("begin")]) el.hidden = kind.checked;
+  $("brain").hidden = kind.checked || !MODELS[provider];
+  if (model.dataset.provider !== provider) {
+    model.dataset.provider = provider;
+    model.replaceChildren(h("option", { value: "" }, "Default"), ...Object.entries(MODELS[provider] ?? {}).map(([value, text]) => h("option", { value }, text)));
+  }
+  $("effort").hidden = auto.checked;
+  const many = !kind.checked && count.valueAsNumber > 1;
+  agentForm.dataset.action = kind.checked ? "create_agent" : "create_agents";
+  put(agentForm.querySelector(".solid"), many ? "Add agents" : "Add agent");
+  put($("new-line"), kind.checked ? `${called} is a Codex Desktop session that you open.`
+    : many ? `${called}-1, ${called}-2${count.value > 2 ? " and so on" : ""}: all the same, on ${PROVIDER[provider]}. Each ${MODE[mode.value][0]}.` : `${called} runs on ${PROVIDER[provider]} and ${MODE[mode.value][0]}.`);
   if (!$("new-face").firstChild) $("new-face").append(face(0));
   redraw($("new-face").firstChild, state.agents.length, "idle");  // the one it will be
 }
@@ -410,8 +428,11 @@ function renderNewAgent() {  // what the form would make, as it is filled in
 for (const el of $("modes").querySelectorAll("label")) el.querySelector("span").append(MODE[el.querySelector("input").value][1]);
 agentForm.oninput = renderNewAgent;
 
+const onto = (account) => ({ room_id: state.room, provider: account.split("/")[0], profile_name: account.split("/")[1] });
 const GIVEN = {  // what each form gives its action
-  create_agent: ({ account, ...rest }) => ({ kind: "spawned", ...rest, room_id: state.room, provider: account.split("/")[0], profile_name: account.split("/")[1] }),
+  create_agent: ({ account, name, kind }) => ({ name, kind, ...onto(account) }),
+  create_agents: ({ account, name, count, mode, model, effort, auto, lead }) => ({ name, mode, count: Number(count), ...onto(account),
+    ...MODELS[account.split("/")[0]] && { model: model || null, effort: auto ? null : effort, lead: Boolean(lead) } }),
   create_room: ({ name, project_path, auto_turn_budget }) => ({ name, project_path, auto_turn_budget: Number(auto_turn_budget) }),
   add_profile: (given) => given,
   set_commands: (given) => ({ ...given, room_id: Number(commands.dataset.room) }),  // a room just made may not be on the page yet
@@ -422,6 +443,11 @@ const THEN = {
     $("new-agent").close();
     renderNewAgent();
     if (token) showToken(token);
+  },
+  create_agents: (ids, { begin }) => {
+    $("new-agent").close();
+    renderNewAgent();
+    if (begin) for (const agent_id of ids) act("start_agent", { agent_id }, h("p"));  // why one did not start is in its row
   },
   create_room: async (room_id, { setup_command, test_command }) => {
     $("new-room").close();

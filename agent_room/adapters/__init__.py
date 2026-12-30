@@ -106,6 +106,8 @@ def adapter_for(hub, agent):
     module, name = CLASSES[agent["provider"]]
     adapter = getattr(importlib.import_module(f"{__name__}.{module}"), name)
     more = {"repository": project if repository else None} if name == "ClaudeAdapter" else {}
+    if name != "AcpAdapter":
+        more["choice"] = hub.choices.get(agent["id"], {})
     if live:
         more["live"] = True
     return adapter(binary=binary, run=run, config_dir=config_dir, cwd=cwd, **more)

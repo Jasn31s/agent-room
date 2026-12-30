@@ -273,6 +273,12 @@ dialog form > .error:empty { margin-top: -18px; }
 #programs label:has(:disabled) { opacity: .4; }
 #no-programs { margin-top: 6px; }
 dialog form > .tick { flex-direction: row; align-items: center; margin-top: -8px; }
+#new-agent { padding-bottom: 0; }
+#new-agent .ends { position: sticky; bottom: 0; margin: 0 -26px; padding: 12px 26px 20px; background: var(--up); }  /* in a low window the form scrolls behind its buttons */
+.pair { display: flex; gap: 12px; }
+.pair label { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 6px; }
+.pair .few { flex: 0 0 92px; }
+#brain .tick { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
 .tick input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 :is(#modes, #what) { margin: 0 -8px; }
 :is(#modes, #what) legend { padding-left: 8px; }

@@ -21,7 +21,8 @@ import secrets
 import sqlite3
 import unicodedata
 from collections import defaultdict
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 from functools import partial
 from itertools import count
 from pathlib import Path
@@ -42,8 +43,9 @@ TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}")
 MCP_TOOL = re.compile(r"mcp__[A-Za-z0-9][A-Za-z0-9.:-]*(?:_[A-Za-z0-9.:-]+)*__[A-Za-z0-9][A-Za-z0-9_.:-]*")
 # The room's own tools and the arguments each takes (server.py). ROOM_TEXT are the ones that are text.
 ROOM_ARGS = {"send_message": ("to", "text"), "read_messages": ("include_reasoning",),
-             "share_reasoning": ("claim", "why", "evidence", "assumptions", "ask"), "request_verification": ("ref",)}
-ROOM_TEXT = ("text", "claim", "why", "ask", "ref")
+             "share_reasoning": ("claim", "why", "evidence", "assumptions", "ask"), "request_verification": ("ref",),
+             "add_agents": ("name", "count")}
+ROOM_TEXT = ("text", "claim", "why", "ask", "ref", "name")
 ROOM_TOOLS = tuple(ROOM_ARGS)
 ROOM = frozenset(f"mcp__room__{t}" for t in ROOM_TOOLS)
 DB_NAME = "agent-room.db"
@@ -62,6 +64,10 @@ PEER_REASONING = 5
 PEER_REASONING_CHARS = 2000
 CUT = " …[cut]"
 TERMINALS = 8  # that the human can have open at a time
+MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}")  # it becomes an argument of a program, and must not be read as an option
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # how hard an agent thinks, in words that Claude Code and Codex share
+AT_ONCE = 10  # agents that one press or one call adds
+TEAM = 12     # agents running in a room, above which a lead adds none
 # Where providers keep credentials when a profile uses the default location.
 DEFAULT_DIRS = {"claude": ["~/.claude", "~/.claude.json"], "codex": ["~/.codex"], "antigravity": ["~/.gemini"]}
 # Normalized action types (§9): tool name -> (type, field that holds the subject; None = the whole input).
@@ -237,7 +243,7 @@ def _room_call(tool, args):
             value = value if isinstance(parsed, (str, int, float)) else parsed  # as the MCP SDK reads it
         if name == "to" and isinstance(value, str):
             value = [value]
-        if value is not None and value is not False and (name, value) != ("ref", "HEAD"):  # that is its default
+        if value is not None and value is not False and (name, value) not in (("ref", "HEAD"), ("count", 1)):  # those are defaults
             call[name] = value
     return call
 
@@ -279,6 +285,13 @@ def _rule_subject(tool, subject):
     if problem:
         raise HubError(f"bad rule: {problem}")
     return canonical
+
+
+def _choice(choice):
+    """Whether this is what a human can choose for an agent."""
+    return (isinstance(choice, dict) and choice.keys() <= {"model", "effort", "lead"} and choice.get("lead", True) is True
+            and choice.get("effort", EFFORTS[0]) in EFFORTS
+            and isinstance(model := choice.get("model", "x"), str) and bool(MODEL.fullmatch(model)) and _plain(model))
 
 
 def _typed(config):
@@ -455,6 +468,7 @@ class Hub:
         kept = self.home / "look"     # not in the database: that has one schema, and an existing one must still open
         look = kept.read_text(errors="replace") if kept.is_file() else ""  # a damaged file must not keep the hub from starting
         self.look = look if look in LOOKS else LOOKS[0]
+        self.choices = self._kept_choices()  # agent_id -> what the human chose for it: `model`, `effort`, `lead`
         self.closing = False
         self._closed = None           # the task of the latest close(); a close that could not finish may be retried
         self.launches = {}            # agent_id -> Launch, from before its first await until exit is confirmed
@@ -463,6 +477,7 @@ class Hub:
         self.pending = {}             # permission request id -> Future[(allowed, reason)]
         self._asked = {}              # the same ids -> the call as it was judged, to judge it again when it is decided
         self._withheld = set()        # requests the human allowed but that were not answered so, until that is on record
+        self._disk = ThreadPoolExecutor(4)  # for the human's files. Threads of their own: on a network folder that does not answer they wait for good
         self._bg = set()              # tasks the hub owns: deliveries and exit confirmations
         self._delivering = {}         # Launch -> "look again" flag of its one delivery task
         self._resets = defaultdict(int)  # room_id -> number of human budget resets, to void stale refunds
@@ -740,9 +755,34 @@ class Hub:
             raise HubError("a command must be text, and must not contain a credential")
         self._write("UPDATE rooms SET test_command=?, setup_command=? WHERE id=?", (test_command, setup_command, room_id))
 
-    def create_agent(self, room_id, name, provider, profile_name, mode="strict", kind="spawned"):
-        """Bind an agent to the provider's locked profile, named explicitly. Returns (id, attach token or None)."""
+    def _kept_choices(self):
+        """What is in the file `choices`, less what is not well formed: such an agent runs as if nothing had been chosen, and leads nobody."""
+        try:
+            kept = json.loads((self.home / "choices").read_text())
+            return {int(agent_id): choice for agent_id, choice in kept.items() if _choice(choice)}
+        except (OSError, ValueError, AttributeError, RecursionError):
+            return {}
+
+    def _keep_choice(self, agent_id, choice):
+        """Not in the database, as with `look`. Also when there is nothing to keep: a new database gives an id out again."""
+        choices = {**{n: c for n, c in self.choices.items() if n != agent_id}, **({agent_id: choice} if choice else {})}
+        if choices != self.choices:
+            new = self.home / "choices.new"
+            new.write_text(json.dumps(choices))
+            os.replace(new, self.home / "choices")
+            self.choices = choices
+
+    def create_agent(self, room_id, name, provider, profile_name, mode="strict", kind="spawned", model=None, effort=None, lead=False):
+        """Bind an agent to the provider's locked profile, named explicitly. Returns (id, attach token or None).
+
+        `model` and `effort`: None leaves it to the program, which then decides itself how hard to think. `lead`: it may add others.
+        """
         self._open()
+        choice = {k: v for k, v in (("model", model), ("effort", effort), ("lead", lead)) if v}
+        if not _choice(choice):
+            raise HubError(f"bad model {model!r} / thinking level {effort!r}")
+        if choice and (kind != "spawned" or provider not in ("claude", "codex")):
+            raise HubError("only Claude Code and Codex agents that Agent Room starts take a model or a thinking level, or lead")
         if (not isinstance(name, str) or not NAME.fullmatch(name) or name in ("all", "human", "hub")
                 or not _plain(name) or mode not in MODES or kind not in ("spawned", "attached")):
             raise HubError(f"bad agent {name!r} / mode {mode!r} / kind {kind!r}")
@@ -762,9 +802,45 @@ class Hub:
                 "INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state, attach_token_hash) "
                 "VALUES (?,?,?,?,?,?,?)", (room_id, prof[0], name, kind, mode, "attached" if token else "stopped",
                                            token and _hash(token))).lastrowid
+            self._keep_choice(agent_id, choice)
         if token:
             self._attached[_hash(token)] = agent_id  # in force only once it is stored
         return agent_id, token
+
+    def create_agents(self, room_id, name, provider, profile_name, mode="strict", count=1, model=None, effort=None, lead=False):
+        """Human action: `count` agents that differ in nothing but the name: name-1, name-2 and so on, less what is taken. Returns their ids."""
+        if type(count) is not int or not 1 <= count <= AT_ONCE:
+            raise HubError(f"between 1 and {AT_ONCE} agents can be added at once")
+        names = [name]
+        if count > 1:
+            taken = {n for n, in self.db.execute("SELECT name FROM agents WHERE room_id=?", (room_id,))} if _ref(room_id) else ()
+            names = [n for i in range(1, len(taken) + count + 1) if (n := f"{name}-{i}") not in taken][:count]
+            for one in names:  # the longest is the last: refused before the first is made
+                if not NAME.fullmatch(one):
+                    raise HubError(f"bad agent {one!r}")
+        return [self.create_agent(room_id, one, provider, profile_name, mode, "spawned", model, effort, lead)[0] for one in names]
+
+    def add_agents(self, agent_id, name, count=1):
+        """A lead's own action: more agents like itself, but none that leads. They start by themselves. Returns their names."""
+        self._open()
+        a = self._permit(self.agent(agent_id), "add_agents", {"name": name, "count": count})
+        choice = self.choices.get(agent_id, {})
+        if not choice.get("lead"):
+            raise HubError("only an agent that the human made a lead can add others")
+        active = self.db.execute(f"SELECT COUNT(*) FROM agents WHERE room_id=? AND state IN {ACTIVE}", (a["room_id"],)).fetchone()[0]
+        if type(count) is int and active + count > TEAM:
+            raise HubError(f"{active} agents are running in this room, and a lead can bring it to {TEAM}")
+        ids = self.create_agents(a["room_id"], name, a["provider"], a["profile_name"], a["permission_mode"], count,
+                                 choice.get("model"), choice.get("effort"))
+        names = [self.agent(new)["name"] for new in ids]
+        self._system(a["room_id"], f"{a['name']} added {', '.join(names)}.")
+        for new in ids:
+            self._background(self._start_added(new))
+        return names
+
+    async def _start_added(self, agent_id):
+        with suppress(HubError):  # why is in the agent's row, for the human, and its state is what the lead can read
+            await self.start_agent(agent_id)
 
     def issue_attach_token(self, agent_id):
         """Human action: give an attached agent a new token. Any earlier one stops working. Shown once."""
@@ -1539,10 +1615,11 @@ class Hub:
             if a["room_id"] != room_id or not a["worktree_path"]:
                 raise HubError(f"agent {a['name']} has no folder of its own in this room yet")
             root = str(Path(a["worktree_path"]).parents[2]), *Path(a["worktree_path"]).parts[-3:]  # so that no link leads there
-        if self._touches_protected([f"{os.path.realpath(os.path.join(*root))}/{path}"]):
+        away = partial(asyncio.get_running_loop().run_in_executor, self._disk)
+        if self._touches_protected([f"{await away(os.path.realpath, os.path.join(*root))}/{path}"]):
             raise HubError("this is Agent Room's own folder, or one where a provider keeps its login: it is not opened here")
         try:
-            return await asyncio.to_thread(do, root, path, *more)
+            return await away(do, root, path, *more)
         except git.GitError as e:
             raise HubError(e) from None
         except OSError as e:

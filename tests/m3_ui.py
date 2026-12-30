@@ -130,6 +130,7 @@ class UiCase(M2Case):
             await form.get_by_role("checkbox", name="Codex Desktop session").check()
         else:
             await form.get_by_role("radio", name=" ".join(CAN[mode]), exact=True).check()
+            await form.get_by_role("checkbox", name="Start right away").uncheck()  # these tests start it themselves
         await self.press(form, "Add agent")
         return form
 

@@ -141,16 +141,22 @@
     <form data-action="create_agent" aria-label="Add an agent">
       <div class="dialog-face"><span id="new-face"></span>
         <div><h2 id="new-agent-title">Add an agent</h2><p id="new-line" class="small"></p></div></div>
-      <label>Name <input name="name" required maxlength="32" autocomplete="off" spellcheck="false" placeholder="tester"></label>
+      <div class="pair"><label>Name <input name="name" required maxlength="32" autocomplete="off" spellcheck="false" placeholder="tester"></label>
+        <label class="few">How many <input name="count" type="number" min="1" max="10" value="1" required></label></div>
       <fieldset><legend>Runs on</legend><div id="programs"></div>
         <p id="no-programs" class="small">No account is approved yet. Approve one under Accounts first.</p></fieldset>
       <label id="attached" class="tick"><input type="checkbox" name="kind" value="attached"> It's a Codex Desktop session I open myself</label>
+      <div id="brain"><div class="pair"><label>Model <span class="select"><select name="model"></select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></span></label>
+          <label id="effort">Thinking <span class="select"><select name="effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high" selected>High</option><option value="xhigh">Very high</option><option value="max">Max</option></select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></span></label></div>
+        <label class="tick"><input type="checkbox" name="auto" checked> Auto thinking: the model decides how hard to think</label>
+        <label class="tick"><input type="checkbox" name="lead"> Lead: can add more agents like itself</label></div>
       <fieldset id="modes"><legend>What it can do on its own</legend>
         <label><input type="radio" name="mode" value="read-only"><b>Read only</b><span></span><svg class="icon" aria-hidden="true"><use href="#i-yes"/></svg></label>
         <label><input type="radio" name="mode" value="strict" checked><b>Ask before changes</b><span></span><svg class="icon" aria-hidden="true"><use href="#i-yes"/></svg></label>
         <label><input type="radio" name="mode" value="workspace"><b>Edit files</b><span></span><svg class="icon" aria-hidden="true"><use href="#i-yes"/></svg></label>
       </fieldset>
       <p id="attached-help" class="small" hidden>Codex Desktop decides what it can do. Agent Room can't check that.</p>
+      <label id="begin" class="tick"><input type="checkbox" name="begin" checked> Start right away</label>
       <p class="error" role="alert"></p>
       <div class="ends"><button type="button" class="line" data-closes>Cancel</button><button class="solid">Add agent</button></div>
     </form>
