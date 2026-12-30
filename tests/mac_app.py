@@ -1,0 +1,205 @@
+"""The Mac app: the hub as the app starts it, and the app's window (ARCHITECTURE §11).
+
+    uv run --locked --group ui python -m unittest -v tests.mac_app
+
+The window's tests need what the app is made of, once: `app/pack.sh`, and in app/ `npm ci` and `npx install-electron`. On Linux they also
+need a screen (`xvfb-run`). They run the app as it is in this folder. tests.mac_app_packed looks at the finished one, on a Mac.
+"""
+import asyncio
+import os
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import httpx2
+from playwright.async_api import async_playwright, expect
+
+from agent_room.session import family, processes
+
+from .m3_ui import MINE, UiCase
+from .util import until
+
+ROOT = Path(__file__).resolve().parents[1]
+ELECTRON = ROOT / "app" / "node_modules" / "electron" / "dist" / ("Electron.app/Contents/MacOS/Electron" if sys.platform == "darwin" else "electron")
+PYTHON = ROOT / "app" / "python" / "bin" / "python3"
+PREPARE = "import asyncio, sys; from tests.m3_demo import prepare; asyncio.run(prepare(sys.argv[1]))"
+ADDRESS = re.compile(rb"http://127\.0\.0\.1:\d+/ui/\S+")
+FAILS_ONCE = """import runpy, sys
+from agent_room import hub
+close = hub.Hub.close
+async def fails(self):
+    hub.Hub.close = close
+    raise hub.HubError("agent(s) ann did not confirm they stopped")
+hub.Hub.close = fails
+sys.argv = ["agent_room", "--app"]
+runpy.run_module("agent_room", run_name="__main__")"""
+
+
+async def busy(page):
+    """Wake the demo's agents up. Then a waits for b, and b for the human."""
+    for name in "abc":
+        box = page.get_by_role("listitem", name=f"Agent {name}", exact=True)
+        await box.locator("[aria-expanded]").click()
+        await box.get_by_role("button", name="Start", exact=True).click()
+        await expect(box).to_contain_text("Idle")
+    for name in "bc":
+        await page.get_by_role("checkbox", name=name, exact=True).uncheck()
+    await page.get_by_label("Message", exact=True).fill("Build the parser.")
+    await page.get_by_role("button", name="Send", exact=True).click()
+    await expect(page.get_by_role("button", name="Allow", exact=True)).to_be_visible()
+
+
+class Hub(UiCase):
+    """What the hub does for the app: it ends when its input does, however that came about."""
+
+    def begin(self, *args, home=None):
+        """The program with pipes of its own. Closing both is what the end of the app does to it."""
+        (read, stdin), (stdout, write) = os.pipe(), os.pipe()
+        program = subprocess.Popen([sys.executable, *args], env={**os.environ, "AGENT_ROOM_HOME": str(home or Path(self.dir) / "its-own")},
+                                   stdin=read, stdout=write, stderr=subprocess.PIPE, start_new_session=True)
+        os.close(read), os.close(write)
+        self.addCleanup(program.stderr.close)
+        self.addCleanup(lambda: program.poll() is None and program.kill())
+        return program, stdin, stdout
+
+    async def address(self, stdout):
+        said = b""
+        while not (found := ADDRESS.search(said)):
+            more = await asyncio.wait_for(asyncio.to_thread(os.read, stdout, 4096), 20)
+            self.assertTrue(more, said)
+            said += more
+        return found[0].decode()
+
+    async def test_the_end_of_the_app_ends_every_agent(self):
+        for what in ("it quits", "it is killed"):
+            with self.subTest(what):
+                program, stdin, stdout = self.begin("-m", "tests.m3_demo", "--app")
+                page = await (await self.browser.new_context()).new_page()
+                await page.goto(await self.address(stdout))
+                await busy(page)
+                ours = family({program.pid}, processes())
+                self.assertGreaterEqual(len(ours), 4)  # the hub and three agents
+                os.close(stdin)
+                if what == "it is killed":  # then nobody reads what the hub says
+                    os.close(stdout)
+                await asyncio.to_thread(program.wait, 20)
+                self.assertEqual(ours & processes().keys(), set())
+                self.assertNotIn(b"Traceback", program.stderr.read())
+
+    async def test_it_tries_again_until_every_agent_has_stopped(self):
+        program, stdin, stdout = self.begin("-c", FAILS_ONCE)
+        await self.address(stdout)
+        os.close(stdin), os.close(stdout)
+        await asyncio.to_thread(program.wait, 20)
+        self.assertNotIn(b"Traceback", program.stderr.read())
+
+    async def test_it_does_not_start_if_it_cannot_notice_the_end(self):
+        with open(Path(self.dir) / "a-file", "w+") as file:
+            done = await asyncio.to_thread(subprocess.run, [sys.executable, "-m", "agent_room", "--app"], stdin=file, capture_output=True, timeout=20,
+                                           env={**os.environ, "AGENT_ROOM_HOME": str(Path(self.dir) / "its-own")})
+        self.assertNotEqual(done.returncode, 0)
+
+    async def test_the_app_and_the_real_programs_exclude_each_other(self):
+        for args in (["--app", "--live"], ["--live", "--app"]):
+            program, *pipes = self.begin("-m", "agent_room", *args)
+            self.assertNotEqual(await asyncio.to_thread(program.wait, 20), 0)
+            self.assertIn(b"Usage", program.stderr.read())
+            for pipe in pipes:
+                os.close(pipe)
+
+    async def test_an_attached_session_does_not_keep_the_hub_from_exiting(self):
+        _, token = self.hub.create_agent(self.room, "desk", "codex", "sim", kind="attached")
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
+        async with httpx2.AsyncClient(base_url=self.hub.base_url, headers=headers, timeout=None, trust_env=False) as http:
+            hello = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "desk", "version": "1"}}
+            answer = await http.post("/mcp/room", json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": hello})
+            session = {"Mcp-Session-Id": answer.headers["mcp-session-id"]}
+            await http.post("/mcp/room", json={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=session)
+            async with http.stream("GET", "/mcp/room", headers=session) as stream:  # it listens, for as long as it likes
+                self.assertEqual(stream.status_code, 200)
+                await self.hub.close()
+                self.server.should_exit = True
+                await asyncio.wait_for(asyncio.shield(self.server_task), 9)
+
+
+@unittest.skipUnless(ELECTRON.exists() and PYTHON.exists(), "the app is not here: see the start of this file")
+class Window(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home, self.user = Path(folder.name) / "hub", Path(folder.name) / "user"
+        subprocess.run([PYTHON, "-I", "-c", PREPARE, self.home], check=True)  # with the demo's room
+        self.playwright = await async_playwright().start()
+        self.addAsyncCleanup(self.playwright.stop)
+
+    async def begin(self):
+        """Open the app. Returns its process and its page."""
+        options = [f"--user-data-dir={self.user}", "--remote-debugging-port=0", *(["--no-sandbox"] if os.geteuid() == 0 else [])]
+        app = subprocess.Popen([ELECTRON, *options, ROOT / "app"], env={**os.environ, "AGENT_ROOM_HOME": str(self.home)}, stderr=subprocess.PIPE)
+        self.addCleanup(app.stderr.close)
+        self.addCleanup(lambda: app.poll() is None and app.kill())
+        while not (found := re.search(rb"DevTools listening on (ws://\S+)", await asyncio.wait_for(asyncio.to_thread(app.stderr.readline), 20))):
+            self.assertIsNone(app.poll())
+        browser = await self.playwright.chromium.connect_over_cdp(found[1].decode())
+        await until(lambda: any("/ui/" in page.url for page in browser.contexts[0].pages))
+        page = browser.contexts[0].pages[0]
+        await expect(page.get_by_label("Message", exact=True)).to_be_enabled()
+        return app, page
+
+    async def test_the_window_can_do_no_more_than_a_browsers_tab(self):
+        app, page = await self.begin()
+        here = page.url
+        self.assertNotIn("token", here)
+        self.assertEqual(await page.evaluate("[typeof require, typeof process, typeof module]"), ["undefined"] * 3)
+        self.assertEqual(await page.evaluate("navigator.permissions.query({name: 'geolocation'}).then(p => p.state)"), "denied")
+        self.assertEqual(await page.evaluate("Notification.requestPermission()"), "denied")
+        self.assertIsNone(await page.evaluate("window.open('http://127.0.0.1:1/')"))
+        await page.evaluate("location.href = 'http://127.0.0.1:1/'")
+        await page.reload()  # it is still signed in
+        await expect(page.get_by_label("Message", exact=True)).to_be_enabled()
+        self.assertEqual((page.url, len(page.context.pages)), (here, 1))
+        self.assertIs(await page.evaluate("fetch('api/state', {%s}).then(r => r.json()).then(s => s.live)" % MINE), False)
+        secret = (await page.evaluate("sessionStorage.getItem('secret')")).encode()
+        app.send_signal(signal.SIGTERM)
+        await asyncio.to_thread(app.wait, 20)
+        kept = b"".join(file.read_bytes() for file in self.user.rglob("*") if file.is_file())
+        self.assertNotIn(secret, kept)
+        self.assertNotIn(b"agent_room_ui", kept)  # the cookie
+
+    async def ends(self, how, status=0):
+        app, page = await self.begin()
+        await busy(page)
+        await expect(page).to_have_title("(1) Agent Room")  # the number in the Dock
+        now = processes()
+        hub = {n for n in family({app.pid}, now) if now[n].name.startswith("python")}
+        self.assertGreaterEqual(len(hub), 4)  # the hub and three agents
+        await how(app, page)
+        self.assertEqual(await asyncio.to_thread(app.wait, 20), status)
+        return hub
+
+    async def test_closing_the_window_ends_every_agent_and_then_the_app(self):
+        async def close(app, page):
+            await (await page.context.new_cdp_session(page)).send("Page.close")
+
+        self.assertEqual(await self.ends(close) & processes().keys(), set())
+
+    async def test_quitting_ends_every_agent_and_then_the_app(self):
+        async def quit_(app, page):
+            app.send_signal(signal.SIGTERM)
+
+        self.assertEqual(await self.ends(quit_) & processes().keys(), set())
+
+    async def test_if_the_app_is_killed_every_agent_ends_all_the_same(self):
+        async def kill(app, page):
+            app.kill()
+
+        hub = await self.ends(kill, -signal.SIGKILL)
+        await until(lambda: not hub & processes().keys(), 20)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -161,7 +161,8 @@ async def serve(hub: Hub, port: int = 0):
     async def app(scope, receive, send):  # the page's path is the human's; every other path needs an agent's token
         await (ui if scope["type"] == "http" and scope["path"].startswith(ui.path) else agents)(scope, receive, send)
 
-    server = _Server(uvicorn.Config(app, log_level="warning", lifespan="on"))
+    # An attached session keeps a connection open for as long as it likes, and would keep the hub from exiting.
+    server = _Server(uvicorn.Config(app, log_level="warning", lifespan="on", timeout_graceful_shutdown=5))
     server.hub, server.ui = hub, ui
     task = asyncio.create_task(server.serve(sockets=[sock]))
     while not server.started:

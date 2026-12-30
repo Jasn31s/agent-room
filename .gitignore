@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# The Mac app: what pack.sh and npm put there (dist/ is above)
+app/python/
+node_modules/
