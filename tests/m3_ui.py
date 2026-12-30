@@ -40,6 +40,8 @@ CAN = {"read-only": ("Read only", "Can't edit files, but a command you allow can
 # What markup in agent text would leave in the page. Its own icons are left out only if they are, to the letter, what the page writes.
 FOREIGN = """root => [...root.querySelectorAll('script, img, a, style, svg')].filter(e => !/^<svg class="icon" aria-hidden="true"><use href="#i-[a-z]+"><\\/use><\\/svg>$/
     .test(e.outerHTML)).map(e => e.outerHTML)"""
+LOOK = os.environ.get("LOOK", "default")  # LOOK=vibe or LOOK=developer runs these tests with that one
+CREW = {"vibe": "vibe-crew.webp"}.get(LOOK, "default.webp")  # the picture with the characters
 ON_TURN = re.compile("^(Working|Needs you)$")  # what an agent whose turn is running is shown as
 
 
@@ -61,7 +63,7 @@ class UiCase(M2Case):
         self.attacker = await playwright.request.new_context(timeout=5000)  # no cookies; it can forge every header
         self.addAsyncCleanup(self.attacker.dispose)
         self.asked, self.broken = [], []
-        self.hub.set_look(os.environ.get("LOOK", "default"))  # LOOK=vibe runs these tests with that one
+        self.hub.set_look(LOOK)
         self.page = await self.sign_in()
 
     async def asyncTearDown(self):
@@ -1123,10 +1125,12 @@ class Redesign(UiCase):
         own = re.sub(r"mask-image: [^;]+;", "", page)  # there black only means "shown"
         self.assertEqual(re.findall(r"(?:(?:color|background|shadow|fill|stroke): |px solid )(?!var\(|transparent|none|currentColor)[^;}]+|gradient|border-radius: (?!var\()[^;}]+", own), [])
         for sheet in (STATIC / "looks").glob("*.css"):
-            self.assertEqual(set(re.findall(r"var\((--[\w-]+)", page)) - set(re.findall(r"(--[\w-]+):", page + rules(sheet))), set(), sheet.name)
+            below = "".join(rules(sheet.parent / name) for name in re.findall(r'@import "([\w.]+)"', rules(sheet)))  # the look that it starts from
+            self.assertEqual(set(re.findall(r"var\((--[\w-]+)", page)) - set(re.findall(r"(--[\w-]+):", page + below + rules(sheet))), set(), sheet.name)
         for name in ("app.js", "index.html", "app.css"):
             self.assertNotRegex((STATIC / name).read_text(), r"\.(svg|webp)")  # the pictures are the look's
 
+    @unittest.skipUnless(LOOK == "default", "about the Default look")
     async def test_r2_the_default_look_has_the_sizes_of_its_design(self):
         agent_id = await self.launch("c", "codex")
         await self.hub.post(self.room, agent_id, ["human"], "Hello.")
@@ -1546,7 +1550,7 @@ class Redesign(UiCase):
             await self.seen(card, "Allowed by you")
             await self.start_over()
         chrome = await self.page.context.new_cdp_session(self.page)
-        for (width, height), where in ((SIZES[1], "above it"), ((1920, 1080), "beside it")):  # where the eye goes, zoomed in with two fingers
+        for (width, height), where in ((SIZES[1], "above it"), ((1920 if LOOK == "default" else 2000, 1080), "beside it")):  # where the eye goes, zoomed in with two fingers. The width leaves the card's edge in view
             with self.subTest("zoomed in", eye=where):
                 await self.page.set_viewport_size({"width": width, "height": height})
                 _, rid, card = await self.request(agent_id, command="make")
@@ -2133,8 +2137,8 @@ class Redesign(UiCase):
         await self.page.set_viewport_size({"width": 1280, "height": 800})
         chrome = await self.page.context.new_cdp_session(self.page)
         await self.shows(rid)
-        box = await card.get_by_role("button", name="Allow").bounding_box()
-        await chrome.send("Input.synthesizePinchGesture", {"x": 1279, "y": 799, "scaleFactor": 2, "relativeSpeed": 3000, "gestureSourceType": "mouse"})  # into the corner where the button is
+        box, whole = await card.get_by_role("button", name="Allow").bounding_box(), await card.bounding_box()
+        await chrome.send("Input.synthesizePinchGesture", {"x": 1279, "y": round(whole["y"] + whole["height"]), "scaleFactor": 2, "relativeSpeed": 3000, "gestureSourceType": "mouse"})  # into the corner where the button is
         await self.page.evaluate(FRAMES, 12)
         left, top, scale = await self.page.evaluate("[visualViewport.offsetLeft, visualViewport.offsetTop, visualViewport.scale]")
         self.assertEqual(round(scale, 1), 2)
@@ -2295,7 +2299,7 @@ class Redesign(UiCase):
         _, one, _ = await self.request(agent_id, command="rm -rf build")
         _, two, _ = await self.request(agent_id, command="rm -rf dist")
         await typing
-        await self.page.keyboard.press("Enter")
+        await self.page.keyboard.press("Shift+Enter")
         await expect(message).to_be_focused()
         await expect(message).to_have_value(text + "\n")
         self.assertEqual(self.statuses(one, two), ["pending", "pending"])
@@ -2672,6 +2676,7 @@ class Redesign(UiCase):
                 await expect(entries).to_have_count(len(told))
         self.assertEqual([re.sub(r"\s+", " ", t).strip() for t in await entries.all_text_contents()], told)
         for entry, message in zip(await entries.all(), ("Allow the docs server to search?", "Allow the docs server to write?")):
+            await entry.scroll_into_view_if_needed()
             await expect(entry.get_by_text(message, exact=True)).to_be_in_viewport(ratio=1)
         claude, one = await self.launch("a", "claude"), {"question": "Which database should the parser use?", "header": "Database", "options": [{"label": "SQLite", "description": "one file"}], "multiSelect": False}
         for questions, line in (([one], "asked Which database should the parser use?"), ([one, {"question": "May I delete the old one?"}], "asked Which database should the parser use? May I delete the old one?"),
@@ -2732,7 +2737,7 @@ class Redesign(UiCase):
             for seat, (name, provider) in enumerate(names.items()):
                 for place in await places(name, page):
                     with self.subTest(name):
-                        self.assertEqual((await self.face(place))[:2], ["default.webp", seat])
+                        self.assertEqual((await self.face(place))[:2], [CREW, seat])
                 await expect(self.agent_box(name, page).locator(".row .on")).to_have_text(SPOKEN[provider], use_inner_text=True)  # what it runs on is said in words
 
         await expect(self.page.locator(".message")).to_have_count(6)
@@ -2752,22 +2757,22 @@ class Redesign(UiCase):
                 await expect(box.locator(".state")).to_have_text(word)
                 await self.seen(box, (reason or "").replace("the human", "you"))
                 await expect(box.locator(".face")).to_have_attribute("data-mood", mood)
-                self.assertEqual(await self.face(box), ["default.webp", 1, pictures[mood]])
+                self.assertEqual(await self.face(box), [CREW, 1, pictures[mood]])
         self.hub._set_state(ids["bob"], "running")
         other = self.hub.create_room("elsewhere", self.dir, 10)
         waiting, rid, card = await self.request(ids["bob"], command="make")
         await expect(self.agent_box("bob").locator(".state")).to_have_text("Needs you")
         await self.seen(self.agent_box("bob"), "Wants to run a command")
-        self.assertEqual(await self.face(self.agent_box("bob")), ["default.webp", 1, pictures["wait"]])
+        self.assertEqual(await self.face(self.agent_box("bob")), [CREW, 1, pictures["wait"]])
         await self.page.get_by_role("navigation", name="Rooms").get_by_role("button", name="elsewhere").click()
         await expect(self.agent_box("bob")).to_have_count(0)
-        self.assertEqual((await self.face(card))[:2], ["default.webp", 1])  # the same agent, seen from another room
+        self.assertEqual((await self.face(card))[:2], [CREW, 1])  # the same agent, seen from another room
         self.assertEqual(await self.page.evaluate("async () => { const i = new Image(); i.src = 'looks/default.webp'; await i.decode(); return i.naturalWidth / i.naturalHeight }"), 9 / 4)
         for n in range(4):
             self.hub.create_agent(self.room, f"more{n}", "codex", "sim")
         await self.page.get_by_role("navigation", name="Rooms").get_by_role("button", name="demo").click()
         await expect(self.agent_box("more3")).to_be_visible()
-        self.assertEqual((await self.face(self.agent_box("more3")))[:2], ["default.webp", 0])  # the tenth is the first again
+        self.assertEqual((await self.face(self.agent_box("more3")))[:2], [CREW, 0])  # the tenth is the first again
         self.assertEqual(await self.page.evaluate("[...document.querySelectorAll('.face')].filter(e => e.ariaHidden !== 'true').length"), 0)
         self.assertEqual(self.q("SELECT COUNT(*) FROM agents WHERE room_id=?", other)[0][0], 0)
 
@@ -2813,7 +2818,7 @@ class Redesign(UiCase):
             await self.page.emulate_media(color_scheme=scheme)
             seen.append(await self.style(self.page.locator("body"), "backgroundColor", "backgroundImage", "color") + await self.style(self.page.locator("aside"), "backgroundImage"))
         self.assertEqual(seen[0], seen[1])
-        self.assertIn("/looks/default.svg", seen[0][1])
+        self.assertIn({"default": "/looks/default.svg", "vibe": "/looks/vibe.webp", "developer": "none"}[LOOK], seen[0][1])
 
     async def test_r7_other_rooms_say_how_they_are(self):
         rooms = self.page.get_by_role("navigation", name="Rooms")

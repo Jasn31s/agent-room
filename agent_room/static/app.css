@@ -1,8 +1,8 @@
 /* How the page is laid out and how it works. Every color, corner and background is a variable or a rule of the look, which is
-   loaded after this: looks/default.css. Only fonts the system has.
+   loaded after this: looks/default.css, or the one that the human chose. Only fonts the system has.
 
-   Another look is another file like that one, with its pictures: a line in FILES (web.py), and its name and color scheme in
-   index.html. It sets the same variables. It may change sizes too, but the guards against an Allow by accident count on three
+   Another look is another file like that one, with its pictures: lines in FILES (web.py), its name in LOOKS (hub.py), and a
+   button in index.html. It sets the same variables. It may change sizes too, but the guards against an Allow by accident count on three
    things: .strip has 16px of padding or more and does not move or fade, and Deny and Allow take less than half of their row.
    Run tests.m3_ui with it. */
 :root {

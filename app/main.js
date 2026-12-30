@@ -82,7 +82,7 @@ function open(program) {
   return win;
 }
 
-// Drawn into the icon: macOS shows a real badge only of an app that may send notifications.
+// Drawn into the icon: macOS hides the real badge of an app that uses notifications until the human has allowed them.
 function count() {
   const all = [...waiting.values()].reduce((sum, n) => sum + n, 0);
   app.dock?.setIcon(path.join(__dirname, "dock", `${Math.min(all, 10)}.png`));  // the last one says 9+
@@ -99,7 +99,7 @@ function confine({ webContents }) {
 // What to do in the demo, beside the faces and above the message box.
 function note(parent, text) {
   const { x, y, width } = parent.getBounds();
-  const win = new BrowserWindow({ parent, x: x + width - 352, y: y + 92, width: 340, height: 400, title: "Demo", show: false, webPreferences: { partition: "note" } });
+  const win = new BrowserWindow({ parent, x: x + width - 352, y: y + 92, width: 340, height: 400, title: "Demo", show: false, fullscreenable: false, webPreferences: { partition: "note" } });
   win.once("ready-to-show", () => win.showInactive());  // the first click is for the demo
   win.loadURL(`data:text/plain;charset=utf-8,${encodeURIComponent(text)}`);
   confine(win);
@@ -115,9 +115,10 @@ app.on("before-quit", (event) => {  // also when the window has been closed, and
 app.whenReady().then(() => {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: "appMenu" },
-    { label: "File", submenu: [{ label: "Open Demo Room", click: () => open("tests.m3_demo") }, { type: "separator" }, { role: "close" }] },
+    { label: "File", submenu: [{ label: "Open Demo Room", click: () => main.isDestroyed() || open("tests.m3_demo") }, { type: "separator" }, { role: "close" }] },
     { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },
   ]));
   Notification.removeAll();  // what a crash has left. And macOS asks now whether it may show any, and not at the first request
-  open("agent_room").on("closed", () => app.quit());  // also if the demo is open: nothing would bring this window back
+  const main = open("agent_room");
+  main.on("closed", () => app.quit());  // also if the demo is open: nothing would bring this window back
 });

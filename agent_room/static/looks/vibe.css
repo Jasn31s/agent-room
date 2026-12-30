@@ -12,6 +12,7 @@
   --shine: inset 0 0 0 1px rgba(255, 255, 255, .75);
   --glass: linear-gradient(150deg, rgba(255, 255, 255, .9), rgba(255, 255, 255, .72));
   --pane: var(--glass), #fbe9e0;
+  --crew: 64px;
 }
 body { background: var(--bg) url(vibe.webp) 50% 58% / cover no-repeat fixed; }
 .face { background-image: url(vibe-crew.webp); }
@@ -22,6 +23,7 @@ body { background: var(--bg) url(vibe.webp) 50% 58% / cover no-repeat fixed; }
 [data-seat="3"] { --name: #7a5a00; } [data-seat="4"] { --name: #2f6b1c; } [data-seat="5"] { --name: #0b6470; }
 [data-seat="6"] { --name: #a8321f; } [data-seat="7"] { --name: #2c5480; } [data-seat="8"] { --name: #9a4708; }
 
+input::placeholder { color: #4c6069; }
 button { background: rgba(16, 38, 47, .09); }
 button:hover:enabled { background: rgba(16, 38, 47, .16); }
 #send:disabled { background: rgba(16, 38, 47, .16); color: #10262f; }
@@ -46,20 +48,24 @@ header { padding-top: 14px; }
 .strip { box-shadow: inset 0 0 0 1px var(--waitline), var(--low); }
 .strip[data-outcome] { border-color: rgba(16, 38, 47, .2); }
 .strip-head > .waited { color: var(--wait); }
-.strip-head h3 { font-size: 22px; line-height: 28px; letter-spacing: -.02em; }
-.strip-head { min-height: 48px; padding-left: 74px; }
-.strip-head .face { --size: 72px; top: -14px; left: -8px; }
+@media (min-height: 780px) {  /* in a lower window the request needs the room */
+  .strip-head h3 { font-size: 22px; line-height: 28px; letter-spacing: -.02em; }
+  .strip-head { min-height: 48px; padding-left: 74px; }
+  .strip-head .face { --size: 72px; top: -14px; left: -8px; }
+}
 :is(.redacted, .risk, .elsewhere b) { background: #fff0d2; }
 .choice .deny, .choice select { background: rgba(16, 38, 47, .09); }
 .choice .deny:hover:enabled { background: rgba(16, 38, 47, .16); }
 #programs label:has(:checked), :is(#modes, #what) label:has(:checked) { background: rgba(16, 38, 47, .1); }
+:is(#profiles, #runs, #rules, #decisions) li { background: rgba(16, 38, 47, .06); }
+#offline { background: #ffe1dc; color: #7a150f; }
 dialog { --up: #fdf8f5; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .dialog-head { -webkit-backdrop-filter: none; backdrop-filter: none; }
 .side-foot #looks [aria-pressed=true] { background: var(--ink); color: #fff; }
 
 /* Where there is room for it, the agents stand on the message box: the list leaves the sidebar, and the box makes room above it. */
-@supports (anchor-name: --box) { @media (min-width: 1000px) and (min-height: 700px) {
-  :root { --crew: 84px; --log: 96px; }
+@media (min-width: 1000px) and (min-height: 860px) { :root { --crew: 84px; } }
+@supports (anchor-name: --box) { @media (min-width: 1000px) and (min-height: 780px) {
   #dock { max-width: none; }
   #dock > * { width: 100%; max-width: 768px; margin-inline: auto; }
   #dock > #strips { max-width: 816px; margin-inline: auto; }
@@ -88,6 +94,7 @@ dialog { --up: #fdf8f5; -webkit-backdrop-filter: none; backdrop-filter: none; }
   .agent > .error:not(:empty), .agent > .more { position: absolute; bottom: calc(100% + 6px); left: 50%; translate: -50% 0; width: 300px; padding: 16px 18px; border-radius: 22px; background: #fff; box-shadow: var(--shadow), 0 0 0 1px var(--line); text-align: left; }
   .agent.open > .error:not(:empty) { bottom: auto; top: 0; }
 } }
+@media (prefers-contrast: more) { :root { --line2: rgba(16, 38, 47, .85); --shine: inset 0 0 0 1px rgba(16, 38, 47, .85); } }
 @media (prefers-reduced-motion: no-preference) {
   .row .face, .seat .face { transition: transform .3s cubic-bezier(.23, 1, .32, 1); }
 }

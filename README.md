@@ -53,6 +53,9 @@ goes on: end that in Codex.
    needed once for each new version.
 4. Allow the notifications when it asks. If you missed that: System Settings, Notifications, Agent Room.
 
+At the foot of the sidebar you choose one of three looks: Default, Developer, or Vibe coder. Enter sends a message, and an agent that is working
+reads it at its next step. ⌘ Enter sends it for later: the agent reads it when it has finished its turn. Shift Enter begins a new line.
+
 The window that opens can't start an agent yet, whatever its page says about accounts, because the real programs are off. To see it at
 work, choose Open Demo Room in the File menu.
 
@@ -244,7 +247,7 @@ kept exactly as they were written. The third, fifth and seventh cover what the t
 changed beyond those. The eighth covers F1 of the functional verification (M1_FOLLOWUP.md). The
 four M2 suites cover the live-connection gate, the CLI process and JSON-RPC client, each adapter
 against its simulated CLI, and the hub end to end with simulated Claude and Codex (M2_IMPLEMENTATION.md).
-`tests.m3_ui`, `tests.m4_ui`, `tests.m5_live` and `tests.mac_app` drive the page in a headless Chromium. They are the only suites that need the `ui` group, and
+`tests.m3_ui`, `tests.m4_ui`, `tests.m5_live` and `tests.mac_app` drive the page in a headless Chromium. They and `tests.mac_app_packed` are the only suites that need the `ui` group, and
 Playwright's browser once: `uv run --locked --group ui playwright install chromium`.
 `tests.m4_verify` and `tests.m4_ui` need `git`, and use only repositories that they make in temporary folders.
 
@@ -255,6 +258,10 @@ test that replaces it, runs the three independent suites, and exits 0 only if ex
 not pass.
 
 `tests.mac_app` tests the hub as the Mac app starts it. The app's window it tests only where the app's parts are: its first lines say how to get them.
+`tests.mac_app_packed` tries the finished `.dmg`. It needs the `ui` group too, and a Mac that is nobody's, because it replaces the installed app: its
+first lines have the command.
+
+The page tests run with the Default look. `LOOK=vibe` or `LOOK=developer` before the command runs them with another one, except the test of the Default look's own sizes.
 
 `tests.m5_fixes` has a test for each row of M5_FIXES_PLAN.md. `tests.m5_live` tests `doctor` and `--live`, with simulated programs in the
 place of the real ones.

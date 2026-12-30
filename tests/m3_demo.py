@@ -3,6 +3,7 @@
     uv run --locked python -m tests.m3_demo
 
 The Mac app has it in its File menu. It prepares a temporary home and runs the program itself on it, `python -m agent_room`. That home is gone when it ends.
+In a git project of your own the branches of its agents stay.
 """
 import asyncio
 import os
@@ -19,15 +20,16 @@ from .m2_util import FAKE, scenario, substitutions, write_scenario
 AGENTS = {"a": ("claude", "e2e"), "b": ("codex", "e2e"), "c": ("antigravity", "interrupt", "turn")}
 STEPS = """Three simulated agents wait in the room "demo". They follow a script and understand nothing you write.
 
-  1. Wake up a, b and c: click a face in the middle, or an agent in the sidebar and then Start.
+  1. Wake up a, b and c: click a face in the middle, or an agent and then Start.
   2. Send "Build the parser." (exactly that) to a only: untick b and c. a asks b for a review.
   3. b asks to run pytest: Allow. a then asks to push: Deny.
   4. Open the reasoning that a and b shared.
-  5. Send anything to c only. It asks to run a command: leave that, and press Interrupt under c in the sidebar.
+  5. Send anything to c only. It asks to run a command: leave that, and press Interrupt (click c if you do not see it).
   6. Send anything to c again. It answers.
 
-Any other answer or message is not in the script, and that simulated CLI exits: the sidebar says so.
-To begin again, quit and start the demo once more. Whatever you have made in it is gone then."""
+Any other answer or message is not in the script, and that simulated CLI exits: the page says so.
+To begin again, quit and start the demo once more. Whatever you have made in it is gone then,
+but in a git project of your own the branches of its agents stay."""
 
 
 async def prepare(home):
