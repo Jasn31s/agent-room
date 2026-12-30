@@ -70,9 +70,9 @@ dialog { --up: #fdf8f5; -webkit-backdrop-filter: none; backdrop-filter: none; }
   #dock > * { width: 100%; max-width: 768px; margin-inline: auto; }
   #dock > #strips { max-width: 816px; margin-inline: auto; }
   #composer { anchor-name: --box; max-width: none; }
-  #live:has(#agents > li) #composer { margin-top: calc(var(--crew) + 44px); }
+  #live:has(#agents > li) #composer { margin-top: calc(var(--crew) + 50px); }
   #spacer { flex: 0 0 0; }
-  #crew { position: fixed; z-index: 1; position-anchor: --box; left: anchor(left); right: anchor(right); bottom: calc(anchor(top) - 6px); pointer-events: none; }
+  #crew { position: fixed; z-index: 1; position-anchor: --box; left: anchor(left); right: anchor(right); bottom: anchor(top); pointer-events: none; }
   #crew > * > * , #crew button { pointer-events: auto; }
   #crew .side-title { position: absolute; right: 0; bottom: 34px; padding: 0; }
   #crew .side-title h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
