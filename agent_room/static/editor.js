@@ -82,9 +82,9 @@ export function edit(host, name, text, { save, changed }) {
     } finally { saving = false; }
   }
 
-  let kind = LANGUAGES[/\.(\w+)$/.exec(name)?.[1].toLowerCase()];
-  if (kind === markdownLanguage && text.split(/\n\s*\n/).some((part) => part.length > 20_000)) kind = undefined;  // it reads a paragraph in one go, and a made-up one holds up the page
-  const extensions = [
+  const kind = LANGUAGES[/\.(\w+)$/.exec(name)?.[1].toLowerCase()];
+  const heavy = (some) => kind === markdownLanguage && some.split(/\n\s*\n/).some((part) => part.length > 20_000);  // it reads a paragraph in one go, and a made-up one holds up the page
+  const extensions = (some) => [
     keymap.of([{ key: "Mod-s", scope: "editor search-panel", preventDefault: true, run: () => { store(); return true; } },
       // For two seconds Tab then leaves the editor. CodeMirror does that itself, but not if Escape has something else to do, like closing the search.
       { key: "Escape", run: (editor) => { editor.setTabFocusMode(2000); return false; } },
@@ -94,18 +94,18 @@ export function edit(host, name, text, { save, changed }) {
     // shortcut: the first indented line speaks for the file; ask the language, or an .editorconfig, if that guesses wrong too often
     indentUnit.of(/^(\t| {2,8})\S/m.exec(text)?.[1] ?? (kind === pythonLanguage ? "    " : "  ")), EditorState.tabSize.of(4),
     lineNumbers(), highlightActiveLine(), highlightActiveLineGutter(), history(), drawSelection(), indentOnInput(), bracketMatching(), closeBrackets(),
-    highlightSelectionMatches(), search({ top: true }), kind ?? [], syntaxHighlighting(COLORS), THEME,
+    highlightSelectionMatches(), search({ top: true }), heavy(some) ? [] : kind ?? [], syntaxHighlighting(COLORS), THEME,
     // HIDDEN is the page's (app.js). A tab is no surprise here, nor is what joins an emoji.
     highlightSpecialChars({ addSpecialChars: new RegExp(`(?![\\t\\ufe0f\\u200d])(?:${HIDDEN.source})`, "gu") }),
     EditorView.updateListener.of((update) => { if (update.docChanged) changed(!update.state.doc.eq(doc)); }),
   ];
-  const view = new EditorView({ root, parent: root, state: EditorState.create({ doc, extensions }) });
+  const view = new EditorView({ root, parent: root, state: EditorState.create({ doc, extensions: extensions(text) }) });
   // The one on disk, in place of all this. The cursor stays about where it is. Undo brings the old one back, but not if the human did not
   // ask for this: they would undo their own last change, and save over what is new.
   function load(next, unasked) {
     doc = EditorState.create({ doc: next }).doc;
     const { main } = view.state.selection, selection = { anchor: Math.min(main.head, doc.length) }, { scrollTop } = view.scrollDOM;
-    if (unasked) view.setState(EditorState.create({ doc, selection, extensions }));
+    if (unasked || heavy(next)) view.setState(EditorState.create({ doc, selection, extensions: extensions(next) }));
     else view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc }, selection });
     view.scrollDOM.scrollTop = scrollTop;
     changed(false);

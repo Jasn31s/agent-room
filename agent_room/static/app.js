@@ -102,8 +102,13 @@ function call(path, options) {
   return fetch(`api/${path}`, { ...options, headers: { "X-Agent-Room-Secret": sessionStorage.getItem("secret") ?? "" } });
 }
 
+let left = null;  // where the human was writing. A field that is off loses the keyboard, and the browser does not give it back
+
 function offline(why) {
+  if (why && !$("live").disabled) left = document.activeElement.closest("textarea");
   $("live").disabled = Boolean(why);
+  if (!why && document.activeElement === document.body) left?.focus();
+  if (!why) left = null;
   $("offline").hidden = !why;
   put($("offline"), why);
   if (why) for (const el of document.querySelectorAll("#live dialog[open]")) el.close();  // it would cover this; what was typed stays

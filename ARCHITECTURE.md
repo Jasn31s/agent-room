@@ -1264,8 +1264,9 @@ is typed, not what is printed. A shell starts only when the human opens one.
   has shown the request where it is now. The keys that go to a terminal or to the editor go nowhere else.
   The editor (CodeMirror) and the terminal (xterm.js) are other people's programs, in `static/vendor`, loaded only when they are needed.
   `design/codemirror` and `design/xterm` make them from the packages at npm, by their checksums. The content policy is not relaxed for them:
-  xterm.js is changed in four places instead, and in one more so that a pasted text cannot end the paste itself. The page looks at the disk again at most every two seconds, when there is news from the hub or a
-  terminal, or when the window comes to the front. A file without changes of the human's is then shown as it is now; otherwise the page asks
+  xterm.js is changed in four places instead, and in one more so that a pasted text can neither end the paste itself nor interrupt the shell.
+  What a terminal prints is drawn in small pieces, so that no output keeps the page from an Allow. The page looks at the disk again at most
+  every two seconds, when there is news from the hub or a terminal, or when the window comes to the front. A file without changes of the human's is then shown as it is now; otherwise the page asks
   which of the two counts. Text that is not saved is only in the page: the browser, or the app, asks before it closes over it.
 
 **Threat model, stated plainly.** All agents run as the same macOS user as the hub. Supervision

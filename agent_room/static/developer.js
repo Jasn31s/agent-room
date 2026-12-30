@@ -168,12 +168,14 @@ const called = ({ path, where }) => {  // an agent's copy has the same name as t
   return `${path.split("/").at(-1)}${owner ? ` (${owner.name})` : ""}`;
 };
 
+const writing = () => document.activeElement.matches("textarea, input, .editor");  // what loads late must not take the keyboard from there: half a message would land in a file, or in a shell
+
 function bring(id) {
   put(wrong.code, "");
   front.set(files.get(id)?.where.room_id ?? state.room, id);  // it may have been read slowly, and another room be in view by now
   renderTabs();
   $("tabs").querySelector("[aria-current=true]")?.parentElement.scrollIntoView({ block: "nearest", inline: "nearest" });
-  ahead()?.focus();
+  if (!writing()) ahead()?.focus();
   if (ahead()) check(ahead());
 }
 
@@ -290,8 +292,8 @@ customElements.define("own-style", class extends HTMLElement {
 document.head.append(h("link", { rel: "stylesheet", href: "vendor/xterm.css" }));
 
 function terminal(id) {
-  // xterm.js answers what a program asks a terminal. If it only reads again what was asked before this page, it must not
-  if (!terms.has(id)) terms.set(id, { id, next: 0, due: "", cut: false, typed: "", size: null, old: !opening });
+  // xterm.js answers what a program asks a terminal. If it only reads again what was asked before this page, it must not. `old`: how many characters that are, once it is known
+  if (!terms.has(id)) terms.set(id, { id, next: 0, due: "", cut: false, typed: "", size: null, old: opening ? 0 : null });
   return terms.get(id);
 }
 
@@ -310,12 +312,12 @@ async function draw(one) {
   if (!one.screen || one.drawing) return;
   one.drawing = true;
   while (one.due && terms.has(one.id)) {
-    const text = one.due;
-    one.due = "";
-    if (one.cut) one.screen.reset();
-    one.cut = false;
+    one.old ??= one.due.length;
+    if (one.cut) Object.assign(one, { cut: false, old: 0 }).screen.reset();
+    const text = one.due.slice(0, 4096);  // not all of it: between two pieces the page gets to its buttons
+    one.due = one.due.slice(text.length);
     await new Promise((shown) => one.screen.write(text, shown));
-    one.old = false;
+    one.old = Math.max(0, one.old - text.length);
   }
   one.drawing = false;
 }
@@ -331,7 +333,7 @@ function build(one) {  // only once it is in view: before that it has no size
     theme: { background: css.backgroundColor, foreground: css.color, cursor: css.color, selectionBackground: "#264f78" },
   });
   // xterm.js goes through these one by one, up to 2147483647 of them, and a file that is shown with `cat` can say so. No screen has that many.
-  for (const final of "bILMSTZ") screen.parser.registerCsiHandler({ final }, ([n]) => n > screen.rows + screen.cols);
+  for (const final of "bILMSTZ") screen.parser.registerCsiHandler({ final }, ([n]) => n > ("bIZ".includes(final) ? screen.cols : screen.rows));
   for (const color of [4, 10, 11, 12]) screen.parser.registerOscHandler(color, (what) => !what.includes("?"));  // a program may ask for one, and set none: text must stay readable
   screen.open(one.host);
   screen.textarea.ariaLabel = `Terminal ${one.id}. Control ${"`"} leaves it`;
@@ -341,7 +343,7 @@ function build(one) {  // only once it is in view: before that it has no size
     event.preventDefault();
     return false;
   });
-  screen.onData((text) => { if (!one.old) type(one, text); });
+  screen.onData((text) => { if (one.old === 0 || window.event) type(one, text); });  // a key comes with an event of the page's, and an answer does not
   screen.onResize((size) => { one.size = size; send(one); });
   screen.textarea.addEventListener("focus", () => { one.size = { rows: screen.rows, cols: screen.cols }; send(one); });  // another tab may have another size
 }
@@ -419,6 +421,6 @@ function renderTerminals() {
   if (one) draw(one);
   if (one && one.id === wanted) {
     wanted = null;
-    one.screen?.focus();
+    if (!writing()) one.screen?.focus();
   }
 }
