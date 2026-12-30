@@ -14,8 +14,6 @@ import tempfile
 import time
 from pathlib import Path
 
-from agent_room.session import family, processes
-
 from .mac_app import PREPARE
 
 APP = Path("/Applications/Agent Room.app")
@@ -90,28 +88,62 @@ def install(dmg):
     sealed(APP)
 
 
-def start(home):
-    """Open the app as Finder does, wait for its page, and make the demo's third agent ask for something."""
+def start(home, **env):
+    """Open the app as Finder does, and wake up the third of the demo's agents."""
     subprocess.run([PYTHON, "-I", "-c", PREPARE, home], check=True)
-    subprocess.run(["open", "-n", "-a", APP, "--env", f"AGENT_ROOM_HOME={home}"], check=True)
-    until("the hub starts", hubs)
-    until("the window opens", lambda: json.loads(ax("windows", check=False) or "[]"))
+    said = home.with_name("said")
+    env = {"AGENT_ROOM_HOME": home, "ELECTRON_DEBUG_NOTIFICATIONS": "1"}
+    subprocess.run(["open", "-n", "-a", APP, "--stderr", said, *(word for name, value in env.items() for word in ("--env", f"{name}={value}"))], check=True)
+    until("the window opens", lambda: len(hubs()) == 1 and json.loads(ax("windows", check=False) or "[]"))
     ax("wake")
-    until("an agent can be woken up", lambda: ax("press", "AXButton", "Antigravity") == "yes")
-    until("it is there", lambda: len(hubs()) >= 2)
+    until("an agent wakes up", lambda: ax("press", "AXButton", "Antigravity", check=False) and time.sleep(2) or len(hubs()) == 2)
+    return said
+
+
+def ask():
+    """Let that agent ask for something while another program is in front."""
+    subprocess.run(["osascript", "-e", 'tell application "Finder" to activate'], check=True)
+    for name in "ab":
+        assert ax("press", "AXCheckBox", name) == "yes"
+    assert ax("write", "Go.") == "yes"
+    until("the message is sent", lambda: ax("press", "AXButton", "Send") == "yes")
+    until("the number is in the Dock", lambda: ax("badge") == "1")
+
+
+ENDS = {"close": lambda: ax("close"),
+        "quit": lambda: subprocess.run(["osascript", "-e", 'tell application "Agent Room" to quit'], check=True),  # as the Dock and a logout do
+        "terminate": lambda: os.kill(program(), signal.SIGTERM),
+        "kill": lambda: os.kill(program(), signal.SIGKILL)}
+
+
+def program():
+    return next(pid for pid, args in ours().items() if args.startswith(str(PROGRAM)))
 
 
 def main(dmg):
     install(dmg)
-    with tempfile.TemporaryDirectory() as folder:
-        home = Path(folder) / "hub"
-        start(home)
-        picture("start")
-        print(ax("windows"))
-        print(ax("show"))
-        print("badge", repr(ax("badge", check=False)))
-        for pid, args in ours().items():
-            print(pid, args[:160])
+    for command in (["sw_vers"], ["spctl", "--status"], ["spctl", "-a", "-vv", APP]):
+        print(command, subprocess.run(command, capture_output=True, text=True))
+    for name, end in ENDS.items():
+        with tempfile.TemporaryDirectory() as folder:
+            said = start(Path(folder) / "hub")
+            picture(f"{name}-started")
+            ask()
+            picture(f"{name}-asked")
+            print(name, len(ours()), "processes", ax("windows"), said.read_text())
+            if name == "close":
+                ax("menu", "File", "Open Demo Room")
+                until("the demo opens", lambda: len(hubs()) == 3 and len(json.loads(ax("windows"))) == 3)
+                time.sleep(3)
+                picture("demo")
+                print(ax("windows"))
+                ENDS["quit"]()
+                until("two hubs end", lambda: not ours(), 30)
+                continue
+            end()
+            until(f"{name} ends everything", lambda: not ours(), 30)
+            print(name, "left nothing")
+    sealed(APP)
 
 
 if __name__ == "__main__":

@@ -141,14 +141,19 @@ class Window(unittest.IsolatedAsyncioTestCase):
         options = [f"--user-data-dir={self.user}", "--remote-debugging-port=0", *(["--no-sandbox"] if os.geteuid() == 0 else [])]
         app = subprocess.Popen([ELECTRON, *options, ROOT / "app"], env={**os.environ, "AGENT_ROOM_HOME": str(self.home)}, stderr=subprocess.PIPE)
         self.addCleanup(app.stderr.close)
-        self.addCleanup(lambda: app.poll() is None and app.kill())
+        self.addCleanup(app.wait)
+        self.addCleanup(app.terminate)  # nothing, if it has ended already
         while not (found := re.search(rb"DevTools listening on (ws://\S+)", await asyncio.wait_for(asyncio.to_thread(app.stderr.readline), 20))):
             self.assertIsNone(app.poll())
-        browser = await self.playwright.chromium.connect_over_cdp(found[1].decode())
+        self.window = found[1].decode()
+        return app, await self.shown()
+
+    async def shown(self):
+        browser = await self.playwright.chromium.connect_over_cdp(self.window)
         await until(lambda: any("/ui/" in page.url for page in browser.contexts[0].pages))
-        page = browser.contexts[0].pages[0]
+        page, = browser.contexts[0].pages  # one window
         await expect(page.get_by_label("Message", exact=True)).to_be_enabled()
-        return app, page
+        return page
 
     async def test_the_window_can_do_no_more_than_a_browsers_tab(self):
         app, page = await self.begin()
@@ -169,6 +174,14 @@ class Window(unittest.IsolatedAsyncioTestCase):
         kept = b"".join(file.read_bytes() for file in self.user.rglob("*") if file.is_file())
         self.assertNotIn(secret, kept)
         self.assertNotIn(b"agent_room_ui", kept)  # the cookie
+
+    async def test_a_page_that_has_crashed_comes_back_signed_in(self):
+        app, page = await self.begin()
+        crashed = asyncio.create_task((await page.context.new_cdp_session(page)).send("Page.crash"))
+        await page.wait_for_event("crash")
+        await asyncio.sleep(2)  # so that another window would be there by now
+        await self.shown()
+        crashed.cancel()
 
     async def ends(self, how, status=0):
         app, page = await self.begin()

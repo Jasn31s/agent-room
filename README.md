@@ -44,7 +44,8 @@ uv run --locked python -m tests.m3_demo
 the number of waiting requests in the Dock and a notification when an agent needs you. The real programs are off in it. Closing the window, or quitting,
 stops every agent.
 
-1. Download the `.dmg`: on GitHub under Actions, Mac app, the newest run, Artifacts. You have to be logged in to GitHub.
+1. Download the `.dmg`: on GitHub under Actions, Mac app, the newest run, Artifacts. You have to be logged in to GitHub, which
+   keeps it for 90 days. After that, build it yourself (below).
 2. Open it and drag Agent Room into Applications.
 3. Open Agent Room. macOS refuses, because no paid Apple account stands behind it. Press Done, then open System Settings, Privacy & Security,
    scroll down and press Open Anyway. That is needed once for each new version.

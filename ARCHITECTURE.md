@@ -1358,14 +1358,16 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
   - It starts the hub with `--app`, never with `--live`: only simulated agents can start in it. (An attached session, §3.4, is not
     started by the hub, so it can join, and the app cannot stop it.)
   - **The app and its agents end together.** With `--app` the end of the hub's input is an order to quit. The app ends it when the window is closed
-    and when the human quits or logs out, and waits until the hub has exited. macOS ends it if the app crashes or is killed. The hub
+    and when the human quits or logs out, and waits until the hub has exited, but no longer than 25 seconds: then it says that an agent has
+    not stopped yet, and goes. macOS ends it if the app crashes or is killed. The hub
     tries again every five seconds as long as an agent has not stopped, also when the app has gone. If the hub itself is
     killed, the app ends what is left in the hub's session.
   - The Dock shows how many requests wait, and a notification comes with a new one if the window is not in front. Both go by the page's title.
   - File, Open Demo Room starts a second hub, on a temporary home, in a window of its own.
   - It has only an ad-hoc signature, because there is no paid Apple account: macOS has to be told once that this copy may be opened. Nothing may
     be written into the app, or the signature breaks and macOS calls it damaged. So `pack.sh` compiles all of the Python.
-  - What an app gets as `PATH` is only the system's folders. A room's test command has to name other programs, such as Homebrew's, by their whole path.
+  - What an app gets as `PATH` is only the system's folders. A room's setup and
+    test commands have to add the folder of other programs, such as Homebrew's, themselves: `PATH=/opt/homebrew/bin:$PATH npm test`.
 - Footprint: the hub is one small Python process. Each agent is one CLI process plus whatever it
   spawns (shells, language servers, test runs). A default cap of 6 concurrently running agents
   keeps test runs from fighting each other; 48 GB is not the constraint, CPU contention between

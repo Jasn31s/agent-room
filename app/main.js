@@ -9,7 +9,7 @@ const PYTHON = path.join(app.isPackaged ? process.resourcesPath : __dirname, "py
 const ADDRESS = /^ {2}(http:\/\/127\.0\.0\.1:\d+\/ui\/[\w-]+\/\?token=[\w-]+)\n/m;
 const SLOW = 25_000;  // milliseconds: more than one try of the hub's to stop every agent takes
 
-const hubs = new Set();     // the ones that have not exited. The app does not end before they have
+const hubs = new Set();     // the ones that have not exited. The app waits for them, but no longer than SLOW
 const waiting = new Map();  // window -> how many requests wait for the human in it
 
 // Chrome refuses the first two for a browser that is in use, because whoever sets them can use its logins. The last writes them to a file.
@@ -31,8 +31,8 @@ function open(program) {
     said += text;
     const found = ADDRESS.exec(said);
     if (!found || win.isDestroyed()) return;
-    const steps = said.slice(0, said.indexOf("Agent Room. ")).trim();  // the demo's: it prints them first
-    if (steps) note(win, steps);
+    const start = said.indexOf("Agent Room. ");  // it says that only once, and so -1 with another address
+    if (start > 0) note(win, said.slice(0, start).trim());  // the demo's steps: it prints them first
     said = "";
     win.loadURL(found[1]).catch(() => setTimeout(again, 1000));
   });
@@ -45,15 +45,16 @@ function open(program) {
     done();
   });
   function done() {
-    clearTimeout(late);
     hubs.delete(hub);
     if (!win.isDestroyed()) win.destroy();
+    clearTimeout(late);  // last, because "closed" sets it
     if (!hubs.size) app.exit(0);
   }
 
   win.on("closed", () => {
     waiting.delete(win);
     count();
+    shown?.close();
     hub.stdin.end();  // the hub stops every agent and exits. A crash of the app does the same
     late = setTimeout(() => {
       dialog.showErrorBox("An agent has not stopped yet", "Agent Room keeps trying without a window until every agent has stopped. You can't open it again before that.");
@@ -67,7 +68,7 @@ function open(program) {
     const before = waiting.get(win), now = Number(/^\((\d+)\) /.exec(title)?.[1] ?? 0);
     waiting.set(win, now);
     count();
-    if (!now) shown?.close();
+    if (!now || now > before) shown?.close();  // answered, or a new one takes its place
     if (now <= before || win.isFocused()) return;
     shown = new Notification({ title: "An agent needs you", body: "Open Agent Room to answer." });  // no more: it can be read on a locked screen
     shown.on("click", () => win.show());
@@ -94,6 +95,7 @@ function note(parent, text) {
   const win = new BrowserWindow({ parent, x: x + width - 500, y: y + 60, width: 480, height: 380, title: "Demo", webPreferences: { partition: "note" } });
   win.loadURL(`data:text/plain;charset=utf-8,${encodeURIComponent(text)}`);
   confine(win);
+  parent.on("closed", () => win.isDestroyed() || win.destroy());  // a Mac leaves it open
 }
 
 app.on("before-quit", (event) => {  // also when the last window has been closed, and when the human logs out
