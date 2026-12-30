@@ -81,7 +81,8 @@ class Codex(Fake):
         """Start the tool servers that .codex/config.toml names, in each folder that it trusts from the repository's root down to
         its own. It knows a folder by its real path, and one that nobody has judged goes by the main checkout."""
         here = Path(os.path.realpath(self.call["cwd"]))
-        root, shared = git("--show-toplevel") or here, git("--git-common-dir")
+        inside = any(os.path.lexists(folder / ".git") for folder in (here, *here.parents))  # a Mac without git offers to install it when it is called
+        root, shared = (git("--show-toplevel") or here, git("--git-common-dir")) if inside else (here, None)
         main = str(shared.parent if shared else here)
         line = [value.removeprefix("projects=") for flag, value in zip(self.argv, self.argv[1:]) if flag == "-c" and value.startswith("projects=")]
         said = self.own().get("projects", {}) | (tomllib.loads(f"projects={line[-1]}")["projects"] if line else {})

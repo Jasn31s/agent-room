@@ -4,19 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="secret" content="">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
 <title>Agent Room</title>
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="looks/default.css">
 <script src="app.js" defer></script>
 </head>
 <body>
 <svg hidden>
-  <symbol id="i-write" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v5.5c0 4.4-2.9 7.9-7 9.5-4.1-1.6-7-5.1-7-9.5V6l7-3Z"/><path d="m9 12 2.2 2.2L15.2 10"/></symbol>
   <symbol id="i-tests" viewBox="0 0 24 24"><path d="M9 3h6M10 3v6.5L4.8 18a2 2 0 0 0 1.7 3h11a2 2 0 0 0 1.7-3L14 9.5V3M7.5 14.5h9"/></symbol>
-  <symbol id="i-look" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="i-run" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M12.5 17H19"/></symbol>
@@ -31,7 +30,7 @@
   <aside id="side">
     <div class="side-head">
       <h1>Agent Room</h1>
-      <button type="button" class="plain square" data-opens="new-room" aria-label="New room" title="New room"><svg class="icon" aria-hidden="true"><use href="#i-write"/></svg></button>
+      <button type="button" class="plain square" data-opens="new-room" aria-label="New room" title="New room"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
     </div>
 
     <nav aria-label="Rooms"><h2>Rooms</h2><div id="rooms"></div><p id="no-rooms" class="small">No rooms yet.</p></nav>
@@ -44,17 +43,18 @@
     </section>
 
     <div class="side-foot">
-      <button type="button" class="plain" data-opens="accounts"><svg class="icon" aria-hidden="true"><use href="#i-person"/></svg>Accounts</button>
-      <button type="button" class="plain" data-opens="tests" id="open-tests" hidden><svg class="icon" aria-hidden="true"><use href="#i-tests"/></svg>Tests<span class="state" data-mood="work" id="testing"></span></button>
-      <button type="button" class="plain" data-opens="record"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Decisions and rules</button>
+      <div class="places">
+        <button type="button" class="plain" data-opens="tests" id="open-tests" hidden><svg class="icon" aria-hidden="true"><use href="#i-tests"/></svg>Tests<span class="state" data-mood="work" id="testing"></span></button>
+        <button type="button" class="plain" data-opens="record" aria-label="Decisions and rules"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>Rules</button>
+        <button type="button" class="plain" data-opens="accounts"><svg class="icon" aria-hidden="true"><use href="#i-person"/></svg>Accounts</button>
+      </div>
       <p id="simulated">Only simulated agents can start. Live ones are off.</p>
     </div>
   </aside>
 
   <main aria-labelledby="here">
     <header>
-      <h2 id="here">Agent Room</h2> <span id="path"></span>
-      <button type="button" class="plain square" id="look" aria-label="Switch between light and dark" title="Light or dark"><svg class="icon" aria-hidden="true"><use href="#i-look"/></svg></button>
+      <div id="here-bar"><h2 id="here">Agent Room</h2> <span id="path"></span></div>
     </header>
 
     <div id="log" tabindex="0" role="region" aria-label="Messages">
@@ -65,13 +65,15 @@
     </div>
 
     <section id="start" aria-label="Start this room" hidden>
-      <div id="seats"></div>
-      <div>
-        <h2 id="hello"></h2>
-        <p id="hello-more"></p>
-        <p class="error" role="alert" id="start-error"></p>
+      <div class="card">
+        <div id="seats"></div>
+        <div>
+          <h2 id="hello"></h2>
+          <p id="hello-more"></p>
+          <p class="error" role="alert" id="start-error"></p>
+        </div>
+        <button type="button" class="solid" id="next-step" data-opens="accounts" hidden>Accounts</button>
       </div>
-      <button type="button" class="solid" id="next-step" data-opens="accounts" hidden>Accounts</button>
     </section>
 
     <div id="dock">
@@ -106,13 +108,13 @@
       <label>Name <input name="name" required maxlength="32" autocomplete="off" spellcheck="false" placeholder="tester"></label>
       <fieldset><legend>Runs on</legend><div id="programs"></div>
         <p id="no-programs" class="small">No account is approved yet. Approve one under Accounts first.</p></fieldset>
-      <label id="attached" class="tick"><input type="checkbox" name="kind" value="attached"> It is a Codex Desktop session that I open myself</label>
+      <label id="attached" class="tick"><input type="checkbox" name="kind" value="attached"> It's a Codex Desktop session I open myself</label>
       <fieldset id="modes"><legend>What it can do on its own</legend>
         <label><input type="radio" name="mode" value="read-only"><b>Read only</b><span></span><svg class="icon" aria-hidden="true"><use href="#i-yes"/></svg></label>
         <label><input type="radio" name="mode" value="strict" checked><b>Ask before changes</b><span></span><svg class="icon" aria-hidden="true"><use href="#i-yes"/></svg></label>
         <label><input type="radio" name="mode" value="workspace"><b>Edit files</b><span></span><svg class="icon" aria-hidden="true"><use href="#i-yes"/></svg></label>
       </fieldset>
-      <p id="attached-help" class="small" hidden>Codex Desktop decides what it can do. Agent Room does not verify that.</p>
+      <p id="attached-help" class="small" hidden>Codex Desktop decides what it can do. Agent Room can't check that.</p>
       <p class="error" role="alert"></p>
       <div class="ends"><button type="button" class="line" data-closes>Cancel</button><button class="solid">Add agent</button></div>
     </form>
@@ -122,11 +124,11 @@
     <form data-action="create_room" aria-label="New room">
       <h2 id="new-room-title">New room</h2>
       <label>Name <input name="name" required maxlength="32" autocomplete="off" spellcheck="false" placeholder="parser"></label>
-      <label>Project directory <input name="project_path" required pattern="/.*" title="An absolute path, such as /Users/me/project" autocomplete="off" spellcheck="false" placeholder="/Users/me/Projects/parser"></label>
+      <label>Project directory <input name="project_path" required pattern="/.*" title="The whole path, like /Users/me/project" autocomplete="off" spellcheck="false" placeholder="/Users/me/Projects/parser"></label>
       <label>Turns the agents can take before they wait for you <input name="auto_turn_budget" type="number" min="1" max="1000" value="10" required></label>
       <label>Setup command (optional) <input name="setup_command" autocomplete="off" spellcheck="false" placeholder="npm ci"></label>
       <label>Test command (optional) <input name="test_command" autocomplete="off" spellcheck="false" placeholder="npm test" aria-describedby="commands-help"></label>
-      <p id="commands-help" class="small">Agent Room can run these on a commit, so that you need not take an agent's word for it. You can change them later under Tests.</p>
+      <p id="commands-help" class="small">In a git project, Agent Room can run these itself, so you don't have to take an agent's word for it. You can change them later under Tests.</p>
       <p class="error" role="alert"></p>
       <div class="ends"><button type="button" class="line" data-closes>Cancel</button><button class="solid">Create room</button></div>
     </form>
@@ -134,7 +136,7 @@
 
   <dialog id="accounts" aria-labelledby="accounts-title">
     <div class="dialog-head"><h2 id="accounts-title">Accounts</h2><button type="button" class="line" data-closes>Done</button></div>
-    <p class="small">Agents use only the one account you approved for each program.</p>
+    <p class="small">Agent Room only starts agents on the account you approve here, one per program.</p>
     <ul id="profiles"></ul>
     <details id="add-account">
       <summary><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>Add an account</summary>
@@ -157,14 +159,14 @@
 
   <dialog id="tests" aria-labelledby="tests-title">
     <div class="dialog-head"><h2 id="tests-title">Tests</h2><button type="button" class="line" data-closes>Done</button></div>
-    <p id="no-repository" class="small">This room's project was not a git repository when the room was made. There is no commit here that could be tested.</p>
+    <p id="no-repository" class="small">This project wasn't a git repository when you made the room, so there's no commit to test. Run git init, commit, then make a new room for it.</p>
     <form data-action="verify" aria-label="Test a commit" id="verify">
       <fieldset id="what"><legend>Test a commit</legend>
         <div id="branches"></div>
         <label><input type="radio" name="what" value=""><b>Another commit</b><span>By its SHA, or the name of a branch or a tag</span><svg class="icon" aria-hidden="true"><use href="#i-yes"/></svg></label>
       </fieldset>
       <label id="ref">Commit <input name="ref" autocomplete="off" spellcheck="false" placeholder="main"></label>
-      <div><p class="small">Agent Room checks it out in a folder of its own and runs this there, as you and outside any sandbox.</p>
+      <div><p class="small">Agent Room copies that commit into its own folder and runs this there, as you and outside any sandbox. So it can do anything you can.</p>
         <div id="what-runs"></div></div>
       <p class="error" role="alert"></p>
       <div class="ends"><button class="solid">Run the tests</button></div>
@@ -185,8 +187,8 @@
 
   <dialog id="record" aria-labelledby="record-title">
     <div class="dialog-head"><h2 id="record-title">Decisions and rules</h2><button type="button" class="line" data-closes>Done</button></div>
-    <section><h3>Rules, answered without asking you</h3>
-      <p id="no-rules" class="small">No rules. Every request comes to you.</p>
+    <section><h3>Your rules. Agent Room answers these requests without asking you</h3>
+      <p id="no-rules" class="small">No rules yet. You make one when you answer a request for more than "just this one".</p>
       <ul id="rules"></ul><p class="error" role="alert" id="rules-error"></p></section>
     <section><h3>Recent decisions</h3>
       <p id="no-decisions" class="small">None in this room yet.</p>
@@ -196,7 +198,7 @@
 
 <dialog id="issued" aria-labelledby="issued-title">
   <h2 id="issued-title">Connect the Codex Desktop session</h2>
-  <p class="small">This is shown once. Add it to the configuration Codex Desktop reads, then ask the session to check the room.</p>
+  <p class="small">You only see this once. Paste it into Codex Desktop's config file, then tell that session to check the room.</p>
   <pre id="issued-config" tabindex="0"></pre>
   <div class="ends"><button type="button" class="solid" id="issued-done">Done</button></div>
 </dialog>

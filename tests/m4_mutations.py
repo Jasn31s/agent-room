@@ -883,7 +883,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     # 5. a request to run the tests
     ("A22aq", JS, 'tests ? h("p", { className: "risk" }', 'false ? h("p", { className: "risk" }'),
     ("A22ar", JS, 'const tests = r.tool === "verify";', "const tests = true;"),
-    ("A22as", JS, " If you remember an allow, it covers these commands on any commit that an agent names, not only this one.", ""),
+    ("A22as", JS, " If you allow more than \\\"just this one\\\", these commands run without asking on any commit an agent names.", ""),
     ("A22at", JS, 'if (tests) remember.onchange = () => enable(allow, remember.value !== "global");', ""),
     ("A22au", JS, 'tests ? "everywhere, only to deny" : "every time, everywhere"', '"every time, everywhere"'),
     ("A22av", JS, 'verify: ["use this tool", "run the tests", "test"],', ""),

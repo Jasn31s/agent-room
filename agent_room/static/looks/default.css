@@ -1,0 +1,231 @@
+/* The Default look: glass over hills at sunset. Everything about it is here and in the three files it names: default.svg is the
+   background, default-soft.webp the same one out of focus, and default.webp the nine characters. app.css says how the page works, and needs what is set under :root below. */
+:root {
+  color-scheme: dark;
+  --bg: #142a47; --side: #54434f; --up: rgba(14, 33, 50, .74); --code: rgba(5, 14, 24, .72);
+  --hover: rgba(255, 255, 255, .11); --sel: rgba(6, 19, 32, .58); --line: rgba(255, 255, 255, .15); --line2: rgba(255, 255, 255, .42);
+  --ink: #ffffff; --dim: #dde7ee; --faint: #d3dfe8; --btn: #ffffff; --onbtn: #0d2032; --accent: #ffffff;
+  --wait: #ffd98f; --waitline: rgba(255, 200, 92, .95); --work: #bfe6ff; --ok: #a5efc0; --bad: #ffbdb0; --veil: rgba(5, 14, 24, .5);
+  --mine: #0062cc; --bubble: rgba(12, 27, 41, .87);
+  --shadow: 0 20px 50px rgba(3, 10, 20, .34);
+  --low: 0 3px 16px rgba(3, 10, 20, .3);  /* the area of the requests ends 24px beside them */
+  --shine: inset 0 1px 0 rgba(255, 255, 255, .55), inset 1px 0 0 rgba(255, 255, 255, .2), inset -1px 0 0 rgba(255, 255, 255, .12), inset 0 -1px 0 rgba(255, 255, 255, .2);
+  --glass: linear-gradient(140deg, rgba(255, 255, 255, .17), rgba(255, 255, 255, .03) 38%, rgba(255, 255, 255, .08));
+  --pane: var(--glass) border-box, linear-gradient(var(--up), var(--up)) border-box, url(default-soft.webp) center / cover fixed border-box;
+  --log: 146px; --queue: 36px;
+  --r-small: 9px; --r-button: 99px; --r-field: 15px; --r-row: 18px; --r-panel: 16px; --r-chip: 99px; --r-bubble: 22px; --r-card: 30px; --r-side: 30px; --r-dialog: 30px;
+}
+body { background: var(--bg) url(default.svg) center / cover no-repeat; font-size: 15px; line-height: 22px; }
+
+/* the nine characters, side by side in default.webp, and under each other how they are: ready, working, asking, asleep */
+.face { background: url(default.webp) calc(var(--which) * 12.5%) calc(var(--how, 0) * 100% / 3) / 900% 400%; }
+.face[data-mood=work] { --how: 1; }
+.face[data-mood=wait] { --how: 2; }
+.face[data-mood=off] { --how: 3; }
+[data-seat="0"] { --which: 0; --name: #e4d3bd; }
+[data-seat="1"] { --which: 1; --name: #cfc0ff; }
+[data-seat="2"] { --which: 2; --name: #ffb5d6; }
+[data-seat="3"] { --which: 3; --name: #f7e58b; }
+[data-seat="4"] { --which: 4; --name: #b3eba0; }
+[data-seat="5"] { --which: 5; --name: #8fe8f0; }
+[data-seat="6"] { --which: 6; --name: #ffaca0; }
+[data-seat="7"] { --which: 7; --name: #b5d3f7; }
+[data-seat="8"] { --which: 8; --name: #ffba85; }
+.face[data-seat=none] { background: none; }  /* nobody yet: an egg */
+.face[data-seat=none]::before { content: ""; position: absolute; inset: 6% 15% 2%; border: 2px dashed rgba(255, 255, 255, .6); border-radius: 50% 50% 50% 50% / 60% 60% 40% 40%; background: rgba(255, 255, 255, .1); }
+
+/* Glass: what lies on the hills. Nothing moves behind it, so it shows the picture that is out of focus already: a blur would be
+   worked out again for each frame. Only a window has one, because the whole page is behind it. */
+:is(#here-bar, #composer, #start > .card, #queue) { background: var(--pane); border: 0; box-shadow: var(--shine), var(--shadow); }
+dialog { background: var(--up); -webkit-backdrop-filter: blur(16px) saturate(1.6); backdrop-filter: blur(16px) saturate(1.6); border: 0; box-shadow: var(--shine), var(--shadow); }
+button { border-color: transparent; background: rgba(255, 255, 255, .13); font-weight: 600; }
+button:hover:enabled { background: rgba(255, 255, 255, .22); }
+button.plain { background: transparent; color: var(--ink); font-weight: 600; }
+button.plain:hover:enabled { background: var(--hover); }
+button.solid { font-weight: 700; }
+button.line { height: 32px; padding: 0 14px; }
+:is(input:not([type=radio], [type=checkbox]), select) { background: var(--code); }
+input::placeholder { color: #9db1c1; }  /* an example, and not something typed */
+
+/* the list on the left. It is painted, as if the hills were seen through it: that costs nothing */
+aside { margin: 16px 0 16px 16px; max-height: calc(100vh - 32px); padding: 20px 12px 16px; border: 0; gap: 22px; box-shadow: var(--shine), var(--shadow);
+  background: linear-gradient(rgba(9, 22, 36, .34), rgba(9, 22, 36, .34)), linear-gradient(180deg, #3d5a72 0%, #2e5c73 26%, #5d6470 36%, #96564f 43%, #8a5450 49%, #27697a 57%, #1f5a6d 68%, #1b4459 82%, #1c364b 100%), var(--side); }
+h1 { font-size: 19px; line-height: 24px; font-weight: 700; }
+.side-head { padding: 0 2px 0 12px; }
+.side-title { padding: 0 6px 4px 12px; }
+nav h2, aside .small, #simulated { margin-left: 12px; }
+.side-head button { width: 36px; height: 36px; background: rgba(255, 255, 255, .18); color: var(--ink); }
+aside h2 { font-size: 13px; line-height: 18px; font-weight: 600; }
+nav, #rooms { gap: 4px; }
+.room { padding: 10px 12px; border-radius: var(--r-row); }
+.room, .row { background: transparent; }
+:is(.room, .row):hover:enabled { background: rgba(255, 255, 255, .08); }
+.agent.open, .room[aria-current=true]:hover:enabled { background: var(--sel); }
+.agent.open > .row:hover:enabled { background: transparent; }
+.room[aria-current=true] { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08); }
+.top > :first-child { font-weight: 600; font-size: 15px; line-height: 22px; }
+.state { font-size: 13px; color: var(--dim); }
+.doing { font-size: 13px; }
+.row { padding: 4px 12px 4px 4px; gap: 8px; }
+.row .face { --size: 50px; }
+.more { padding: 4px 12px 14px; font-size: 13px; }
+.buttons { margin-left: 0; }
+#simulated { font-size: 13px; line-height: 18px; color: var(--dim); }
+.places { gap: 0; }
+.places button { padding: 0 16px; font-size: 14px; border-radius: 99px; }
+
+/* on top: the room, and beside it the places that are not one */
+header { min-height: 0; padding: 16px 24px 4px; }
+#here-bar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; min-width: 0; max-width: 100%; height: 44px; padding: 10px 20px; border-radius: 24px; overflow: hidden; }  /* one line: a second one would take the room of a request */
+:is(#here, #path) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#here { max-width: 100%; font-size: 16px; line-height: 24px; font-weight: 700; }
+#path { flex: 1 1 120px; max-width: max-content; color: var(--dim); direction: rtl; }  /* its end says more than its start */
+#path::before { content: "\200e"; }
+#path:empty { display: none; }
+@media (max-width: 831.98px) {  /* the list is above the conversation: it gets out of the way */
+  aside { margin-right: 16px; }
+  :is(#rooms, #agents) { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); align-items: start; }
+  .places { flex-flow: row wrap; }
+}
+@media (min-width: 832px) {  /* it is beside it */
+  main { flex-basis: 552px; }
+  #offline { left: 304px; right: 24px; }
+}
+@media (min-width: 1000px) {  /* and there is room beside the name of the room */
+  header { padding-right: 344px; }
+  .places { position: absolute; z-index: 1; top: 16px; right: 24px; flex-direction: row; gap: 2px; padding: 4px; border-radius: 99px;
+    background: var(--pane); box-shadow: var(--shine), var(--shadow); }
+  .places .icon { display: none; }
+  .places button { display: flex; align-items: center; gap: 7px; height: 36px; }
+}
+
+/* the conversation: bubbles, and a character beside each */
+.column { padding: 10px 24px 14px; line-height: 22px; }
+#log { mask-image: linear-gradient(transparent, #000 12px, #000 calc(100% - 12px), transparent); }
+#messages > li + li { margin-top: 14px; }
+#older { background: var(--bubble); }
+#older:hover:enabled { background: #22384b; }
+.status { font-size: 13px; line-height: 18px; color: var(--faint); }
+.from-human { width: fit-content; max-width: min(540px, 86%); margin-left: auto; padding: 11px 17px; gap: 2px; border-radius: var(--r-bubble) var(--r-bubble) 7px var(--r-bubble); background: var(--mine); }
+.from-human .body { max-width: none; padding: 0; background: none; align-self: flex-start; }
+.from-human .status { color: #e4effd; }
+.from-agent { position: relative; display: block; width: fit-content; min-width: 260px; max-width: min(600px, 100% - 54px); margin-left: 54px; padding: 11px 18px 13px; border-radius: var(--r-bubble) var(--r-bubble) var(--r-bubble) 7px; background: var(--bubble); }
+.from-agent.follows { min-width: 0; padding: 5px 18px; }
+.from-agent.follows:has([open]) { padding-bottom: 16px; }
+.from-agent > .face { --size: 46px; position: absolute; left: -54px; bottom: 0; }
+.head .to-whom { color: var(--dim); }
+.who { font-weight: 700; }
+:is(.from-hub, .entry, .result) { width: fit-content; max-width: 100%; border-radius: 15px; background: var(--bubble); }
+.from-hub { padding: 5px 14px; color: var(--dim); }
+:is(.entry, .result) { border-block: 2px solid transparent; background-clip: padding-box; }  /* a gap between them that takes no room */
+.entry { padding-inline: 11px 14px; }
+.result { padding: 0 12px; }
+.result .run > summary { min-height: 24px; margin: 0 -12px; padding: 3px 12px; border-radius: 13px; }
+.result:has([open]) { width: 100%; padding-bottom: 6px; }
+.run > summary { font-size: 14px; color: var(--dim); }
+.reasoning dl { border: 0; font-size: 14px; }
+summary:hover { background: var(--hover); }
+
+/* what waits for an answer, and the box to write in */
+#dock > #strips { margin: 0 -24px; }
+#queue { padding: 2px 6px 2px 18px; border-radius: 18px; color: var(--ink); }
+#queue-text:empty { display: none; }
+#queue:has(#queue-text:empty) { padding-left: 8px; }
+.strip { padding: 16px 22px; background: var(--pane); box-shadow: inset 0 0 0 .5px var(--waitline), inset 0 0 26px rgba(255, 190, 80, .14), var(--low); }
+.strip:focus-visible { outline-offset: -6px; }  /* clear of the amber edge */
+.strip[data-outcome] { border-color: rgba(255, 255, 255, .4) rgba(255, 255, 255, .2) rgba(255, 255, 255, .2); box-shadow: var(--low); }
+.strip-head { position: relative; min-height: 32px; padding-left: 46px; gap: 0 12px; }
+.strip-head .face { --size: 44px; position: absolute; top: -7px; left: -6px; }
+.strip-head h3 { font-size: 18px; line-height: 24px; font-weight: 700; }
+.strip .input { margin-top: 10px; }
+.strip-foot { margin-top: 12px; }
+.strip-head > .waited { color: #ffe0a3; }
+.outcome { border-radius: 4px; }
+.input dd.reason { padding-left: 10px; box-shadow: inset 2px 0 var(--line2); }  /* the agent's words, and not the page's */
+:is(.redacted, .risk, .elsewhere b) { border: 0; background: #57401a; box-shadow: inset 0 0 0 1px var(--waitline); }
+:is(.strip, .run) .input dd.main { padding: 12px 16px; border: 0; font-size: 14px; }
+.how { font-size: 13px; color: var(--dim); }
+:is(.redacted, .risk) { padding: 10px 16px; }
+.choice button { height: 42px; }
+.choice .deny { padding: 0 20px; background: rgba(6, 16, 26, .5); }
+.choice .deny:hover:enabled { background: rgba(6, 16, 26, .8); }
+.choice .allow { padding: 0 22px; }
+.choice label { color: var(--dim); }
+.choice select { height: 40px; border-radius: 99px; background: rgba(6, 16, 26, .5); }
+#composer { padding: 14px 14px 12px 20px; border-radius: var(--r-card); }
+.box { margin: 0 -6px 0 -8px; padding: 2px 6px 2px 8px; border: 0; background: none; box-shadow: none; }
+#composer:has(#text:focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .8), var(--shadow); }
+.to { margin-top: 8px; gap: 8px; }
+.chip { min-height: 34px; padding: 0 14px 0 6px; gap: 4px; border: 0; background: rgba(6, 16, 26, .45); color: var(--ink); font-size: 14px; }
+.chip .face { --size: 28px; margin: -2px 0; }
+.chip:hover { background: rgba(6, 16, 26, .7); }
+.chip:has(:checked) { background: var(--name); color: #0b1c2b; font-weight: 600; }
+#send { width: 40px; height: 40px; }
+#send:disabled { background: rgba(255, 255, 255, .3); color: #0d2032; }
+#credits { margin-top: 6px; padding: 0 6px 0 0; font-size: 13px; color: var(--dim); }
+
+/* a room where nothing has happened yet */
+#start > .card { padding: 26px 30px 28px; border-radius: 34px; box-shadow: var(--shine), var(--low); }
+.seat { background: transparent; border-radius: 24px; font-size: 15px; }
+.seat .face { --size: 72px; }
+.seat .small { font-size: 13px; }
+#hello-more { font-size: 16px; line-height: 23px; }
+
+/* windows */
+dialog { --up: rgba(17, 40, 59, .92); width: calc(100% - 32px); padding: 26px; scroll-padding-top: 72px; }
+.dialog-head { position: sticky; top: -25px; z-index: 1; margin: -25px -25px -10px; padding: 15px 25px 10px; border-radius: 29px 29px 0 0; background: var(--up); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }  /* Done stays in reach */
+@media (max-height: 776px) {
+  dialog { padding-block: 18px; }
+  dialog, dialog form { gap: 10px; }
+  dialog form > label { gap: 4px; }
+  dialog form > .small { margin-top: -6px; }
+  dialog form > .error:empty { margin-top: -10px; }
+  .dialog-head { top: -17px; margin-top: -17px; }
+}
+dialog h2 { font-size: 22px; line-height: 28px; font-weight: 700; }
+:is(dialog h3, dialog legend, dialog form > label) { font-size: 14px; font-weight: 600; color: var(--ink); }
+.dialog-face .face { --size: 72px; margin: -6px -4px -6px -6px; }
+.ends button, .dialog-head button { height: 42px; padding: 0 20px; }
+.ends .solid { padding: 0 24px; }
+#programs label:has(:checked), :is(#modes, #what) label:has(:checked) { background: rgba(255, 255, 255, .2); }
+:is(#modes, #what) { margin: 0 -14px; }
+:is(#modes, #what) legend { padding-left: 14px; }
+:is(#modes, #what) label { padding: 9px 14px; }
+@media (max-height: 776px) { :is(#modes, #what) label { padding-block: 6px; } }
+#programs label { border-radius: 11px; color: var(--ink); font-weight: 600; }
+.tick input { appearance: none; position: relative; width: 20px; height: 20px; border: 1px solid var(--line2); border-radius: 6px; background: var(--code); }
+.tick input:checked { border-color: transparent; background: var(--btn); }
+.tick input:checked::after { content: ""; position: absolute; left: 6px; top: 1px; width: 6px; height: 11px; border: solid var(--onbtn); border-width: 0 2.4px 2.4px 0; transform: rotate(45deg); }
+:is(#what-runs, #issued-config) { border-color: transparent; }
+:is(#modes, #what) b { font-weight: 600; }
+:is(#profiles, #runs, #rules, #decisions) li { padding: 10px 14px; margin-top: 4px; border: 0; border-radius: var(--r-row); background: rgba(5, 14, 24, .34); font-size: 13px; }
+#decisions li { padding: 2px 14px; }
+#decisions :is(.input, .why) { padding-left: 24px; }
+#decisions summary, .run > summary { font-size: 13px; }
+#profiles .approved { font-weight: 600; }
+#profiles b, #rules b { font-weight: 600; }
+
+/* no connection: all of it is dimmed, and the reason is on top */
+#live:disabled > :is(aside, main) { opacity: 1; }
+#live:disabled::after { content: ""; position: fixed; inset: 0; z-index: 1; background: var(--veil); pointer-events: none; }
+#offline { z-index: 2; top: 76px; padding: 12px 20px; border-radius: 22px; background: #5c2320; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--bad), var(--shadow); }
+
+/* for who asked their system for less glass, or for more contrast */
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root { --up: #12293a; --bubble: #0c1b29; --code: #060f19; --sel: #07131f; --glass: linear-gradient(#0000, #0000); }
+  dialog { --up: #11283b; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .dialog-head { background: var(--up); }
+}
+@media (prefers-contrast: more) {
+  :root { --line2: rgba(255, 255, 255, .8); --shine: inset 0 0 0 1px rgba(255, 255, 255, .8); }
+  button { border-color: var(--line2); }
+  .chip, #programs label:has(:checked), :is(#modes, #what) label:has(:checked), .room[aria-current=true] { box-shadow: inset 0 0 0 1px var(--line2); }
+}
+
+/* A new request has no motion: it must not be answered while it is still half to be seen. */
+@media (prefers-reduced-motion: no-preference) {
+  dialog::backdrop, .run > div, #decisions .input { animation: show .14s ease-out; }
+  @keyframes show { from { opacity: 0; } }
+  summary .icon { transition: transform .16s cubic-bezier(.22, 1, .36, 1); }
+  summary, :is(#programs, #modes, #what) label { transition: background-color .12s ease; }
+}

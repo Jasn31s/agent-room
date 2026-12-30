@@ -1,0 +1,123 @@
+"use strict";
+// The Mac app: a window around the hub and its page (ARCHITECTURE §11). It has no way into the hub but the one a browser has, the
+// one-time address, which it reads from the hub's output as the human does in a terminal. It never starts the hub with --live.
+const { app, BrowserWindow, Menu, Notification, dialog } = require("electron");
+const { execFileSync, spawn } = require("node:child_process");
+const path = require("node:path");
+
+const PYTHON = path.join(app.isPackaged ? process.resourcesPath : __dirname, "python", "bin", "python3");  // made by pack.sh
+const ADDRESS = /^ {2}(http:\/\/127\.0\.0\.1:\d+\/ui\/[\w-]+\/\?token=[\w-]+)\n/m;
+const SLOW = 25_000;  // milliseconds: more than one try of the hub's to stop every agent takes
+
+const hubs = new Set();     // the ones that have not exited. The app waits for them, but no longer than SLOW
+const waiting = new Map();  // window -> how many requests wait for the human in it
+
+// Chrome refuses the first two for a browser that is in use, because whoever sets them can use its logins. The last writes them to a file.
+if (app.isPackaged) for (const name of ["remote-debugging-port", "remote-debugging-pipe", "log-net-log"]) app.commandLine.removeSwitch(name);
+
+// One hub and its window, which end together.
+function open(program) {
+  // Detached: in a session of its own, so that it can finish when the app is killed, and so that what it leaves can be found.
+  const hub = spawn(PYTHON, ["-I", "-m", program, "--app"], { detached: true });
+  const win = new BrowserWindow({ width: 1440, height: 900, backgroundColor: "#142a47", webPreferences: { partition: `hub-${hub.pid}` } });  // kept in memory only
+  const name = program === "agent_room" ? "Agent Room" : "The demo room";
+  let said = "", wrong = "", late;
+  hubs.add(hub);
+  waiting.set(win, 0);
+
+  const again = () => setTimeout(() => hub.stdin.write("\n"), 1000);  // for another address. Not at once: it may fail each time
+  hub.stdin.on("error", () => {});  // it has exited, and "close" says so
+  hub.stderr.setEncoding("utf8").on("data", (text) => { wrong = (wrong + text).slice(-2000); });
+  hub.stdout.setEncoding("utf8").on("data", (text) => {
+    said += text;
+    const found = ADDRESS.exec(said);
+    if (!found || win.isDestroyed()) return;
+    const start = said.indexOf("Agent Room. ");  // it says that only once, and so -1 with another address
+    if (start > 0) note(win, said.slice(0, start).trim());  // the demo's steps: it prints them first
+    said = "";
+    const room = /#\d+$/.exec(win.webContents.getURL())?.[0] ?? "";  // if the page has been there before: the one that was open
+    win.loadURL(found[1] + room).catch(again);
+  });
+  hub.on("error", (error) => { wrong += error.message; });  // it could not be started
+  hub.on("close", (code) => {
+    if (!win.isDestroyed()) win.destroy();
+    clearTimeout(late);  // after that, because "closed" sets it
+    if (code !== 0) {
+      try { execFileSync(PYTHON, ["-I", "-m", "agent_room.session", String(hub.pid)]); } catch { /* there is no more to be done */ }
+      dialog.showErrorBox(`${name} has stopped`, wrong.trim() || "It did not say why.");
+    }
+    done();
+  });
+  function done() {
+    hubs.delete(hub);
+    if (!hubs.size) app.exit(0);
+  }
+
+  win.on("closed", () => {
+    waiting.delete(win);
+    count();
+    shown?.close();
+    hub.stdin.end();  // the hub stops every agent and exits. A crash of the app does the same
+    late = setTimeout(() => {
+      dialog.showErrorBox(`${name} has not finished yet`, "An agent has not stopped, or something could not be saved or deleted, for example because the disk is full. "
+        + "It keeps trying without a window.");
+      done();
+    }, SLOW);
+  });
+  win.webContents.on("render-process-gone", again);
+  app.on("child-process-gone", (event, { serviceName }) => serviceName === "network.mojom.NetworkService" && again());  // the cookie was in it
+  // shortcut: a request that comes in the moment another one goes leaves the number as it is, and brings no second notification.
+  let shown = null;
+  win.on("page-title-updated", (event, title) => {
+    const before = waiting.get(win), now = Number(/^\((\d+)\) /.exec(title)?.[1] ?? 0);
+    waiting.set(win, now);
+    count();
+    if (!now || now > before) shown?.close();  // answered, or a new one takes its place
+    if (now <= before || win.isFocused()) return;
+    shown = new Notification({ title: "An agent needs you", body: "Open Agent Room to answer." });  // no more: it can be read on a locked screen
+    shown.on("click", () => win.show());
+    shown.show();
+  });
+  confine(win);
+  return win;
+}
+
+// Drawn into the icon: macOS shows a real badge only of an app that may send notifications.
+function count() {
+  const all = [...waiting.values()].reduce((sum, n) => sum + n, 0);
+  app.dock?.setIcon(path.join(__dirname, "dock", `${Math.min(all, 10)}.png`));  // the last one says 9+
+}
+
+// Electron allows a page more than a browser does: every permission without a question, new windows, and to go anywhere.
+function confine({ webContents }) {
+  webContents.session.setPermissionRequestHandler((contents, permission, answer) => answer(false));
+  webContents.session.setPermissionCheckHandler(() => false);
+  webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  webContents.on("will-navigate", (event) => event.preventDefault());
+}
+
+// What to do in the demo, beside the faces and above the message box.
+function note(parent, text) {
+  const { x, y, width } = parent.getBounds();
+  const win = new BrowserWindow({ parent, x: x + width - 352, y: y + 92, width: 340, height: 400, title: "Demo", show: false, webPreferences: { partition: "note" } });
+  win.once("ready-to-show", () => win.showInactive());  // the first click is for the demo
+  win.loadURL(`data:text/plain;charset=utf-8,${encodeURIComponent(text)}`);
+  confine(win);
+  parent.on("closed", () => win.isDestroyed() || win.destroy());  // a Mac leaves it open
+}
+
+app.on("before-quit", (event) => {  // also when the window has been closed, and when the human logs out
+  if (!hubs.size) return;
+  event.preventDefault();
+  for (const win of waiting.keys()) win.destroy();
+});
+
+app.whenReady().then(() => {
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { role: "appMenu" },
+    { label: "File", submenu: [{ label: "Open Demo Room", click: () => open("tests.m3_demo") }, { type: "separator" }, { role: "close" }] },
+    { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },
+  ]));
+  Notification.removeAll();  // what a crash has left. And macOS asks now whether it may show any, and not at the first request
+  open("agent_room").on("closed", () => app.quit());  // also if the demo is open: nothing would bring this window back
+});

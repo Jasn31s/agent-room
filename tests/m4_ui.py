@@ -25,8 +25,8 @@ from .util import until
 
 NAP = f"sleep 61.{os.getpid()}"  # a command that takes a minute, and can be told from those of another suite that runs at the same time
 TOLD = ("turn", 0, 3), ("turn", 8, None)  # a turn in which the simulated Codex takes in a message, and says nothing. Without a script for it, it exits
-ALLOW_MEANS = ("This runs the agent's code as you, outside any sandbox. If you remember an allow, it covers these commands on any commit "
-               "that an agent names, not only this one.")
+ALLOW_MEANS = ("This runs the agent's code as you, outside any sandbox. If you allow more than \"just this one\", these commands run "
+               "without asking on any commit an agent names.")
 
 
 class Tests(UiCase):
@@ -287,7 +287,7 @@ class Tests(UiCase):
     async def test_ac22_a_room_without_a_repository_says_so(self):
         await self.visit("demo")
         dialog = await self.open_tests()
-        await expect(dialog).to_have_text(re.compile("This room's project was not a git repository when the room was made. There is no commit here that could be tested."), use_inner_text=True)
+        await expect(dialog).to_have_text(re.compile("This project wasn't a git repository when you made the room, so there's no commit to test."), use_inner_text=True)
         for offer in (dialog.get_by_role("form"), dialog.get_by_role("button", name="Run the tests"), dialog.get_by_text("Recent runs")):
             await expect(offer).to_be_hidden()
         await self.press(dialog, "Done")
@@ -474,8 +474,8 @@ class Tests(UiCase):
         self.assertEqual(await card.locator("dd").all_text_contents(), [self.sha, "true", "cat a.txt"])
         await self.seen(self.agent_box("ann"), "Wants to run the tests")
         answer, allow, deny = card.get_by_label("Answer for"), card.get_by_role("button", name="Allow"), card.get_by_role("button", name="Deny")
-        self.assertEqual(await answer.locator("option").all_text_contents(), ["just this one", "every time ann asks", "every time in code", "everywhere, only to deny"])
-        for label, can in (("everywhere, only to deny", False), ("every time ann asks", True), ("every time in code", True), ("just this one", True), ("everywhere, only to deny", False)):
+        self.assertEqual(await answer.locator("option").all_text_contents(), ["just this one", "every time ann asks this", "every time in code", "everywhere, only to deny"])
+        for label, can in (("everywhere, only to deny", False), ("every time ann asks this", True), ("every time in code", True), ("just this one", True), ("everywhere, only to deny", False)):
             await answer.select_option(label=label)
             await (expect(allow).to_be_enabled() if can else expect(allow).to_be_disabled())
             await expect(deny).to_be_enabled()
@@ -494,7 +494,7 @@ class Tests(UiCase):
         await expect(line).to_have_text(f"ann asked to test {self.sha[:12]} Denied by you")
 
         card = await self.asks(ann)
-        await card.get_by_label("Answer for").select_option(label="every time ann asks")
+        await card.get_by_label("Answer for").select_option(label="every time ann asks this")
         await self.press(card, "Allow")
         await self.over(2)
         sha = self.commit("echo two > a.txt", self.hub.agent(ann)["worktree_path"])
@@ -592,6 +592,7 @@ class Tests(UiCase):
                             self.assertEqual(await self.page.evaluate(wide), [])
                         for place in places:
                             seen = await self.page.evaluate(faint, place)
+                            self.assertEqual((await self.dim())[1], [], place)  # on what is really behind it
                             self.assertEqual([one for one in seen if one[0] < 4.5], [], place)
                             self.assertGreater(len(seen), 0, place)
                     await self.press(dialog, "Done")
