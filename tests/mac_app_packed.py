@@ -33,7 +33,8 @@ function run([what, ...args]) {
     if (what === "menu") { app.menuBars[0].menuBarItems.byName(args[0]).menus[0].menuItems.byName(args[1]).click(); return "yes" }
     if (what === "windows") return JSON.stringify(app.windows().map((win) => [win.name(), win.position(), win.size()]));
     if (what === "close") { app.windows[0].buttons.whose({ subrole: "AXCloseButton" })[0].click(); return "yes" }
-    if (what === "badge") return String(se.processes.byName("Dock").lists[0].uiElements.byName("Agent Room").attributes.byName("AXStatusLabel").value() ?? "");
+    if (what === "badge") return String(se.processes.byName("Dock").lists[0].uiElements.byName(args[0]).attributes.byName("AXStatusLabel").value() ?? "");
+    if (what === "center") { const out = []; for (const p of se.processes.whose({ name: { _contains: "otification" } })()) for (const win of p.windows()) for (const el of all(win)) out.push(p.name() + " " + el.role() + " " + names(el).join(" | ") + " " + el.actions().map((a) => a.name()).join(",")); return out.join("\\n") }
     if (what === "show") { const out = []; for (const win of app.windows()) for (const el of all(win)) out.push(el.role() + " " + names(el).join(" | ")); return out.join("\\n") }
 }
 """
@@ -107,7 +108,9 @@ def ask():
         assert ax("press", "AXCheckBox", name) == "yes"
     assert ax("write", "Go.") == "yes"
     until("the message is sent", lambda: ax("press", "AXButton", "Send") == "yes")
-    until("the number is in the Dock", lambda: ax("badge") == "1")
+    until("the request is there", lambda: json.loads(ax("windows"))[0][0] == "(1) Agent Room")
+    time.sleep(3)
+    print("BADGE", repr(ax("badge", "Agent Room", check=False)), ax("center", check=False))
 
 
 ENDS = {"close": lambda: ax("close"),
@@ -120,36 +123,47 @@ def program():
     return next(pid for pid, args in ours().items() if args.startswith(str(PROGRAM)))
 
 
-def downloaded():
-    """An experiment: the app with the mark that a browser puts on a download, and then with the owner's yes on the app alone."""
-    import uuid
-    mark = lambda flags: f"{flags};{int(time.time()):x};Safari;{uuid.uuid4()}"
-    subprocess.run(["xattr", "-r", "-w", "com.apple.quarantine", mark("0181"), APP], check=True)
-    for name in ("quarantined", "approved"):
-        if name == "approved":
-            subprocess.run(["xattr", "-w", "com.apple.quarantine", mark("01c1"), APP], check=True)
-        with tempfile.TemporaryDirectory() as folder:
-            done = subprocess.Popen(["open", "-n", "-a", APP, "--stderr", f"{folder}/said", "--env", f"AGENT_ROOM_HOME={folder}/hub"])
-            time.sleep(12)
-            picture(name)
-            print(name, done.poll(), ours(), sep="\n")
-            print(subprocess.run(["xattr", "-p", "com.apple.quarantine", APP, PYTHON], capture_output=True, text=True).stdout)
-            done.kill()
-            for pid in ours():
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
-            subprocess.run(["killall", "CoreServicesUIAgent"])
-            time.sleep(2)
+PROBE = """const { app, BrowserWindow, Notification } = require("electron"), wait = (s) => new Promise((r) => setTimeout(r, s * 1000));
+app.whenReady().then(async () => {
+    new BrowserWindow({ width: 300, height: 200, x: 20, y: 60 });
+    console.error("PROBE badge without a question", app.setBadgeCount(3)); await wait(9);
+    if (process.env.ASK) { console.error("PROBE supported", Notification.isSupported()); await wait(12); }
+    const n = new Notification({ title: "An agent needs you", body: "Open Agent Room to answer." });
+    for (const e of ["show", "failed", "click", "close"]) n.on(e, (event, more) => console.error("PROBE", e, more));
+    n.show(); await wait(6); console.error("PROBE badge again", app.setBadgeCount(4)); await wait(9); app.exit(0);
+});"""
+
+
+def probe():
+    """An experiment: when does the number in the Dock show, and does macOS ask about notifications?"""
+    import shutil
+    for ask_first in ("1", ""):
+        name = f"Probe{len(ask_first)}"
+        copy = Path(f"/Applications/{name}.app")
+        subprocess.run(["ditto", APP, copy], check=True)
+        shutil.rmtree(copy / "Contents/Resources/python")
+        (copy / "Contents/Resources/app.asar").unlink()
+        (copy / "Contents/Resources/app").mkdir()
+        (copy / "Contents/Resources/app/package.json").write_text(json.dumps({"name": name, "main": "main.js"}))
+        (copy / "Contents/Resources/app/main.js").write_text(PROBE)
+        for key in ("CFBundleIdentifier", "CFBundleName", "CFBundleDisplayName"):
+            subprocess.run(["plutil", "-replace", key, "-string", f"io.github.jasn31s.{name}" if key.endswith("Identifier") else name, copy / "Contents/Info.plist"], check=True)
+        print(subprocess.run(["codesign", "--force", "--deep", "--sign", "-", copy], capture_output=True, text=True).stderr)
+        said = Path(tempfile.gettempdir()) / f"said-{name}"
+        subprocess.run(["open", "-a", copy, "--stderr", said, "--env", f"ASK={ask_first}", "--env", "ELECTRON_DEBUG_NOTIFICATIONS=1"], check=True)
+        for n in range(9):
+            time.sleep(3)
+            picture(f"{name}-{n}")
+            print(name, n, "badge", repr(ax("badge", name, check=False)), "center", ax("center", check=False)[:1500], sep="\n  ")
+        time.sleep(8)
+        print(said.read_text()[-3000:])
 
 
 def main(dmg):
     install(dmg)
     for command in (["sw_vers"], ["spctl", "--status"], ["spctl", "-a", "-vv", APP]):
         print(command, subprocess.run(command, capture_output=True, text=True))
-    downloaded()
-    install(dmg)
+    probe()
     for name, end in ENDS.items():
         with tempfile.TemporaryDirectory() as folder:
             said = start(Path(folder) / "hub")
