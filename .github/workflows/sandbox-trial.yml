@@ -1,0 +1,24 @@
+# A trial, not a part of the app: does the fence of trial/fence.sb hold on the Macs of GitHub? One line for each attack is in the log and the summary.
+name: Sandbox trial
+on:
+  push:
+    branches: [claude/optimistic-pascal-skbpnq]
+permissions:
+  contents: read
+concurrency:
+  group: sandbox-trial
+  cancel-in-progress: true
+jobs:
+  fence:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sandbox-trial/attacks.sh 2>&1 | tee result.txt; code=${PIPESTATUS[0]}; { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; exit "$code"
+        shell: bash

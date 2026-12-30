@@ -1,0 +1,110 @@
+;; One fence around a copy of a project. attacks.sh writes the real values in place of the three (param ...).
+;; PROJECT and TMP must be real paths (pwd -P), because macOS compares the real path of a file and not the one that was asked for.
+;; The last rule that matches wins. attacks.sh adds the folders of tools that lie elsewhere (for example ~/hostedtoolcache/node).
+(version 1)
+(deny default)
+;; "deny default" leaves these four open: launchd's lists of jobs, the helpers inside other apps, and two fcntls that change a file
+;; through a descriptor that may only read (F_MAKECOMPRESSED, F_TRANSFEREXTENTS). Codex and darkmux found them.
+(deny process-info*)
+(deny mach-lookup (xpc-service-name-prefix ""))
+(deny system-fcntl (fcntl-command 80 110))
+
+;; Programs. All that starts in here stays in here. launchctl does not: it asks launchd to start a job outside.
+(allow process-fork)
+(allow process-exec)
+(deny process-exec (literal "/bin/launchctl"))
+(allow process-info* (target same-sandbox))
+(allow signal (target same-sandbox))
+
+;; The system and the tools: read only.
+(allow file-map-executable)
+(allow file-read* file-test-existence
+  (literal "/")
+  (subpath "/System")
+  (subpath "/private/preboot/Cryptexes")
+  (subpath "/usr")
+  (subpath "/bin")
+  (subpath "/sbin")
+  (subpath "/private/etc")
+  (subpath "/private/var/select")
+  (literal "/private/var/db/xcode_select_link")
+  (subpath "/private/var/db/timezone")
+  (subpath "/Library/Apple")
+  (subpath "/Library/Developer")
+  (subpath "/Library/Frameworks")
+  (regex #"^/Applications/Xcode[^/]*\.app(/|$)")
+  (literal "/Library/Preferences/com.apple.dt.Xcode.plist") ; whether you have agreed to Xcode's licence
+  (subpath "/opt/homebrew"))
+;; The whole disk is there a second time below /System, and Homebrew's servers keep their data below var.
+(deny file-read* file-test-existence
+  (subpath "/System/Volumes/Data")
+  (subpath "/opt/homebrew/var")
+  (subpath "/usr/local/var")
+  (literal "/bin/launchctl"))
+(allow file-read-metadata file-test-existence
+  (literal "/etc")
+  (literal "/tmp")
+  (literal "/var")
+  (literal "/Applications")
+  (path-ancestors "/private/var/db/timezone")
+  (path-ancestors "/Library/Developer")
+  (path-ancestors "/opt/homebrew")
+  (subpath "/dev"))
+
+;; Devices that keep nothing. No terminals.
+(allow file-read* file-write-data file-ioctl
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/dtracehelper"))
+(allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
+(allow file-read-data file-write-data (subpath "/dev/fd"))
+
+;; The copy of the project and a temporary folder of its own, which also holds its home folder.
+(allow file-read-metadata file-test-existence
+  (path-ancestors (param "PROJECT"))
+  (path-ancestors (param "TMP")))
+(allow file-read* file-test-existence file-write*
+  (subpath (param "PROJECT"))
+  (subpath (param "TMP")))
+
+;; The network: one port of this Mac, where the hub's proxy listens. No names are looked up in here, the proxy does that.
+(allow network-outbound (remote ip (param "PROXY")))
+
+;; Services of macOS that nearly every program asks for: users and groups, the log, temporary folders, notifications.
+;; Not here, on purpose: com.apple.SecurityServer and com.apple.securityd.xpc (Keychain), launchservicesd and coreservicesd (open),
+;; appleevents (AppleScript), cfprefsd (it writes files for others), mDNSResponder (names), pasteboard, windowserver.
+(allow mach-lookup
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.system.opendirectoryd.membership")
+  (global-name "com.apple.bsd.dirhelper")
+  (global-name "com.apple.logd")
+  (global-name "com.apple.system.logger")
+  (global-name "com.apple.system.notification_center"))
+(allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
+;; Python's locks between processes, and no other name: two fences could talk through one.
+(allow ipc-posix-sem (ipc-posix-name-prefix "/mp-"))
+;; "deny default" leaves these open too (darkmux found them): objects for the whole Mac that outlive the program.
+(deny syscall-unix (syscall-number SYS_msgget SYS_msgsys SYS_shmget SYS_shmsys SYS_semget SYS_semsys))
+
+;; What the machine is. Not kern.proc.all and kern.procargs2: they show the programs of others and their environment.
+(allow sysctl-read
+  (sysctl-name-prefix "hw.")
+  (sysctl-name-prefix "machdep.")
+  (sysctl-name-prefix "kern.os")
+  (sysctl-name-prefix "kern.max")
+  (sysctl-name "kern.argmax")
+  (sysctl-name "kern.bootargs")
+  (sysctl-name "kern.boottime")
+  (sysctl-name "kern.hostname")
+  (sysctl-name "kern.ngroups")
+  (sysctl-name "kern.secure_kernel")
+  (sysctl-name "kern.sysv.semmns")
+  (sysctl-name "kern.tcsm_available")
+  (sysctl-name "kern.tcsm_enable")
+  (sysctl-name "kern.usrstack64")
+  (sysctl-name "kern.version")
+  (sysctl-name "kern.willshutdown")
+  (sysctl-name "security.mac.lockdown_mode_state")
+  (sysctl-name "sysctl.proc_cputype")
+  (sysctl-name "vm.loadavg"))
+(allow sysctl-write (sysctl-name "kern.grade_cputype") (sysctl-name "kern.tcsm_enable"))
