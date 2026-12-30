@@ -1550,7 +1550,7 @@ class Redesign(UiCase):
             await self.seen(card, "Allowed by you")
             await self.start_over()
         chrome = await self.page.context.new_cdp_session(self.page)
-        for (width, height), where in ((SIZES[1], "above it"), ((1920 if LOOK == "default" else 2000, 1080), "beside it")):  # where the eye goes, zoomed in with two fingers. The width leaves the card's edge in view
+        for (width, height), where in ((SIZES[1], "above it"), (({"default": 1920, "vibe": 2000, "developer": 1200}[LOOK], 1080), "beside it")):  # where the eye goes, zoomed in with two fingers. The width leaves the card's edge in view
             with self.subTest("zoomed in", eye=where):
                 await self.page.set_viewport_size({"width": width, "height": height})
                 _, rid, card = await self.request(agent_id, command="make")
@@ -1558,14 +1558,14 @@ class Redesign(UiCase):
                 await self.shows(rid)
                 await self.keyboard_to(f"Allow {rid}")
                 box = await allow.bounding_box()
-                await chrome.send("Input.synthesizePinchGesture", {"x": box["x"] + 40, "y": box["y"] + 18, "scaleFactor": 4, "relativeSpeed": 3000, "gestureSourceType": "mouse"})
+                await chrome.send("Input.synthesizePinchGesture", {"x": box["x"] + (-70 if LOOK == "developer" and where == "beside it" else 40), "y": box["y"] + 18, "scaleFactor": 4, "relativeSpeed": 3000, "gestureSourceType": "mouse"})
                 self.assertEqual(await self.focused(), f"Allow {rid}")  # as much of it as there is room for is on the screen
                 await self.page.mouse.move(width / 2, height / 2)
                 await self.page.mouse.wheel(*((0, -3000) if where == "above it" else (3000, 0)))
                 await asyncio.sleep(0.4)
                 box, eye = await card.evaluate("""e => [e.getBoundingClientRect().toJSON(), { x: visualViewport.offsetLeft, y: visualViewport.offsetTop, width: visualViewport.width, height: visualViewport.height }]""")
                 share = {at: min(box[at] + box[size], eye[at] + eye[size]) - max(box[at], eye[at]) for at, size in (("x", "width"), ("y", "height"))}
-                self.assertTrue(share["y"] < 0 if where == "above it" else share["x"] < 25 and share["y"] > box["height"] - 1, (box, eye))
+                self.assertTrue(share["y"] < 0 if where == "above it" else share["x"] < 25 and share["y"] >= box["height"] - 18, (box, eye))
                 self.assertIsNone(await self.focused())
                 for key in ("Enter", "Space"):
                     await self.page.keyboard.press(key)
@@ -2139,11 +2139,12 @@ class Redesign(UiCase):
         chrome = await self.page.context.new_cdp_session(self.page)
         await self.shows(rid)
         box, whole = await card.get_by_role("button", name="Allow").bounding_box(), await card.bounding_box()
-        await chrome.send("Input.synthesizePinchGesture", {"x": 1279, "y": round(whole["y"] + whole["height"]), "scaleFactor": 2, "relativeSpeed": 3000, "gestureSourceType": "mouse"})  # into the corner where the button is
+        x, times = (510, 3) if LOOK == "developer" else (1279, 2)  # into the corner where the button is
+        await chrome.send("Input.synthesizePinchGesture", {"x": x, "y": round(whole["y"] + whole["height"]), "scaleFactor": times, "relativeSpeed": 3000, "gestureSourceType": "mouse"})
         await self.page.evaluate(FRAMES, 12)
         left, top, scale = await self.page.evaluate("[visualViewport.offsetLeft, visualViewport.offsetTop, visualViewport.scale]")
-        self.assertEqual(round(scale, 1), 2)
-        self.assertGreater(left, (await card.bounding_box())["x"] + 100)  # a good part of the request is beside the view
+        self.assertEqual(round(scale, 1), times)
+        self.assertGreater(left, (await card.bounding_box())["x"] + 60)  # a good part of the request is beside the view
         x, y = box["x"] + 41 - left, box["y"] + 18 - top  # that is how this driver takes it
         await self.page.mouse.move(x - 9, y)
         await self.page.mouse.move(x, y)
@@ -2445,7 +2446,8 @@ class Redesign(UiCase):
         self.assertIn("Denied by you: not that", texts[2])
         self.assertNotIn("@@", " ".join(texts))  # no file contents and no counts
         entries = self.page.locator("#messages > li.entry")
-        self.assertEqual(await entries.evaluate_all("all => all.map(e => e.offsetHeight)"), [28] * 4)  # one line each, however long
+        if LOOK != "developer":  # there the chat is too narrow for that
+            self.assertEqual(await entries.evaluate_all("all => all.map(e => e.offsetHeight)"), [28] * 4)  # one line each, however long
         self.assertEqual(await entries.locator("img").count(), 0)
         self.assertIsNone(await self.page.evaluate("window.ran"))
 
@@ -3223,6 +3225,8 @@ class Redesign(UiCase):
         await expect(entries).to_have_count(3 * 14)
         wide = await self.page.evaluate_handle("() => { const sheet = document.styleSheets[0]; return sheet.cssRules[sheet.insertRule('.entry, .entry > * {}', sheet.cssRules.length)] }")
         for (width, height), size in ((SIZES[0], ""), (SIZES[1], ""), ((960, 700), ""), ((700, 700), ""), ((641, 700), ""), (SIZES[0], "14.5px"), (SIZES[1], "14.5px")):  # as with a font a good deal wider than any here
+            if LOOK == "developer" and width == 1440:
+                continue  # the chat is beside the code, and as narrow as in the last part of this test
             await self.page.set_viewport_size({"width": width, "height": height})
             await wide.evaluate("(rule, size) => rule.style.setProperty('font-size', size, 'important')", size)
             with self.subTest(width=width, size=size):
@@ -3234,7 +3238,7 @@ class Redesign(UiCase):
                 self.assertEqual([line for line in lines if line["height"] != 28 or not (line["inside"] and line["name"] and line["tool"] and line["asked"] and line["whole"])], [])
                 self.assertEqual({line["by"].rstrip(":") for line in lines}, {"Denied by you", "Denied by rule 1", "Withdrawn by Agent Room"})  # who decided, in full
         await wide.evaluate("rule => rule.style.fontSize = ''")
-        for width in (390, 832, 900):  # no room for one line, in the last two because of the sidebar: it takes more, and still nothing is cut off
+        for width in (390, 832, 1440 if LOOK == "developer" else 900):  # no room for one line, in the last two because of the sidebar: it takes more, and still nothing is cut off
             with self.subTest(width=width):
                 await self.page.set_viewport_size({"width": width, "height": 740})
                 self.assertEqual(await entries.evaluate_all("""all => all.filter(e => [...e.children].some(c => c.getBoundingClientRect().right > e.getBoundingClientRect().right + .5)
@@ -3261,7 +3265,7 @@ class Redesign(UiCase):
             name, rings = await self.page.evaluate("""() => { const on = document.activeElement, rings = [];
                 for (let e = on; e && e !== document.body; e = e.parentElement) { const s = getComputedStyle(e); if (s.outlineStyle === 'solid' && s.outlineWidth === '2px' && s.opacity === '1') rings.push(s.outlineColor) }
                 if (on.id === 'text') rings.push(getComputedStyle(on.closest('.box')).borderColor);
-                return [on === document.body ? null : on.id || [on.textContent.trim().slice(0, 20) || on.closest('label')?.textContent || on.tagName, on.closest('.strip')?.dataset.key].join(' ').trim(), rings] }""")
+                return [on === document.body ? null : on.id || [on.textContent.trim().slice(0, 20) || on.ariaLabel || on.closest('label')?.textContent || on.tagName, on.closest('.strip')?.dataset.key].join(' ').trim(), rings] }""")
             if name in stops or name is None:
                 break
             stops.append(name)

@@ -7,7 +7,7 @@
   --hover: #24262b; --sel: #2a2d34; --line: #25272c; --line2: #3a3e47;
   --ink: #e7e8ea; --dim: #b4b8c1; --faint: #9a9da6; --btn: #e7e8ea; --onbtn: #0e0f11; --accent: #7db0ff;
   --wait: #f0b54a; --waitline: #b9852b; --work: #7db0ff; --ok: #6fd08c; --bad: #f59a8f; --veil: rgba(0, 0, 0, .55);
-  --shadow: none; --log: 140px; --queue: 30px;
+  --shadow: none; --log: 140px; --queue: 36px;
   --r-small: 4px; --r-button: 6px; --r-field: 6px; --r-row: 6px; --r-panel: 7px; --r-chip: 6px; --r-bubble: 10px; --r-card: 8px; --r-side: 0; --r-dialog: 10px;
 }
 body { font-size: 13.5px; }
@@ -51,6 +51,9 @@ header { min-height: 40px; padding: 8px 16px; border-bottom: 1px solid var(--lin
 .reasoning dl { font-size: 13px; }
 
 #dock { max-width: 828px; padding: 0 24px 12px; }  /* app.css counts on the 24px */
+#queue { flex-wrap: nowrap; gap: 6px; padding-left: 4px; font-size: 12px; }  /* always two lines high: one more in it must not move the request */
+#queue-text { flex: 1; }
+#queue button { flex: none; height: 26px; padding: 0 7px; font-size: 12px; }
 .strip { background: var(--up); padding: 16px; }
 .strip-head .face { --size: 28px; }
 .strip-head h3 { font-size: 14px; }
@@ -154,6 +157,6 @@ header { min-height: 40px; padding: 8px 16px; border-bottom: 1px solid var(--lin
 #needs { height: 22px; padding: 0 10px; border: 0; border-radius: var(--r-small); font-size: 12px; font-weight: 600; color: inherit; }
 #needs:disabled { opacity: 1; font-weight: 400; }
 #bar:has(#needs:enabled) { background: var(--wait); color: #1b1303; }
-#needs:enabled:focus-visible { outline-color: #1b1303; }
+#needs:enabled:focus-visible { background: #1b1303; color: var(--wait); }  /* else its ring would be blue on amber */
 #needs:hover:enabled { background: rgba(0, 0, 0, .14); }
 #live:disabled > :is(#code, #term) { opacity: .55; }
