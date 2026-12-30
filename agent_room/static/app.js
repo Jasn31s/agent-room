@@ -188,7 +188,7 @@ const PROVIDER = { claude: "Claude Code", codex: "Codex", antigravity: "Antigrav
 const ATTACHED = "attached: permissions enforced by Codex Desktop, not verified by Agent Room";
 const MODE = {  // in a few words, and in full
   "read-only": ["can't edit files", "Can't edit files, but a command you allow can still change them. Asks before any command that could change something. Reads this project without asking. Codex can also read your files outside it without asking."],
-  "strict": ["asks before changes", "Reads freely. Asks before anything that could change something."],
+  "strict": ["asks before changes", "Asks before anything that could change something. Reads this project without asking. Codex can also read your files outside it without asking."],
   "workspace": ["edits files in this project", "Edits files and runs commands in this project without asking. Asks before it changes your files outside the project, and before a command goes online. Can read your files outside the project without asking."],
 };
 const WANTS = {  // what a request is for: on the request, beside the agent, and in the conversation

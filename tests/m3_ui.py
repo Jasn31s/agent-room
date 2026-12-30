@@ -35,7 +35,7 @@ COOKIE, SECRET = "agent_room_ui", "X-Agent-Room-Secret"
 MINE = f"headers: {{'{SECRET}': sessionStorage.getItem('secret')}}"  # what the page's own script sends with each request
 SPOKEN = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}
 CAN = {"read-only": ("Read only", "Can't edit files, but a command you allow can still change them. Asks before any command that could change something. Reads this project without asking. Codex can also read your files outside it without asking."),  # a permission mode in the page's words
-       "strict": ("Ask before changes", "Reads freely. Asks before anything that could change something."),
+       "strict": ("Ask before changes", "Asks before anything that could change something. Reads this project without asking. Codex can also read your files outside it without asking."),
        "workspace": ("Edit files", "Edits files and runs commands in this project without asking. Asks before it changes your files outside the project, and before a command goes online. Can read your files outside the project without asking.")}
 # What markup in agent text would leave in the page. Its own icons are left out only if they are, to the letter, what the page writes.
 FOREIGN = """root => [...root.querySelectorAll('script, img, a, style, svg')].filter(e => !/^<svg class="icon" aria-hidden="true"><use href="#i-[a-z]+"><\\/use><\\/svg>$/
