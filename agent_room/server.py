@@ -46,7 +46,7 @@ def _answering(tool):
 
 
 def build_app(hub: Hub):
-    room = MCPServer("room", instructions=ROOM_INSTRUCTIONS)
+    room = MCPServer("room", instructions=ROOM_INSTRUCTIONS, log_level="WARNING")  # else what an agent sends to a tool is logged when it is refused
 
     @room.tool()
     async def send_message(to: list[str], text: str, ctx: Context) -> dict:
@@ -161,7 +161,7 @@ async def serve(hub: Hub, port: int = 0):
     async def app(scope, receive, send):  # the page's path is the human's; every other path needs an agent's token
         await (ui if scope["type"] == "http" and scope["path"].startswith(ui.path) else agents)(scope, receive, send)
 
-    # An attached session keeps a connection open for as long as it likes, and would keep the hub from exiting.
+    # A client can keep a request open for as long as it likes, and would keep the hub from exiting.
     server = _Server(uvicorn.Config(app, log_level="warning", lifespan="on", timeout_graceful_shutdown=5))
     server.hub, server.ui = hub, ui
     task = asyncio.create_task(server.serve(sockets=[sock]))

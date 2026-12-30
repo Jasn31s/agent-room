@@ -14,6 +14,8 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 
+from sse_starlette.sse import AppStatus
+
 from .adapters import adapter_for
 from .doctor import ADMINISTRATOR, administrator, doctor
 from .hub import Hub, HubError
@@ -67,6 +69,7 @@ async def main(live=False, app=False):
             say(f"{e}\nPress Ctrl-C to try again.")
             if app:  # nobody can
                 loop.call_later(5, quit_.set)
+    AppStatus.should_exit = True  # ends the streams of attached sessions. By itself it looks for uvicorn's signal handler, which is not there
     server.should_exit = True
     await serving
 

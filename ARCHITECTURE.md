@@ -1196,10 +1196,10 @@ both; that stays outside what this can prevent (threat model, below). The page
 cannot be framed, loads nothing from outside the hub, and sets agent text as text, never as markup.
 
 The Mac app (§11) signs its window in the same way and is given nothing more. It is the program that started the hub, so it reads the
-address from a pipe that nobody else has. Its window keeps the cookie and the secret in memory, and refuses what Electron would
-allow a page beyond what a browser does: other addresses, new windows and permissions. The page has no way to the app, and the app has
-none to answer a request: a click on a notification only shows the window. A notification says that an agent waits, and not for what, because it can be read
-on a locked screen.
+address from a pipe that nobody else has. Its window keeps the cookie and the secret in memory, and refuses three things that Electron
+would allow a page: other addresses, new windows and permissions. The page can still move and close its own window, and closing it ends
+the agents. The page has no other way to the app, and the app has none to answer a request: a click on a notification only shows the
+window. A notification says that an agent waits, and not for what, because it can be read on a locked screen.
 
 **Threat model, stated plainly.** All agents run as the same macOS user as the hub. Supervision
 is a control on what agents are *permitted* to do, backed by each vendor's own permission engine
@@ -1358,16 +1358,17 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
   - It starts the hub with `--app`, never with `--live`: only simulated agents can start in it. (An attached session, §3.4, is not
     started by the hub, so it can join, and the app cannot stop it.)
   - **The app and its agents end together.** With `--app` the end of the hub's input is an order to quit. The app ends it when the window is closed
-    and when the human quits or logs out, and waits until the hub has exited, but no longer than 25 seconds: then it says that an agent has
-    not stopped yet, and goes. macOS ends it if the app crashes or is killed. The hub
-    tries again every five seconds as long as an agent has not stopped, also when the app has gone. If the hub itself is
+    and when the human quits or logs out, and waits until the hub has exited, but no longer than 25 seconds: then it says that Agent Room
+    has not finished, and goes. macOS ends it if the app crashes or is killed. The hub
+    tries again five seconds after each try that failed, also when the app has gone. If the hub itself is
     killed, the app ends what is left in the hub's session.
   - The Dock shows how many requests wait, and a notification comes with a new one if the window is not in front. Both go by the page's title.
   - File, Open Demo Room starts a second hub, on a temporary home, in a window of its own.
   - It has only an ad-hoc signature, because there is no paid Apple account: macOS has to be told once that this copy may be opened. Nothing may
     be written into the app, or the signature breaks and macOS calls it damaged. So `pack.sh` compiles all of the Python.
   - What an app gets as `PATH` is only the system's folders. A room's setup and
-    test commands have to add the folder of other programs, such as Homebrew's, themselves: `PATH=/opt/homebrew/bin:$PATH npm test`.
+    test commands have to add the folder of other programs, such as Homebrew's, themselves: `export PATH=/opt/homebrew/bin:$PATH; npm test`. Nor does
+    it see an `AGENT_ROOM_HOME` that is set for a shell: its home is `~/.agent-room`.
 - Footprint: the hub is one small Python process. Each agent is one CLI process plus whatever it
   spawns (shells, language servers, test runs). A default cap of 6 concurrently running agents
   keeps test runs from fighting each other; 48 GB is not the constraint, CPU contention between

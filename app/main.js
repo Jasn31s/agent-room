@@ -40,7 +40,7 @@ function open(program) {
   hub.on("close", (code) => {
     if (code !== 0) {
       try { execFileSync(PYTHON, ["-I", "-m", "agent_room.session", String(hub.pid)]); } catch { /* there is no more to be done */ }
-      dialog.showErrorBox("Agent Room has stopped", wrong.trim() || "It did not say why.");
+      dialog.showErrorBox(`${program === "agent_room" ? "Agent Room" : "The demo room"} has stopped`, wrong.trim() || "It did not say why.");
     }
     done();
   });
@@ -57,7 +57,8 @@ function open(program) {
     shown?.close();
     hub.stdin.end();  // the hub stops every agent and exits. A crash of the app does the same
     late = setTimeout(() => {
-      dialog.showErrorBox("An agent has not stopped yet", "Agent Room keeps trying without a window until every agent has stopped. You can't open it again before that.");
+      dialog.showErrorBox("Agent Room has not finished yet", "An agent has not stopped, or something could not be saved or deleted, for example because the disk is full. "
+        + "Agent Room keeps trying without a window. You can't open it again before it has finished.");
       done();
     }, SLOW);
   });
@@ -91,10 +92,10 @@ function confine({ webContents }) {
   webContents.on("will-navigate", (event) => event.preventDefault());
 }
 
-// What to do in the demo, beside it.
+// What to do in the demo, beside the faces and above the message box.
 function note(parent, text) {
   const { x, y, width } = parent.getBounds();
-  const win = new BrowserWindow({ parent, x: x + width - 500, y: y + 60, width: 480, height: 380, title: "Demo", webPreferences: { partition: "note" } });
+  const win = new BrowserWindow({ parent, x: x + width - 352, y: y + 92, width: 340, height: 400, title: "Demo", webPreferences: { partition: "note" } });
   win.loadURL(`data:text/plain;charset=utf-8,${encodeURIComponent(text)}`);
   confine(win);
   parent.on("closed", () => win.isDestroyed() || win.destroy());  // a Mac leaves it open
@@ -112,6 +113,6 @@ app.whenReady().then(() => {
     { label: "File", submenu: [{ label: "Open Demo Room", click: () => open("tests.m3_demo") }, { type: "separator" }, { role: "close" }] },
     { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },
   ]));
-  Notification.isSupported();  // macOS asks now whether it may show notifications and the number in the Dock, and not at the first request
+  Notification.removeAll();  // what a crash has left. And macOS asks now whether it may show any, and not at the first request
   open("agent_room").on("closed", () => app.quit());  // also if the demo is open: nothing would bring this window back
 });

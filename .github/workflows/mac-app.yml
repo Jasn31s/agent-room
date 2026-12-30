@@ -40,9 +40,9 @@ jobs:
           name: pictures-${{ matrix.os }}
           path: pictures/
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      - if: matrix.os == 'macos-26'  # both are the same, and one run holds one file of a name
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           path: app/dist/Agent-Room-*.dmg
           archive: false
-          overwrite: true  # the one from the other system is the same
           if-no-files-found: error
