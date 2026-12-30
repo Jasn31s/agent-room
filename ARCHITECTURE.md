@@ -1328,7 +1328,7 @@ itself whether it is in the folder that is its agent's, before the CLI runs. `sh
 
 **Getting a project** (`Hub.get_project`) is the one time that the hub itself goes online, and only the page can ask for it. It runs `git clone` on the address
 of a public project, over https and nothing else, and with every credential helper switched off, so it uses no login. An address with a name or a password
-in it is refused. The project is new then and no agent has been in it, so this git reads the human's own settings. It is made under another name and
+in it is refused. The project is new then and no agent has been in it, so this git reads the human's own settings. It is made in the home and
 moved to `~/Agent-Room/<owner>/<project>` when it is whole.
 
 The hub's git gets nothing of the hub's environment but `PATH` and `HOME`, and at most 4 seconds for a call that takes

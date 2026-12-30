@@ -9,7 +9,7 @@ Agents can also swap any folder of the project's .git, and any folder beside the
 So git only reads there. What is made there is made through open folders, which no link can redirect, and everything
 that is filled or emptied stands in the home until then, where no agent can write.
 
-Three things are deleted here and nothing else: a run's folder, what an unfinished start made, and what an unfinished clone made.
+Three things are deleted here and nothing else: a run's folder, what an unfinished start made, and an unfinished clone.
 """
 import asyncio
 import errno
@@ -19,7 +19,6 @@ import os
 import re
 import secrets
 import shlex
-import shutil
 import signal
 import stat
 import subprocess
@@ -306,7 +305,7 @@ async def head(home, project, branch):
     return await _commit(_view(home, project), _checked_out(_git_dirs(project)[1] / "worktrees" / _entry(branch)))
 
 
-async def clone(address, into):
+async def clone(home, address, into):
     """Get a public project from GitHub, GitLab or the like, with all of its history. Returns its new folder, <into>/<owner>/<project>."""
     host, parts = (found[1].lower(), found[2].split("/-/")[0].strip("/").split("/")) if (found := ADDRESS.fullmatch(address.strip())) else ("", [])
     if host == "github.com":
@@ -318,12 +317,13 @@ async def clone(address, into):
     folder = os.path.join(into, *parts)
     if os.path.lexists(folder):
         raise GitError(f"you have that project already. To use it as it is there, enter its folder: {folder}")
-    os.makedirs(os.path.dirname(folder), exist_ok=True)
-    new = tempfile.mkdtemp(prefix=".new-", dir=into)
+    os.close(_open(home, "new", make=True))  # what a hub that was killed leaves there is deleted when the next one starts
+    new = tempfile.mkdtemp(dir=Path(home) / "new")
     try:
         await _git(*ONLINE, "clone", "-q", "--", f"https://{host}/{'/'.join(parts)}", f"{new}/it", cwd=new, limit=CLONE,
                    **{name: os.environ[name] for name in PROXY if name in os.environ})
-        os.rename(f"{new}/it", folder)
+        os.makedirs(os.path.dirname(folder), exist_ok=True)
+        os.rename(f"{new}/it", folder)  # shortcut: the home and the human's own folder must be on one disk
     except TimeoutError:
         raise GitError(f"it was not here after {CLONE // 60} minutes") from None
     except GitError as e:
@@ -331,7 +331,7 @@ async def clone(address, into):
             raise GitError("there is no public project at that address. A private one you can get with GitHub Desktop, and then enter its folder") from None
         raise
     finally:
-        await asyncio.to_thread(shutil.rmtree, new, True)
+        await _whole(asyncio.to_thread(_try_delete, new))
     return folder
 
 

@@ -355,7 +355,7 @@ class Worktrees(Repository, ServerCase):
         os.rename(moved, self.worktree(d))
         await self.hub.start_agent(d)
 
-    def test_ac3_the_verifier_can_delete_two_things_only(self):
+    def test_ac3_the_verifier_can_delete_three_things_only(self):
         """The accepted test that bans deletes reads hub.py. This one reads verify.py: each deletion, and where it stands."""
         source = Path(verify.__file__).read_text()
         words = re.compile(r"(rmtree|unlink|remove|removedirs|rmdir|rename|renames|replace|move|truncate|prune|clean|gc|rm|mv|stash|reset|--reset|-[dDfM]|--delete|--hard)")
@@ -379,6 +379,7 @@ class Worktrees(Repository, ServerCase):
             ("_try_delete", "_delete"),                          # in a folder, and who uses it:
             ("run", "_delete"), ("run", "_try_delete"),          # a run's folder
             ("make_worktree", "_try_delete"),                    # the folder in the home where a worktree is being made
+            ("clone", "_try_delete"), ("clone", "rename"),       # the one there where a project is being fetched, and the project to its place
             ("tidy", "_try_delete"),                             # the same two, when a hub starts
             ("_create", "unlink"),                               # a file that it has just made and could not write
             ("_make_branch", "unlink"), ("_drop_branch", "unlink"), ("_drop_branch", "unlink"),  # its lock; the branch, and its lock

@@ -765,7 +765,7 @@ class Hub:
         if not isinstance(address, str) or not _plain(address):
             raise HubError("that is no address of a project")
         try:
-            return await git.clone(address, os.path.expanduser(PROJECTS))
+            return await git.clone(self.home, address, os.path.expanduser(PROJECTS))
         except (git.GitError, OSError) as e:
             raise HubError(str(e) if isinstance(e, git.GitError) else f"the project could not be stored ({type(e).__name__})") from None
 

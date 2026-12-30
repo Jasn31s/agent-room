@@ -943,7 +943,7 @@ class Boundary(HubCase):
         a = await self.agent("a")
         desk, _ = self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
         refused = {"add_profile": ("claude", "x"), "lock_provider": ("claude", "main"), "confirm_stopped": (a,),
-                   "create_room": ("late", self.dir), "create_agent": (self.room, "x", "claude", "main"),
+                   "create_room": ("late", self.dir), "get_project": ("github.com/a/b",), "persist": (a, "x"), "create_agent": (self.room, "x", "claude", "main"),
                    "issue_attach_token": (desk,), "revoke_attach_token": (desk,), "start_agent": (a,),
                    "post": (self.room, None, ["a"], "x"), "resume_room": (self.room,), "read_messages": (a,),
                    "share_reasoning": (a, "c", "w"), "decide": (1, True), "add_rule": ("global", None, "Bash", "ls", "deny"),

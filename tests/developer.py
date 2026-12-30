@@ -543,7 +543,7 @@ class Page(Repository, UiCase):
         shell = mock.patch.dict(os.environ, {"SHELL": "/bin/bash"})
         shell.start()
         self.addCleanup(shell.stop)
-        (self.user / ".bash_profile").write_text("PS1='> '\n")
+        (self.user / ".bash_profile").write_text("export BASH_SILENCE_DEPRECATION_WARNING=1; PS1='> '\n")
         os.mkdir(f"{self.project}/src")
         self.disk = Path(self.project, "src", "snake.js")
         self.disk.write_text("const size = 20;\n")

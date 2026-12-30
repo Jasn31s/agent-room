@@ -38,7 +38,7 @@ class Get(Repository, HubCase):
     async def refused(self, address, why):
         with self.assertRaisesRegex(HubError, why):
             await self.hub.get_project(address)
-        self.assertEqual([p for p in self.into.rglob("*") if p.name.startswith(".new-")] if self.into.exists() else [], [])
+        self.assertEqual(list(Path(self.dir).glob("new/*")), [])
 
     async def test_a_project_comes_with_all_of_its_history_and_can_be_a_room(self):
         with mock.patch.object(verify, "ONLINE", ANY):
