@@ -73,7 +73,11 @@ function open(program) {
     for (const one of Object.values(shown)) one.close();
     hub.stdin.end();  // the hub stops every agent and exits. A crash of the app does the same
     const slow = () => {
-      if (!said.includes("Stopping every agent")) return kill();  // it hangs, and would never begin. What watches over each agent ends that one when the hub is gone, and "close" says so
+      if (!said.includes("Stopping every agent")) {  // it hangs, and would never begin. What watches over each agent ends that one when the hub is gone, and "close" says so
+        kill();
+        said = "Stopping every agent";
+        return void (late = setTimeout(slow, 5000));  // a hub that waits for a dead drive outlives even that
+      }
       dialog.showErrorBox(`${name} has not finished yet`, "It is still waiting for an agent to stop, or for the disk, which may be full or slow. It goes on without a window.");
       done();
     };

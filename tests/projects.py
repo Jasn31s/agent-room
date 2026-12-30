@@ -17,7 +17,7 @@ from agent_room.hub import HubError
 
 from .m3_ui import UiCase
 from .m4_verify import Repository
-from .util import HubCase
+from .util import HubCase, until
 
 
 class Get(Repository, HubCase):
@@ -164,6 +164,13 @@ class Page(UiCase):
             await self.press(dialog, "Create room")
             await self.seen(dialog, "Getting the project…")
             await self.press(dialog, "Cancel")
+            for _ in range(6):  # a browser has six connections, and none stays with a project that nobody waits for
+                dialog = await self.open("New room")
+                await self.fill(dialog, Name="unwanted", Project_directory="github.com/ada/cancelled")
+                await self.press(dialog, "Create room")
+                await self.seen(dialog, "Getting the project…")
+                await self.press(dialog, "Cancel")
+            await until(lambda: asked.count("github.com/ada/cancelled") == 7)
             dialog = await self.open("New room")
             await expect(dialog.get_by_role("button", name="Create room")).to_be_visible()
             await self.fill(dialog, Name="wanted", Project_directory=str(folder))

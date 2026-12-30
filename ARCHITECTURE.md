@@ -1453,7 +1453,7 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
     It has been tried with stand-ins only: no real login from the app, and none of it on a Mac but for GitHub's computers.
   - **The app, its agents and its terminals end together.** With `--app` the end of the hub's input is an order to quit. The app ends it when the window is closed
     and when the human quits or logs out, and waits until the hub has exited, but no longer than 25 seconds: then it says that Agent Room
-    has not finished, and goes. macOS ends it if the app crashes or is killed. The hub
+    has not finished, and goes. A hub that has not even begun to stop by then is killed first, and gets five seconds more. macOS ends it if the app crashes or is killed. The hub
     tries again five seconds after each try that failed, also when the app has gone. If the hub itself is
     killed, the app ends what is left in the hub's session.
   - The icon in the Dock shows how many requests wait. The number is drawn into it (`dock/`), because macOS hides the badge of an app

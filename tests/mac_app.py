@@ -242,11 +242,31 @@ class Window(unittest.IsolatedAsyncioTestCase):
         await until(lambda: not rest & processes().keys())
         self.assertEqual(said.read_text(), "Agent Room has stopped\n")
 
+    async def test_a_hub_that_outlives_even_its_kill_does_not_keep_the_app(self):
+        """As one that waits for a drive that does not answer. Here nothing kills it."""
+        said, box, hub = Path(self.user.parent, "said"), Path(self.user.parent, "box.js"), []
+        box.write_text(f"""const later = setTimeout; global.setTimeout = (run, ms) => later(run, Math.min(ms, 2000));
+            require("node:child_process").execFileSync = () => {{}};
+            require("electron").dialog.showErrorBox = (title) => require("node:fs").appendFileSync({json.dumps(str(said))}, title + "\\n");""")
+
+        async def hang(app, page):
+            hub[:] = [n for n, p in processes().items() if p.parent == app.pid and p.name.startswith("python")]
+            os.kill(hub[0], signal.SIGSTOP)
+            app.send_signal(signal.SIGTERM)
+
+        try:
+            rest = await self.ends(hang, 0, "-r", str(box))
+            self.assertIn(hub[0], processes())
+        finally:
+            os.kill(hub[0], signal.SIGKILL)
+        self.assertEqual(said.read_text(), "Agent Room has not finished yet\n")
+        await until(lambda: not rest & processes().keys())
+
     async def test_it_asks_before_text_that_is_not_saved_is_lost(self):
         """In the place of the box is a program that notes the question and presses Cancel twice, and then the other button."""
         asked, box = Path(self.user.parent, "asked"), Path(self.user.parent, "box.js")
-        box.write_text(f"""const answers = [1, 1, 0]; require("electron").dialog.showMessageBoxSync = (win, {{ message }}) => {{
-            require("node:fs").appendFileSync({json.dumps(str(asked))}, message + "\\n"); return answers.shift(); }};""")
+        box.write_text(f"""const answers = ["Cancel", "Cancel", "Close Without Saving"]; require("electron").dialog.showMessageBoxSync = (win, {{ message, buttons, defaultId, cancelId }}) => {{
+            require("node:fs").appendFileSync({json.dumps(str(asked))}, `${{message}} ${{buttons[defaultId]}} ${{buttons[cancelId]}}\\n`); return buttons.indexOf(answers.shift()); }};""")
         app, page = await self.begin("-r", str(box))
         await page.get_by_role("button", name="Developer").click()
         await expect(page.get_by_role("button", name="hello.sh")).to_be_visible()

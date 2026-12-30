@@ -243,6 +243,11 @@ class Files(Case):
                                              for n in range(4)))
         self.assertEqual(sorted(a.status_code for a in answers), [200] + [409] * 3)  # of several tabs at once one wins, and the others are told
         self.assertEqual(await self.look(), [(".gitignore", "file"), ("a.txt", "file")])  # nothing is left behind
+        if os.geteuid():  # root may write everything
+            file.chmod(0o444)  # the human has closed it
+            text, there = file.read_text(), await self.read("a.txt")
+            await self.refused("Permission denied", "save_file", room_id=self.room, path="a.txt", text="mine\n", version=there["version"])
+            self.assertEqual(file.read_text(), text)
 
     async def test_the_folders_that_are_closed_to_agents_are_closed_to_the_page(self):
         hub_home = Path(self.dir)
@@ -477,6 +482,12 @@ class Terminals(Case):
         self.assertTrue((self.user / "left").exists())  # the shell had the time to say goodbye, and to save its history
         self.assertIn("nohup", (self.user / "history").read_text())
         self.assertLess(len(os.listdir("/dev/fd")), before)
+        t = await self.open()
+        shell, _ = self.session(t)
+        await self.tab.do("type_terminal", terminal_id=t, text="trap EXIT; trap '' HUP; exec sleep 61.5\r")  # deaf to the hang-up
+        await until(lambda: processes()[shell].name == "sleep")
+        await self.tab.do("close_terminal", terminal_id=t)
+        self.assertNotIn(shell, processes())
         await self.tab.do("close_terminal", terminal_id=await self.tab.do("open_terminal", room_id=self.room, rows=24, cols=80))  # at once
         self.assertEqual([n for n, p in processes().items() if p.parent == os.getpid() and p.name in ("bash", "sh")], [])
 
@@ -591,6 +602,23 @@ class Page(Repository, UiCase):
         await page.keyboard.press("ControlOrMeta+s")
         await expect(page).to_have_title("Agent Room")
         self.assertEqual(self.disk.read_text(), "// mine const size = 20;\n")
+        held = asyncio.Event()
+
+        async def later(route):
+            await held.wait()
+            await route.continue_()
+
+        await page.route("**/api/save_file", later)
+        await page.keyboard.type("a")
+        await page.keyboard.press("ControlOrMeta+s")
+        await page.keyboard.type("b")  # not in what is being saved
+        held.set()
+        await until(lambda: self.disk.read_text() == "// mine aconst size = 20;\n")
+        await asyncio.sleep(0.3)
+        await expect(page).to_have_title("● Agent Room")
+        await page.keyboard.press("ControlOrMeta+s")
+        await expect(page).to_have_title("Agent Room")
+        await page.unroute("**/api/save_file")
         self.disk.write_text("const size = 1;\n")  # nothing here is unsaved: when the hub next has news, the page shows what is there now
         self.hub.create_agent(self.room, "bob", "codex", "sim", "strict")
         await self.text("const size = 1;")
@@ -640,6 +668,11 @@ class Page(Repository, UiCase):
         await until(lambda: self.asked_to == ["confirm", "beforeunload"])
         await self.text("xconst size = 20;")
         await self.file("a.txt", None)
+        await expect(page).to_have_title("● Agent Room")  # the text in the tab behind
+        await page.locator(".room", has_text="demo").click()
+        await expect(page.locator(".editor:not([hidden])")).to_have_count(0)  # another project's file is not in view
+        await expect(page).to_have_title("● Agent Room")
+        await page.locator(".room", has_text="code").click()
         await self.press(page.locator("#tabs"), "snake.js")
         await self.text("xconst size = 20;")
         self.agree = True
@@ -670,6 +703,12 @@ class Page(Repository, UiCase):
         await self.text("bob's")
         await expect(page.locator("#owner")).to_have_text("bob's copy")
         await expect(page.locator("#tabs [aria-current=true]")).to_have_text("a.txt (bob)")  # the human's own can be open beside it
+        await page.get_by_label("Whose files").select_option("Your folder")
+        await page.locator(".editor:not([hidden]) .cm-content").focus()
+        await page.keyboard.type("mine and ")
+        await page.keyboard.press("ControlOrMeta+s")  # it goes to where the text came from, and not to the folder in the list
+        await expect(page).to_have_title("Agent Room")
+        self.assertEqual([Path(p, "a.txt").read_text() for p in (self.worktree(agent_id), self.project)], ["mine and bob's\n", "one\n"])
 
     async def test_a_terminal_runs_what_the_human_types_and_is_there_after_a_reload(self):
         page = self.page
@@ -708,6 +747,41 @@ class Page(Repository, UiCase):
         await expect(page.get_by_role("button", name="Open a terminal")).to_be_visible()
         await until(lambda: not self.hub.terminals)
 
+    async def test_a_terminal_keeps_its_text_the_order_of_the_keys_and_to_itself(self):
+        page = self.page
+        await self.terminal()
+        first = True
+
+        async def slowly(route):
+            nonlocal first
+            if first:
+                first = False
+                await asyncio.sleep(0.5)
+            await route.continue_()
+
+        await page.route("**/api/type_terminal", slowly)
+        await page.keyboard.type("echo ab''cdef\n")
+        await self.printed("^> echo ab''cdef\nabcdef\n>$")
+        self.server.ui.ending = True  # the stream of changes ends, as when a laptop sleeps
+        await self.seen(page.locator("#offline"), "Disconnected.")
+        self.server.ui.ending = False
+        await expect(page.locator("#offline")).to_be_hidden(timeout=10000)
+        await self.printed("^> echo ab''cdef\nabcdef\n>$")  # once, and not twice
+        box = page.get_by_label("Message", exact=True)
+        await box.focus()
+        self.hub.create_agent(self.room, "eve", "codex", "sim", "strict")
+        await expect(page.locator("#live")).to_contain_text("eve")
+        await asyncio.sleep(0.3)
+        await expect(box).to_be_focused()  # news takes the keyboard from nobody
+        await page.locator(".xterm-helper-textarea").focus()
+        await page.keyboard.type("clear; printf '\\033]8;;https://example.com/\\033\\\\press this\\033]8;;\\033\\\\\\n'\n")
+        await self.printed(r"^press\sthis\n>$")
+        await page.locator(".xterm-rows > div").first.click(force=True, position={"x": 20, "y": 5})
+        await asyncio.sleep(0.5)
+        self.assertEqual((self.asked_to, len(page.context.pages)), ([], 1))  # a link that a program prints opens nothing
+        await page.locator(".room", has_text="demo").click()
+        await expect(page.get_by_role("button", name="Open a terminal")).to_be_visible()  # that one belongs to the other project
+
     async def test_no_key_for_the_terminal_or_the_editor_answers_a_request(self):
         page = self.page
         agent_id = await self.launch("bob", "codex")
@@ -745,10 +819,12 @@ class Page(Repository, UiCase):
         await expect(page.locator("main")).to_be_hidden()
         _, rid = await self.ask(agent_id, "commandExecution", command="make")
         card = self.card(rid)
-        await page.locator("#needs").click()
+        await asyncio.sleep(1)
+        await page.evaluate("$('needs').click(); requestAnimationFrame(() => requestAnimationFrame(() => viewed.querySelector('.allow').click()))")
         await expect(card).to_be_visible()
         await expect(page.locator("#code")).to_be_hidden()
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(0.7)
+        self.assertEqual(self.record(rid)[0], "pending")  # that press came before the screen had shown the request
         await self.press(card, "Deny")
         await self.seen(card, "Denied by you")
         await page.locator("#views").get_by_text("Code").click()
@@ -782,6 +858,7 @@ class Page(Repository, UiCase):
         await self.text("built")
         await page.locator("#tree button", has_text=".sh").click()
         await expect(page.locator("#crumb")).to_have_text("src / x.\\u202egpj.sh")
+        await expect(page.locator("#tree")).to_contain_text("x.\\u202egpj.sh")
         await self.terminal()
         await page.keyboard.type("cat src/x*\n")
         await self.printed("still here")

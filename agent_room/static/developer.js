@@ -264,7 +264,7 @@ function lookAgain() {  // at the disk: agents and terminals change it, and the 
   if (soon) return;
   soon = true;
   setTimeout(async () => {
-    if (!document.hidden && connected && state.room && $("bar").checkVisibility()) {
+    if (!document.hidden && connected && state?.room && $("bar").checkVisibility()) {
       await list($("tree"), "", quiet);
       if (ahead()) await check(ahead());
     }

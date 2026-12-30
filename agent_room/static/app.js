@@ -157,10 +157,10 @@ async function refresh() {
 }
 
 // One action of the human's. Returns the hub's answer, or null after showing why there is none.
-async function act(action, args, error) {
+async function act(action, args, error, signal) {
   put(error, "");
   try {
-    const answer = await call(action, { method: "POST", body: JSON.stringify(args) });
+    const answer = await call(action, { method: "POST", body: JSON.stringify(args), signal });
     const said = await answer.json();
     if (answer.ok) return said;
     put(error, said.error);
@@ -482,12 +482,12 @@ for (const form of document.querySelectorAll("form[data-action]")) {
   form.onsubmit = async (event) => {
     event.preventDefault();
     if (form.busy) return;
-    const mine = form.busy = {};
+    const mine = form.busy = new AbortController();
     const action = form.dataset.action, error = form.querySelector(".error"), given = Object.fromEntries(new FormData(form));
     if (given.project_path && !given.project_path.startsWith("/")) {  // an address: this can take minutes
       put(form.querySelector(".solid"), "Getting the project…");
       freeze(form, true);
-      const got = await act("get_project", { address: given.project_path }, error);
+      const got = await act("get_project", { address: given.project_path }, error, mine.signal);
       if (form.busy !== mine) return put(error, "");  // Cancel was pressed meanwhile. The project stays where it is
       freeze(form, false);
       put(form.querySelector(".solid"), "Create room");
@@ -504,6 +504,7 @@ for (const form of document.querySelectorAll("form[data-action]")) {
 
 $("new-room").addEventListener("close", () => {
   const form = $("new-room").querySelector("form");
+  if (form.busy) form.busy.abort();  // the hub goes on. A browser has only six connections, and Stop needs one
   form.busy = false;
   freeze(form, false);
   put(form.querySelector(".solid"), "Create room");
