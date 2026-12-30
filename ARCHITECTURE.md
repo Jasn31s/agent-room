@@ -628,8 +628,9 @@ provider; for Antigravity the hub also refuses a second stored profile.
   checks (§2, §11), and not the user's everyday `~/.claude` or `~/.codex`. Otherwise it is stored absolute; `~name/…` for
   a user that does not exist is refused, not taken for a directory of that name.
 - **The hub never touches credentials.** It sets one environment variable and launches the
-  vendor binary. `doctor` prints the exact login command to copy; nothing runs a login flow,
-  embed an OAuth page, or read a token file or Keychain item.
+  vendor binary. `doctor` prints the exact login command to copy, and in the Mac app the human's click in its menu starts that same command (§11):
+  the vendor's program opens the vendor's page in the browser, and what comes back goes to that program alone. Nothing here embeds an OAuth page,
+  or reads a token file or Keychain item.
 - API-key use needs no hub support: log the profile in with the vendor's own API-key flow
   (`codex login --with-api-key`; an `apiKeyHelper` in that profile's Claude settings).
 - The UI shows each profile's rate-limit state from the provider's own events.
@@ -1411,8 +1412,15 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
   stops the agents; the human starts them again, and each resumes its provider session.
 - **The Mac app** (`app/`) is that without a terminal: an Electron window (`main.js`) around the same hub, home and page, with Python and the
   hub packed inside (`pack.sh`). It is for Apple silicon.
-  - It starts the hub with `--app`, never with `--live`: only simulated agents can start in it. (An attached session, §3.4, is not
-    started by the hub, so it can join, and the app cannot stop it.)
+  - It starts the hub with `--app`: only simulated agents can start in it. (An attached session, §3.4, is not
+    started by the hub, so it can join, and the app cannot stop it.) With `--live` too it starts the hub only after Turn On in its menu Real AIs, which closes the
+    app and opens it again for that one run. Nothing of that is stored.
+  - **The menu Real AIs** (`ais.js`) does what `doctor`'s commands do, for somebody without a terminal: `doctor --json`, `install` and `sign-in`, all in `doctor.py`.
+    It is the app's own menu, because the page and what agents write into it must not reach it. It installs only a package that has the known SHA-256 as a whole, so
+    that covers the other programs in it at that moment; before each start the hub checks one file, as ever. `sign-in` for Claude runs `auth login`, or
+    `auth login --console`, with which Claude Code makes a key of its own in the human's Console. For Codex it first sees to it that the login goes into the Keychain. All of
+    this only while the real programs are off, so that no running agent changes its account (§6). Cancel, or the end of the app, ends what is at work.
+    It has been tried with stand-ins only: no real login from the app, and none of it on a Mac but for GitHub's computers.
   - **The app, its agents and its terminals end together.** With `--app` the end of the hub's input is an order to quit. The app ends it when the window is closed
     and when the human quits or logs out, and waits until the hub has exited, but no longer than 25 seconds: then it says that Agent Room
     has not finished, and goes. macOS ends it if the app crashes or is killed. The hub
@@ -1423,9 +1431,9 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
   - File, Open Demo Room starts a second hub, on a temporary home, in a window of its own.
   - It has only an ad-hoc signature, because there is no paid Apple account: macOS has to be told once that this copy may be opened. Nothing may
     be written into the app, or the signature breaks and macOS calls it damaged. So `pack.sh` compiles all of the Python.
-  - What an app gets as `PATH`, opened from Finder or the Dock, is only the system's folders. A room's setup and
-    test commands have to add the folder of other programs, such as Homebrew's, themselves: `export PATH=/opt/homebrew/bin:$PATH; npm test`. Nor does
-    it see an `AGENT_ROOM_HOME` that is set for a shell: its home is `~/.agent-room`.
+  - What an app gets as `PATH`, opened from Finder or the Dock, is only the system's folders. So with `--app` the hub asks the human's own shell once for its `PATH`,
+    for at most five seconds, and agents, setup and tests find what they find in Terminal. An app opened from Finder does not
+    see an `AGENT_ROOM_HOME` that is set for a shell: its home is `~/.agent-room` then.
 - Footprint: the hub is one small Python process. Each agent is one CLI process plus whatever it
   spawns (shells, language servers, test runs). A default cap of 6 concurrently running agents
   keeps test runs from fighting each other; 48 GB is not the constraint, CPU contention between
@@ -1442,7 +1450,7 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
   sets it, and the page only shows it. Without it the gate of M2 holds: simulated programs only. With it the hub starts nothing but
   Claude Code and Codex, each only if the file is to the byte the Mac program of the accepted version (SHA-256, before each start).
   `tests.real_programs` has tried those versions as they are for Linux, never the Mac programs. The hub starts them directly, with `PATH`, the account's own `HOME`, `USER` and `TMPDIR`, their config dir, no updates, and the launch's token.
-- `--live` and `doctor` refuse an account that administers the Mac. The AIs belong in a standard account of their own, because every
+- `--live`, `doctor` and the app's menu refuse an account that administers the Mac. The AIs belong in a standard account of their own, because every
   file and key of the account that they run in can be read there (threat model, §9).
 - `uv run --locked python -m agent_room doctor` checks for each of the two: the file, by the same SHA-256, and the login, by the
   program's own `auth status` or `login status`, which ask no model. It prints the command that repairs what is missing, and never the

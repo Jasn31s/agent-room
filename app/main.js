@@ -1,14 +1,18 @@
 "use strict";
 // The Mac app: a window around the hub and its page (ARCHITECTURE §11). It has no way into the hub but the one a browser has, the
-// one-time address, which it reads from the hub's output as the human does in a terminal. It never starts the hub with --live.
+// one-time address, which it reads from the hub's output as the human does in a terminal. It starts the hub with --live only in the run
+// that the human has asked for in the menu Real AIs.
 const { app, BrowserWindow, Menu, Notification, dialog } = require("electron");
 const { execFileSync, spawn } = require("node:child_process");
 const path = require("node:path");
+const { setUp } = require("./ais.js");
 
 const PYTHON = path.join(app.isPackaged ? process.resourcesPath : __dirname, "python", "bin", "python3");  // made by pack.sh
 const ADDRESS = /^ {2}(http:\/\/127\.0\.0\.1:\d+\/ui\/[\w-]+\/\?token=[\w-]+)\n/m;
 const SLOW = 25_000;  // milliseconds: more than one try of the hub's to stop every agent takes
 
+const LIVE = process.argv.includes("--live");  // restart() puts it there. The hub refuses it in an account that administers the Mac
+let next = null;            // whether the app opens again when it has quit, and if so, with the real AIs or without
 const hubs = new Set();     // the ones that have not exited. The app waits for them, but no longer than SLOW
 const boxes = [];           // what they had to say. It is shown when no other one is left: a box holds up everything, also the end of the demo's agents
 const waiting = new Map();  // window -> how many requests wait for the human in it
@@ -19,7 +23,7 @@ if (app.isPackaged) for (const name of ["remote-debugging-port", "remote-debuggi
 // One hub and its window, which end together.
 function open(program) {
   // Detached: in a session of its own, so that it can finish when the app is killed, and so that what it leaves can be found.
-  const hub = spawn(PYTHON, ["-I", "-m", program, "--app"], { detached: true });
+  const hub = spawn(PYTHON, ["-I", "-m", program, "--app", ...(LIVE && program === "agent_room" ? ["--live"] : [])], { detached: true });
   const win = new BrowserWindow({ width: 1440, height: 900, backgroundColor: "#142a47", webPreferences: { partition: `hub-${hub.pid}` } });  // kept in memory only
   const name = program === "agent_room" ? "Agent Room" : "The demo room";
   let said = "", wrong = "", late;
@@ -56,7 +60,9 @@ function open(program) {
     hubs.delete(hub);
     if (hubs.size && !waiting.size) return;  // the app is closing: a box now would hold up the others' end
     for (const box of boxes.splice(0)) dialog.showErrorBox(...box);
-    if (!hubs.size) app.exit(0);
+    if (hubs.size) return;
+    if (next !== null) app.relaunch({ args: [...process.argv.slice(1).filter((arg) => arg !== "--live"), ...(next ? ["--live"] : [])] });
+    app.exit(0);
   }
 
   win.on("closed", () => {
@@ -125,14 +131,27 @@ function note(parent, text) {
 app.on("before-quit", (event) => {  // also when the window has been closed, and when the human logs out
   if (!hubs.size) return;
   event.preventDefault();
-  for (const win of waiting.keys()) if (unsaved(win) && !lose(win)) return;  // destroy() asks nobody
+  for (const win of waiting.keys()) if (unsaved(win) && !lose(win)) return void (next = null);  // destroy() asks nobody
   for (const win of waiting.keys()) win.destroy();
 });
 
+function restart(live) {
+  next = live;
+  app.quit();
+}
+
 app.whenReady().then(() => {
+  const real = LIVE ? [{ label: "Turn Off", click: () => restart(false) }, { label: "Set Up… (turn them off first)", enabled: false }]  // so no running agent changes its account
+    : [{ label: "Set Up…", click: (item) => {
+      item.enabled = false;  // one at a time
+      if (main.isDestroyed()) return;
+      main.show();
+      setUp(PYTHON, main, () => restart(true)).finally(() => { item.enabled = true; });
+    } }];
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: "appMenu" },
     { label: "File", submenu: [{ label: "Open Demo Room", click: () => main.isDestroyed() || open("tests.m3_demo") }, { type: "separator" }, { role: "close" }] },
+    { label: "Real AIs", submenu: real },
     { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },
   ]));
   Notification.removeAll();  // what a crash has left. And macOS asks now whether it may show any, and not at the first request

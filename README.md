@@ -42,7 +42,7 @@ uv run --locked python -m tests.m3_demo
 
 **As a Mac app,** without a terminal, on a Mac with Apple silicon. It is the same hub and page in a window of its own, on `~/.agent-room`, with
 the number of waiting requests on its icon in the Dock, and a notification when an agent needs you and the window is not in front. The real programs
-are off in it. Closing the window, or quitting, stops every agent, also those of the demo. A Codex Desktop session that you attached yourself
+are off in it until you turn them on (below). Closing the window, or quitting, stops every agent, also those of the demo. A Codex Desktop session that you attached yourself
 goes on: end that in Codex.
 
 1. Download the `.dmg`: on GitHub under Actions, Mac app, the newest run with a green tick, Artifacts. You have to be logged in to GitHub, which
@@ -72,10 +72,18 @@ others stop the agent first.
   project that is also on GitHub, and best in a macOS account of its own.
 
 The window that opens can't start an agent yet, whatever its page says about accounts, because the real programs are off. To see it at
-work, choose Open Demo Room in the File menu.
+work with simulated ones, choose Open Demo Room in the File menu.
 
-A room's setup and tests find only macOS's own programs in the app, and those can be older than yours. For others begin each of the two commands with
-their folder, written out from the first `/`, for example `export PATH=/opt/homebrew/bin:$PATH; npm test`.
+**The real Claude Code and Codex in the app.** They need a standard Mac account of their own (M5_PLAN.md, section 4): in an account that administers
+the Mac the app says so, and stops there. Then, in the menu Real AIs:
+
+1. **Set Up** installs each program from npm, about 150 MB, and checks that it is exactly the version that Agent Room knows.
+2. It signs you in, in your browser, on the maker's own page: with your Claude or ChatGPT plan, or for Claude **with an API key**. Claude Code then makes
+   a key of its own in your Claude Console, and every call costs money. You can change between the two in Set Up. Agent Room sees no password and no key.
+3. **Turn On** stops every agent and opens the app again with the real programs. They are off again the next time you open it.
+4. On the page, add an account for each program under Accounts, leave its two paths empty, and approve it. Then add an agent and press Start.
+
+No real program has been started this way yet, only stand-ins, and nobody has tried a real login from the app.
 
 To build it yourself, on a Mac with `uv` 0.11.21 or newer and Node 22, in a folder that iCloud does not sync, or macOS may refuse to sign it:
 

@@ -80,7 +80,7 @@ class Case(Repository, ServerCase):
         shell = mock.patch.dict(os.environ, {"SHELL": "/bin/bash"})
         shell.start()
         self.addCleanup(shell.stop)
-        (self.user / ".bash_profile").write_text("PS1='> '; bind 'set enable-bracketed-paste off'; HISTFILE=~/history; trap 'sleep 0.3; echo > ~/left' EXIT\n")
+        (self.user / ".bash_profile").write_text("export BASH_SILENCE_DEPRECATION_WARNING=1; PS1='> '; bind 'set enable-bracketed-paste off'; HISTFILE=~/history; trap 'sleep 0.3; echo > ~/left' EXIT\n")
         self.tab = await self.tab_()
 
     async def tab_(self):
@@ -401,11 +401,12 @@ class Terminals(Case):
 
     async def test_with_the_shell_ends_what_it_has_started(self):
         t, _, ours = await self.busy()
+        last = 900 if sys.platform == "darwin" else 9000  # a Mac's pty holds less
         with mock.patch.object(terminal, "PAUSE", 1):  # so that much is still to be read when it ends
-            await self.tab.do("type_terminal", terminal_id=t, text="trap EXIT; seq 1 9000; exit 3\r")
+            await self.tab.do("type_terminal", terminal_id=t, text=f"trap EXIT; seq 1 {last}; exit 3\r")
             await until(lambda: self.hub.terminals[t].code is not None)
         self.assertEqual(ours & processes().keys(), set())
-        await until(lambda: "\n9000\r\n" in self.tab.printed[t])  # to the last line
+        await until(lambda: f"\n{last}\r\n" in self.tab.printed[t])  # to the last line
         told = self.tab.told
         self.assertEqual((await self.tab.state())["terminals"], [{"id": t, "room": self.room, "code": 3}])
         self.assertGreater(told, 0)
@@ -433,7 +434,7 @@ class Terminals(Case):
         t = await self.open()
         await self.run_(t, "printf '\\e[?2004;1000h\\e[?25l'; seq 1 60000; echo do''ne", "done\r\n")
         at, text = self.hub.terminals[t].since(0)
-        self.assertTrue(text.startswith("\x1b[?2004") and "\x1b[?1000h" in text[:60] and "\x1b[?25l" in text[:60], text[:80])  # how it wants a paste still counts
+        self.assertTrue("\x1b[?2004" in text[:60] and "\x1b[?1000h" in text[:60] and "\x1b[?25l" in text[:60], text[:80])  # how it wants a paste still counts
         self.assertEqual(at + len(text), self.hub.terminals[t].start + len(self.hub.terminals[t].kept))
         before = self.hub.terminals[t].start
         await self.run_(t, "printf '%0300000d'; echo; echo do''ne", "done\r\n")

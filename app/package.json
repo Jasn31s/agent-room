@@ -16,7 +16,7 @@
   },
   "build": {
     "appId": "io.github.jasn31s.agent-room",
-    "files": ["main.js", "dock/*.png"],
+    "files": ["main.js", "ais.js", "dock/*.png"],
     "extraResources": [{ "from": "python", "to": "python" }],
     "npmRebuild": false,
     "electronFuses": {

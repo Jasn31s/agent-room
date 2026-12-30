@@ -17,6 +17,8 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -144,7 +146,8 @@ case "$*" in
       "login claude.ai") echo "Logged in using ChatGPT" >&2 ;;
       *) echo "API key configured - sk-proj***canary" >&2 ;;
     esac ;;
-  "auth login" | login) echo claude.ai > "$login" ;;
+  "auth login" | login) [ -e "$HOME/slow" ] && sleep 60; echo claude.ai > "$login" ;;
+  "auth login --console") echo api_key > "$login" ;;
 esac
 """
 
@@ -246,6 +249,143 @@ class Doctor(unittest.TestCase):
                 self.assertIs(real_administrator(), wanted, (uid, groups))
 
 
+    # ---- for the Mac app, which has no terminal to copy a command into
+
+    def packages(self, change=None):
+        """A curl that hands out packages like the real ones, and is noted with its options. They are the accepted ones until `change`."""
+        self.home.mkdir(mode=0o700, exist_ok=True)
+        bin_, served = self.account / "bin", self.account / "served"
+        for provider, (file, _) in list(PROGRAMS.items()):
+            packed = self.account / provider / "package" / file
+            packed.parent.mkdir(parents=True, exist_ok=True)
+            packed.write_text(LOGIN)
+            packed.chmod(0o755)
+            (packed.parent / "another").write_text("which the first one starts")
+            served.mkdir(exist_ok=True)
+            subprocess.run(["tar", "-czf", served / f"{provider}.tgz", "-C", self.account / provider, "package"], check=True)
+            for known, value in ((PROGRAMS, (file, hashlib.sha256(LOGIN.encode()).hexdigest())),
+                                 (doctor.PACKED, hashlib.sha256((served / f"{provider}.tgz").read_bytes()).hexdigest())):
+                patched = mock.patch.dict(known, {provider: value})
+                patched.start()
+                self.addCleanup(patched.stop)
+        bin_.mkdir()
+        (bin_ / "curl").write_text(f"""#!/bin/sh
+[ -e {self.account}/slow ] && {{ echo $$ > {self.account}/pid; sleep 60; }}
+while [ $# -gt 1 ]; do [ "$1" = -o ] && into=$2; [ "$1 $2" = "--proto =https" ] && safe=yes; shift; done
+[ "$safe" ] && [ -z "$OFFLINE" ] || exit 6
+case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served}/codex.tgz ;; esac > "$into"\n""")
+        (bin_ / "curl").chmod(0o755)
+        patched = mock.patch.dict(os.environ, {"PATH": f"{bin_}:{os.environ['PATH']}"})
+        patched.start()
+        self.addCleanup(patched.stop)
+        read, self.app = os.pipe()  # the app's end of the program's input
+        keep = os.dup(0)
+        os.dup2(read, 0), os.close(read)
+        self.addCleanup(lambda: (os.dup2(keep, 0), os.close(keep), self.app is None or os.close(self.app)))
+
+    def cancel(self, began):
+        """What the human's Cancel does, or the end of the app, as soon as something is there."""
+        def soon():
+            while not began():
+                time.sleep(0.02)
+            os.close(self.app)
+            self.app = None
+        cancelling = threading.Thread(target=soon)
+        cancelling.start()
+        self.addCleanup(cancelling.join)
+
+    def states(self):
+        said = doctor.for_the_app(self.home, "doctor", "--json")
+        self.assertNotIn("canary", said)
+        return {provider: one["state"] for provider, one in json.loads(said).items()}
+
+    def test_the_app_installs_and_signs_in(self):
+        self.packages()
+        self.assertEqual(self.states(), {"claude": "missing", "codex": "missing"})
+        for provider in PROGRAMS:
+            self.assertEqual(doctor.for_the_app(self.home, "install", provider), "")
+            self.assertTrue((place(self.home, provider)[0].parent / "another").exists())
+        self.assertEqual({path.name for path in (self.home / "programs").iterdir()}, set(PROGRAMS))  # nothing else is left
+        self.assertEqual(self.states(), {"claude": "out", "codex": "out"})
+        doctor.for_the_app(self.home, "sign-in", "claude", "key")
+        doctor.for_the_app(self.home, "sign-in", "codex", "plan")
+        self.assertEqual(self.states(), {"claude": "paid", "codex": "plan"})
+        doctor.for_the_app(self.home, "sign-in", "claude", "plan")  # one takes the other's place
+        self.assertEqual(self.states(), {"claude": "plan", "codex": "plan"})
+        logins = [line for line in self.started() if "status" not in line]
+        self.assertEqual([re.sub("^.*room/programs/", "", line) for line in logins], [
+            "claude/claude auth login --console, key: , no updates: 1", "codex/vendor/aarch64-apple-darwin/bin/codex login, key: , no updates: 1",
+            "claude/claude auth login, key: , no updates: 1"])  # no key of the human's own environment
+        self.assertEqual((self.home / "profiles/codex/config.toml").read_text(), 'cli_auth_credentials_store = "keyring"\n')
+        self.assertEqual(self.ask()[0], 0)
+        program = place(self.home, "claude")[0]
+        program.write_text("changed")
+        with self.assertRaisesRegex(SystemExit, "not the version"):
+            doctor.for_the_app(self.home, "sign-in", "claude", "plan")
+        doctor.for_the_app(self.home, "install", "claude")
+        self.assertEqual(self.states()["claude"], "plan")  # the login is not in the program's folder
+
+    def test_nothing_but_the_accepted_package_is_installed(self):
+        self.packages()
+        doctor.for_the_app(self.home, "install", "claude")
+        there = {path: path.read_bytes() for path in (self.home / "programs").rglob("*") if path.is_file()}
+        for words, broken in (("not the package that Agent Room knows", mock.patch.dict(doctor.PACKED, {"claude": "0" * 64})),
+                              ("download did not work", mock.patch.dict(os.environ, {"OFFLINE": "yes"})),
+                              ("could not be unpacked", mock.patch.dict(doctor.PACKED, {"claude": hashlib.sha256(b"no archive").hexdigest()})),
+                              ("not the version", mock.patch.dict(PROGRAMS, {"claude": ("claude", "0" * 64)}))):
+            served = self.account / "served" / "claude.tgz"
+            good = served.read_bytes()
+            if "unpacked" in words:
+                served.write_bytes(b"no archive")
+            with self.subTest(words), broken, self.assertRaisesRegex(SystemExit, words):
+                doctor.for_the_app(self.home, "install", "claude")
+            served.write_bytes(good)
+            self.assertEqual({path: path.read_bytes() for path in (self.home / "programs").rglob("*") if path.is_file()}, there)
+
+    def test_cancel_or_the_end_of_the_app_ends_what_is_at_work(self):
+        self.packages()
+        slow, pid = self.account / "slow", self.account / "pid"
+        slow.touch()
+        self.cancel(lambda: pid.exists() and pid.read_text().strip())
+        with self.assertRaisesRegex(SystemExit, "Cancelled"):
+            doctor.for_the_app(self.home, "install", "claude")
+        self.assertRaises(ProcessLookupError, os.kill, int(pid.read_text()), 0)
+        self.assertEqual(list((self.home / "programs").iterdir()), [])
+
+    def test_an_unanswered_login_ends_too(self):
+        self.packages()
+        doctor.for_the_app(self.home, "install", "claude")
+        (self.account / "slow").touch()
+        self.cancel(self.started)
+        with self.assertRaisesRegex(SystemExit, "Cancelled"):
+            doctor.for_the_app(self.home, "sign-in", "claude", "plan")
+        self.assertEqual(self.states()["claude"], "out")
+
+    def test_codex_keeps_no_login_in_a_plain_file(self):
+        self.packages()
+        doctor.for_the_app(self.home, "install", "codex")
+        settings = place(self.home, "codex")[1] / "config.toml"
+        settings.parent.mkdir(parents=True)
+        for text in ("mine = 1\n", 'cli_auth_credentials_store = "file"\n', '[x]\ncli_auth_credentials_store = "keyring"\n', "no toml"):
+            settings.write_text(text)
+            with self.subTest(text), self.assertRaisesRegex(SystemExit, "Write this into"):
+                doctor.for_the_app(self.home, "sign-in", "codex", "plan")
+            self.assertEqual(settings.read_text(), text)
+        self.assertEqual(self.started(), [])
+        settings.write_text('mine = 1\ncli_auth_credentials_store = "keyring"  # as told\n')
+        doctor.for_the_app(self.home, "sign-in", "codex", "plan")
+        self.assertEqual(self.states()["codex"], "plan")
+
+    def test_an_administrator_gets_none_of_it(self):
+        self.packages()
+        with mock.patch.object(doctor, "administrator", lambda: True):
+            self.assertIn("standard", json.loads(doctor.for_the_app(self.home, "doctor", "--json"))["refused"].replace("\n", " "))
+            for args in doctor.FOR_THE_APP[1:]:
+                with self.subTest(args), self.assertRaisesRegex(SystemExit, "administers this Mac"):
+                    doctor.for_the_app(self.home, *args)
+        self.assertEqual(list(self.home.iterdir()), [])
+
+
 real_administrator = doctor.administrator
 
 PROGRAM = """import runpy, sys
@@ -262,10 +402,11 @@ class Started(UiCase):
         home = Path(self.dir) / "home-of-its-own"
         return home, await asyncio.create_subprocess_exec(
             sys.executable, "-c", PROGRAM.format(administrator=administrator), *args, env={**os.environ, "AGENT_ROOM_HOME": str(home)},
-            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            stdin=asyncio.subprocess.PIPE if "--app" in args else asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
 
     async def test_the_switch_counts_for_one_run_and_the_page_says_so(self):
         for args, terminal, page_says, help_says in (
+                (["--app", "--live"], "with an API key every call costs money", "With an API key every call costs money.", "Leave this and the settings directory empty"),
                 (["--live"], "are ON until you quit", "The real Claude Code and Codex are on.", "Leave this and the settings directory empty"),
                 ([], "Only simulated agents can start", "Only simulated agents can start. Live ones are off.", "The full path of a simulated CLI")):
             with self.subTest(args):  # the same home both times: nothing of the switch is kept
@@ -288,6 +429,8 @@ class Started(UiCase):
 
     async def test_an_administrator_and_a_wrong_word_get_no_hub(self):
         for args, administrator, words in ((["--live"], True, "standard account"), (["doctor"], True, "standard account"),
+                                           (["--app", "--live"], True, "standard account"), (["install", "claude"], True, "standard account"),
+                                           (["install", "antigravity"], False, "Usage"), (["sign-in", "codex", "key"], False, "Usage"),
                                            (["--Live"], False, "Usage"), (["--live", "doctor"], False, "Usage")):
             with self.subTest(args):
                 home, program = await self.begin(*args, administrator=administrator)

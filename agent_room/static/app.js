@@ -229,7 +229,7 @@ function render(next) {
   }
   room = state.room ?? 0;
   if (state.live) {
-    put($("simulated"), "The real Claude Code and Codex are on. They use your plan.");
+    put($("simulated"), "The real Claude Code and Codex are on. They use the login you gave them. With an API key every call costs money.");
     put($("binary-help"), "Leave this and the settings directory empty to use the program and login that doctor checks.");
   }
   renderLook();

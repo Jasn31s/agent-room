@@ -17,10 +17,13 @@ import tempfile
 import unittest
 from contextlib import suppress
 from pathlib import Path
+from unittest import mock
 
 import httpx2
 from playwright.async_api import async_playwright, expect
 
+from agent_room.__main__ import path
+from agent_room.doctor import administrator
 from agent_room.session import family, processes
 
 from .m3_ui import MINE, UiCase
@@ -105,13 +108,14 @@ class Hub(UiCase):
                                        timeout=20, env={**os.environ, "AGENT_ROOM_HOME": str(Path(self.dir) / "its-own")})
         self.assertNotEqual(done.returncode, 0)
 
-    async def test_the_app_and_the_real_programs_exclude_each_other(self):
-        for args in (["--app", "--live"], ["--live", "--app"]):
-            program, *pipes = self.begin("-m", "agent_room", *args)
-            self.assertNotEqual(await asyncio.to_thread(program.wait, 20), 0)
-            self.assertIn(b"Usage", program.stderr.read())
-            for pipe in pipes:
-                os.close(pipe)
+    async def test_programs_are_found_where_the_humans_own_shell_finds_them(self):
+        for shell, wanted in (("echo hello; exec /bin/sh -c 'PATH=/mine:$PATH; eval \"$1\"' sh \"$2\"", "/mine:/usr/bin:/bin"),
+                              ("exit 1", "/usr/bin:/bin"), ("sleep 60", "/usr/bin:/bin")):
+            file = Path(self.dir) / "shell"
+            file.write_text(f"#!/bin/sh\n{shell}\n")
+            file.chmod(0o755)
+            with self.subTest(shell), mock.patch.dict(os.environ, {"SHELL": str(file), "PATH": "/usr/bin:/bin"}):
+                self.assertEqual(await asyncio.to_thread(path), wanted)
 
     async def test_an_attached_session_does_not_keep_the_hub_from_exiting(self):
         # As main() does. With uvicorn's own handler sse_starlette finds the server, and ends the connection itself.
@@ -292,6 +296,48 @@ class Window(unittest.IsolatedAsyncioTestCase):
         await (await page.context.new_cdp_session(page)).send("Page.close")
         await until(lambda: said.read_text().endswith("asked\n"))
         await until(lambda: hubs() == {its}, 5)  # although the box is open
+
+    async def test_the_menu_sets_the_real_ais_up_and_turns_them_on(self):
+        """The human presses the buttons named in `presses`. In doctor's place is a program that says what it would say, and which notes its own arguments."""
+        said, box, fake = (Path(self.user.parent, name) for name in ("said", "box.js", "fake.py"))
+        fake.write_text(f"""import json, pathlib, sys
+here, args = pathlib.Path({str(self.user.parent)!r}), sys.argv[1:]
+with open(here / "said", "a") as said: print("RUNS", *args, file=said)
+if args[0] == "doctor":
+    how = lambda ai: (here / ai).read_text() if (here / ai).exists() else "missing"
+    print(json.dumps({{ai: {{"name": name, "state": how(ai), "said": "It is " + how(ai) + "."}} for ai, name in (("claude", "Claude Code 2.1.358"), ("codex", "Codex 0.180.0"))}}))
+elif args[1:] == ["codex", "plan"]: sys.stdin.read()  # nobody answers in the browser
+elif args == ["install", "codex"] and not (here / "tried").exists(): (here / "tried").touch(); sys.exit("Nothing was installed.")
+else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "paid"}}[args[-1] if args[0] == "sign-in" else args[0]])
+""")
+        presses = ["Claude Code…", "Install", "Claude Code…", "With an API Key", "Codex…", "Install", "OK", "Codex…", "Install", "Codex…", "With My ChatGPT Plan", "Cancel",
+                   "Claude Code…", "With My Claude Plan", "Turn On…", "Turn On"]
+        box.write_text(f"""const {{ dialog, Menu }} = require("electron"), child = require("node:child_process"), {{ spawn }} = child, presses = {json.dumps(presses)};
+            const note = (text) => require("node:fs").appendFileSync({json.dumps(str(said))}, text + "\\n");
+            child.spawn = (program, args, more) => args[3] === "--app" ? (note("HUB " + args.slice(2).join(" ")), spawn(program, args, more)) : spawn(program, ["-I", {json.dumps(str(fake))}, ...args.slice(3)], more);
+            dialog.showErrorBox = (title, text) => note(title + ": " + text);
+            dialog.showMessageBox = (win, {{ message, buttons, signal }}) => new Promise((done) => {{
+              note(message + " | " + buttons.join(" | "));
+              if (signal && !(message.startsWith("Waiting") && presses[0] === "Cancel")) return signal.addEventListener("abort", () => done({{ response: 0 }}));
+              setTimeout(() => done({{ response: buttons.indexOf(presses.shift()) }}), 200); }});
+            process.on("SIGUSR2", () => Menu.getApplicationMenu().items[2].submenu.items[0].click());""")
+        self.addCleanup(subprocess.run, ["pkill", "-f", "--", f"--user-data-dir={self.user}"])  # the one that it opens again
+        app, page = await self.begin("-r", str(box))
+        now = processes()
+        hub = {n for n, p in now.items() if p.parent == app.pid and p.name.startswith("python")}
+        app.send_signal(signal.SIGUSR2)
+        self.assertEqual(await asyncio.to_thread(app.wait, 40), 0)
+        self.assertEqual(hub & processes().keys(), set())
+        await until(lambda: "administers this Mac" in said.read_text() or "HUB agent_room --app --live\n" in said.read_text(), 20)
+        lines = said.read_text().splitlines()
+        self.assertEqual([line for line in lines if line.startswith(("RUNS", "HUB")) and "doctor" not in line], [
+            "HUB agent_room --app", "RUNS install claude", "RUNS sign-in claude key", "RUNS install codex", "RUNS install codex", "RUNS sign-in codex plan",
+            "RUNS sign-in claude plan", "HUB agent_room --app --live"])
+        self.assertIn("Set up Claude Code or Codex | Claude Code… | Codex… | Close", lines)  # nothing to turn on yet
+        self.assertIn("Claude Code and Codex | Turn On… | Claude Code… | Codex… | Close", lines)
+        self.assertIn("Sign in to Codex 0.180.0 | With My ChatGPT Plan | Cancel", lines)
+        if administrator():  # as on GitHub's computers. The app does not decide that
+            await until(lambda: "Agent Room has stopped: This account administers this Mac" in said.read_text(), 20)
 
     async def test_if_the_app_is_killed_every_agent_ends_all_the_same(self):
         async def kill(app, page):
