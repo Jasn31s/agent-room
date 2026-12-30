@@ -623,7 +623,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A9cy", "verify", "        except (NotImplementedError, ValueError):", "        except ValueError:"),
     ("A9cw", "verify", "os.fchmod(itself, 0o700)", "pass"),
     ("A9cx", "verify", "os.close(itself)", "pass"),
-    ("A10", "hub", 'return r["sender_kind"] == "agent" or r["kind"] == "test"', 'return r["sender_kind"] == "agent"'),
+    ("A10", "hub", 'return r["sender_kind"] == "agent" or r["sender_kind"] == "hub" and not (launch and launch.job)', 'return r["sender_kind"] == "agent"'),
     # AC-11 to AC-19: how a run ends
     ("A11a", "verify", "code = await process.wait()  #",  # it waits for the output to end; the hub lets go of its own end first
      "code = await process.wait(); os.dup2(stdin, stdout); await asyncio.wait([tail.closed], timeout=6)  #"),

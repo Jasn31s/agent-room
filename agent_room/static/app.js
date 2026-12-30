@@ -51,8 +51,9 @@ function sync(list, items, make, update) {
 
 function time(at) {
   const when = new Date(at);
-  return h("time", { dateTime: at, title: when.toLocaleString() }, when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+  return h("time", { dateTime: at, title: when.toLocaleString() }, clock(when));
 }
+const clock = (when) => when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 function icon(name) {
   const el = document.createElementNS("http://www.w3.org/2000/svg", "svg"), use = document.createElementNS(el.namespaceURI, "use");
@@ -299,8 +300,8 @@ function stateOf(a) {
   if (a.kind === "attached") return a.state === "attached" ? ["idle", "Attached", ATTACHED] : ["off", "Cut off", `${a.reason ?? ""} (${ATTACHED})`];
   return {
     starting: ["work", "Starting", "Starting up"],
-    idle: ["idle", "Idle", "Ready"],
-    running: ["work", "Working", "On it"],
+    idle: a.until ? ["work", "Working", "Its work is being tested"] : ["idle", "Idle", "Ready"],
+    running: ["work", "Working", a.until ? `Until it's done, or ${clock(new Date(a.until * 1000))}` : "On it"],
     stopping: ["work", "Stopping", a.reason ?? "Shutting down"],
     refused: ["off", "Refused", a.reason ?? ""],
   }[a.state] ?? ["off", "Stopped", a.reason ?? "Not started yet"];
@@ -477,14 +478,31 @@ for (const form of document.querySelectorAll("form[data-action]")) {
     event.preventDefault();
     if (form.busy) return;
     form.busy = true;
-    const action = form.dataset.action, given = Object.fromEntries(new FormData(form));
-    const answer = await act(action, GIVEN[action](given), form.querySelector(".error"));
+    const action = form.dataset.action, error = form.querySelector(".error"), where = form.elements.project_path;
+    if (where && !where.value.startsWith("/")) {  // an address
+      const go = form.querySelector(".solid"), said = go.textContent;
+      put(go, "Getting the project…");
+      const got = await act("get_project", { address: where.value }, error);
+      put(go, said);
+      if (got) where.value = got.result;
+    }
+    const given = Object.fromEntries(new FormData(form));
+    const answer = (!where || where.value.startsWith("/")) && await act(action, GIVEN[action](given), error);
     form.busy = false;
     if (!answer) return refresh();  // refused: what was typed stays, and the page shows how things are by now
     if (action !== "verify") form.reset();  // that one often tests the same branch again
     THEN[action]?.(answer.result, given);
   };
 }
+
+// In the Mac app a folder can be chosen. The app hears of the wish by this address, opens no window for it, and puts the folder into the page's own.
+$("choose").hidden = !navigator.userAgent.includes("Electron");
+$("choose").onclick = () => open("agent-room:folder");
+onhashchange = () => {
+  if (!location.hash.startsWith("#folder=")) return;
+  $("new-room").querySelector("[name=project_path]").value = decodeURIComponent(location.hash.slice(8));
+  history.replaceState(null, "", `#${room}`);
+};
 
 // ---- tests: what Agent Room runs itself, on a commit
 
@@ -740,6 +758,7 @@ function renderSend() {
   $("text").placeholder = !state.agents.length ? "Add an agent first" : !to.length ? "Pick who this is for"
     : `Message ${to.length > 1 && to.length === state.agents.length ? "everyone" : list(to)}`;
   $("send").disabled = !to.length || !$("text").value.trim();
+  put($("keys"), $("text").value.startsWith("/") ? "/persistent: until it's done. /name: with your skill of that name" : "Enter sends, ⌘ Enter queues");
 }
 
 $("resume").onclick = () => act("resume_room", { room_id: state.room }, $("composer").querySelector(".error"));
@@ -754,12 +773,18 @@ $("text").onkeydown = (event) => {
 };
 $("composer").onsubmit = async (event) => {
   event.preventDefault();
-  const form = event.target, box = $("text"), text = box.value, sentFrom = state.room, to = recipients();
+  const form = event.target, box = $("text"), text = box.value, sentFrom = state.room, to = recipients(), error = form.querySelector(".error");
   if (form.busy || !text.trim() || !to.length) return;
+  const [, command, rest = ""] = /^\/([a-z][\w:-]*)(?:\s+([^]*))?$/i.exec(text.trim()) ?? [], goes = command === "persistent";
+  const minutes = Number($("until").value) || (goes ? 120 : 0);
+  const words = goes ? rest : command ? `Use your skill ${command} ($${command}) for this.\n\n${rest}`.trim() : text;  // Claude Code finds it by the name, Codex by the $
+  if (minutes && to.length > 1) return put(error, "Only one agent at a time can go on until it's done. Pick which one.");
   form.busy = true;
-  const sent = await act("post", { room_id: sentFrom, to, text, later }, form.querySelector(".error"));
+  const sent = await (minutes ? act("persist", { agent_id: state.agents.find((a) => a.name === to[0]).id, text: words, minutes }, error)
+    : act("post", { room_id: sentFrom, to, text: words, later }, error));
   form.busy = false;
   if (!sent) return;
+  $("until").value = "";
   if (state.room !== sentFrom) drafts.delete(sentFrom);
   else if (box.value === text) {  // else more was typed meanwhile
     if (document.activeElement === $("send")) box.focus();  // it is about to be off
@@ -905,9 +930,13 @@ function askFirst(event) {
   if (mouse) mouse.on = undefined;
 }
 
-function entitle() {  // the Mac app goes by it: the number is in the Dock, and it asks before a file that is not saved is lost
+let going = [], ended = false;  // the agents that go on until they are done, in every room, and whether one of them ended while the human was elsewhere
+onfocus = () => { if (ended) { ended = false; entitle(); } };
+function entitle() {  // the Mac app goes by it: the number is in the Dock, a ✓ is a task that has ended, and it asks before a file that is not saved is lost
   const n = state.requests.filter((r) => r.waiting).length;
-  document.title = `${n ? `(${n}) ` : ""}${unsaved ? "● " : ""}Agent Room`;
+  if (going.some((id) => !state.tasks.includes(id)) && !document.hasFocus()) ended = true;
+  going = state.tasks;
+  document.title = `${n ? `(${n}) ` : ""}${unsaved ? "● " : ""}${ended ? "✓ " : ""}Agent Room`;
   onbeforeunload = unsaved ? askFirst : null;  // only then: a page that hangs could not be closed with it
 }
 

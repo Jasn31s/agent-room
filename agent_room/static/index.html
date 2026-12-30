@@ -104,11 +104,17 @@
           <div class="to">
             <span id="to-label">To</span>
             <div id="to" role="group" aria-label="To"></div>
+            <label class="until"><span class="unseen">How long it goes on</span><select id="until" title="Until it's done: after each turn Agent Room tests its last commit and tells it the result.">
+              <option value="">One answer</option>
+              <option value="30">Until it's done, 30 minutes at most</option>
+              <option value="120">Until it's done, 2 hours at most</option>
+              <option value="480">Until it's done, 8 hours at most</option>
+            </select></label>
             <button id="send" class="solid" aria-label="Send" title="Send"><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button>
           </div>
         </div>
         <p class="error" role="alert"></p>
-        <p id="credits"><span id="credits-text"></span> <button type="button" class="line" id="resume" hidden>Resume</button> <span title="Enter: an agent at work reads it after its current step. ⌘ Enter: only when it's done. Shift Enter: a new line.">Enter sends, ⌘ Enter queues</span></p>
+        <p id="credits"><span id="credits-text"></span> <button type="button" class="line" id="resume" hidden>Resume</button> <span id="keys" title="Enter: an agent at work reads it after its current step. ⌘ Enter: only when it's done. Shift Enter: a new line.">Enter sends, ⌘ Enter queues</span></p>
       </form>
     </div>
     <div id="spacer" hidden></div>
@@ -176,7 +182,9 @@
     <form data-action="create_room" aria-label="New room">
       <h2 id="new-room-title">New room</h2>
       <label>Name <input name="name" required maxlength="32" autocomplete="off" spellcheck="false" placeholder="parser"></label>
-      <label>Project directory <input name="project_path" required pattern="/.*" title="The whole path, like /Users/me/project" autocomplete="off" spellcheck="false" placeholder="/Users/me/Projects/parser"></label>
+      <label>Project directory, or its address on GitHub or GitLab <input name="project_path" required pattern="/.*|\S+\.\S+/\S+" title="The whole path, like /Users/me/project, or an address, like https://github.com/owner/project" autocomplete="off" spellcheck="false" placeholder="/Users/me/Projects/parser" aria-describedby="path-help"></label>
+      <div><button type="button" class="line" id="choose" hidden>Choose a folder</button></div>
+      <p id="path-help" class="small">With the address of a public project, Agent Room gets the project first and puts it into Agent-Room in your home folder.</p>
       <label>Turns the agents can take before they wait for you <input name="auto_turn_budget" type="number" min="1" max="1000" value="10" required></label>
       <label>Setup command (optional) <input name="setup_command" autocomplete="off" spellcheck="false" placeholder="npm ci"></label>
       <label>Test command (optional) <input name="test_command" autocomplete="off" spellcheck="false" placeholder="npm test" aria-describedby="commands-help"></label>

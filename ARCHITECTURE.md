@@ -526,7 +526,8 @@ agent messages written by other agents costs one credit, whether they are pushed
 pulled with `read_messages`: one policy for both. Peers' reasoning is written by other agents
 too, so a pull that returns any of it costs a credit like a pull that returns their messages
 (one credit covers both). So does the result of a verification (§10.1), although the hub writes it: an agent
-that answers every result with the next request would otherwise go on for ever. With no credit left the room pauses. Those messages stay queued, pulls
+that answers every result with the next request would otherwise go on for ever. The one exception is an agent that the human keeps going on a
+task (§10.1): what the hub tells it is free, because that task has a limit of its own, the clock. With no credit left the room pauses. Those messages stay queued, pulls
 return neither them nor peers' reasoning, and the UI asks the human to continue. Messages
 from the human are never held. A human message, or an explicit resume, resets the budget and
 wakes every idle inbox in the room, not only the one addressed. This is the only cost control in V1. It does not see turns that a
@@ -1325,10 +1326,31 @@ outside the home is deleted recursively, and no clean-up changes a mode there: a
 through its own open descriptor, or, if nobody can read it, by its name without following a link. A CLI's process looks for
 itself whether it is in the folder that is its agent's, before the CLI runs. `shortcut: the CLI is also told that path, and what it does with it later is its own affair.`
 
+**Getting a project** (`Hub.get_project`) is the one time that the hub itself goes online, and only the page can ask for it. It runs `git clone` on the address
+of a public project, over https and nothing else, and with every credential helper switched off, so it uses no login. An address with a name or a password
+in it is refused. The project is new then and no agent has been in it, so this git reads the human's own settings. It is made under another name and
+moved to `~/Agent-Room/<owner>/<project>` when it is whole.
+
 The hub's git gets nothing of the hub's environment but `PATH` and `HOME`, and at most 4 seconds for a call that takes
 none, because a named pipe in the project's `.git` would hold it up for ever. The price: a filter or a line-ending
 setting that only the project's config has is not applied to an agent's worktree or a run. One in the user's own config
 is. A project that uses SHA-256 is refused, and so is a partial clone that lacks the files.
+
+**A task that an agent is kept going on** (`Hub.persist`) is a loop around these runs. Only the page can begin one: no MCP tool does. It is for one idle
+agent that can write, in a git project, and lives in memory, on the agent's launch: it ends with that launch, and a restart of the hub does not bring it
+back. When the agent goes idle, has nothing queued and no run open, the hub looks at the commit its worktree is on:
+
+| Its last commit | What the hub does |
+|---|---|
+| new, and not tested | asks for a run, as the agent could. The same approval is needed, and the result starts the next turn |
+| new, in a room without a test command | asks the agent once whether anything is left |
+| `passed` | ends the task: finished |
+| anything else, for the first time | asks the agent once whether anything is left |
+| the same again | ends the task, and says whether the tests failed or nothing was tested |
+
+It also ends when a run is `denied`, `cancelled`, `interrupted` or an `error`, with a stop or an interrupt, and after the time that the human chose (at most
+12 hours), which stops the agent even in the middle of a turn. That time goes by the clock on the wall: a sleeping Mac does not add to it. What the agent
+has not committed is not tested, and the line that ends the task says so. Claude Code's `/goal` and Codex's goals stay off: the hub would not see their turns.
 
 Review by a different agent (Codex reviews what Claude wrote, and so on) needs no new mechanism:
 it is messaging plus a `read-only` agent. The independence guarantee V1 enforces is the
@@ -1371,6 +1393,8 @@ and one test that starts the real Claude Code and Codex, offline and with made-u
 | `unittest tests.m5_live` | M5: `doctor` and the switch for the real programs, with simulated ones in their place |
 | `unittest tests.mac_app` | the Mac app: the hub as the app starts it, and the app's window |
 | `unittest tests.developer` | the human's own files and terminals (§9), over the page's API and with the Developer look in a headless Chromium |
+| `unittest tests.persist` | a task that an agent is kept going on (§10.1), and the choice for it on the page |
+| `unittest tests.projects` | getting a public project from its address (§10.1), and the form that asks for it |
 | `unittest tests.team` | several agents at once, their model and thinking level, a lead that adds agents (§8), and Turbo (§9) |
 | `tests.mac_app_packed` | the finished app from its `.dmg`, used through macOS's accessibility. On a Mac only; the workflow `mac-app.yml` runs it on one of GitHub's |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
@@ -1427,7 +1451,10 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
     tries again five seconds after each try that failed, also when the app has gone. If the hub itself is
     killed, the app ends what is left in the hub's session.
   - The icon in the Dock shows how many requests wait. The number is drawn into it (`dock/`), because macOS hides the badge of an app
-    that uses notifications until the human has allowed them. And a notification comes with a new one if the window is not in front. Both go by the page's title.
+    that uses notifications until the human has allowed them. And a notification comes with a new one if the window is not in front. Another one says that a task has ended (§10.1).
+    All of them go by the page's title.
+  - The page can ask the app for one thing: to let the human choose a folder. It opens the address `agent-room:folder`, for which no window opens; the app puts the folder
+    into the page's own address, behind the `#`, and the page into the form for a new room.
   - File, Open Demo Room starts a second hub, on a temporary home, in a window of its own.
   - It has only an ad-hoc signature, because there is no paid Apple account: macOS has to be told once that this copy may be opened. Nothing may
     be written into the app, or the signature breaks and macOS calls it damaged. So `pack.sh` compiles all of the Python.

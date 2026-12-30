@@ -88,7 +88,7 @@ CASES = [
     ("M04b", "hub", 'if reservation == self._resets[a["room_id"]]:', "if False:"),
     ("M04c", "hub", 'if reservation == self._resets[a["room_id"]]:', "if reservation is not None:"),
     ("M04d", "hub", "if not launch.halted:  # a launch fenced mid-send", "if True:  # a launch fenced mid-send"),
-    ("M05a", "hub", 'rows, _ = self._release(a["room_id"], wanted)', "rows = wanted"),
+    ("M05a", "hub", 'rows, _ = self._release(agent_id, a["room_id"], wanted)', "rows = wanted"),
     ("M05b", "hub", "targets = self._members(room_id)  # the reset also releases", "pass  # the reset also releases"),
     ("M06", "hub", "home.chmod(0o700)", "pass"),
     # --- remaining medium and low findings

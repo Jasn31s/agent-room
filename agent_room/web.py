@@ -39,6 +39,7 @@ HEADERS = {
 ACTIONS = {
     "add_profile": {"provider", "name", "config_dir", "binary_path"},
     "lock_provider": {"provider", "profile_name"},
+    "get_project": {"address"},
     "create_room": {"name", "project_path", "auto_turn_budget"},
     "create_agent": {"room_id", "name", "provider", "profile_name", "mode", "kind"},
     "create_agents": {"room_id", "name", "provider", "profile_name", "mode", "count", "model", "effort", "lead"},
@@ -50,6 +51,7 @@ ACTIONS = {
     "issue_attach_token": {"agent_id"},
     "revoke_attach_token": {"agent_id"},
     "post": {"room_id", "to", "text", "later"},
+    "persist": {"agent_id", "text", "minutes"},
     "resume_room": {"room_id"},
     "decide": {"rid", "allow", "remember", "note"},
     "revoke_rule": {"rule_id"},
@@ -252,14 +254,17 @@ class Ui:
                                     "WHERE a.room_id=? AND d.message_id>=? ORDER BY a.id", room, shown[0]["id"])
         for message in shown:
             message["to"] = [(d["name"], d["state"]) for d in deliveries if d["message_id"] == message["id"]]
+        tasks = {launch.agent_id: launch.job for launch in self.hub.launches.values() if launch.job}
         cards = {int(c) for c in query.get("cards", "").split(",") if c.isascii() and c.isdigit() and len(c) < 19}
         ids = ",".join(map(str, sorted(cards | self.hub.pending.keys())))  # whole numbers, checked above
         return {
             "live": self.hub.live, "look": self.hub.look, "rooms": rooms, "room": room,
+            "tasks": sorted(tasks),  # of every room
             "terminals": [{"id": n, "room": t.room_id, "code": t.code} for n, t in self.hub.terminals.items()],  # code: null while it runs
             "profiles": rows("SELECT p.id, p.provider, p.name, p.config_dir, p.binary_path, l.provider IS NOT NULL AS locked "
                              "FROM profiles p LEFT JOIN provider_locks l ON l.profile_id=p.id ORDER BY p.provider, p.id"),
-            "agents": [{**a, "launched": a["id"] in self.hub.launches, **self.hub.choices.get(a["id"], {}), **({"mode": TURBO} if self.hub.choices.get(a["id"], {}).get(TURBO) else {})} for a in rows(
+            "agents": [{**a, "launched": a["id"] in self.hub.launches, **self.hub.choices.get(a["id"], {}), **({"mode": TURBO} if self.hub.choices.get(a["id"], {}).get(TURBO) else {}),
+                        **({"until": tasks[a["id"]]["until"]} if a["id"] in tasks else {})} for a in rows(
                 "SELECT a.id, a.name, a.kind, a.permission_mode AS mode, a.state, a.state_reason AS reason, a.exit_confirmed, "
                 f"a.attach_token_hash IS NOT NULL AS has_token, a.branch, {SEAT}, p.provider, p.name AS profile FROM agents a "
                 "JOIN profiles p ON p.id=a.profile_id WHERE a.room_id=? ORDER BY a.id", room)],

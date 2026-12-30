@@ -9,7 +9,7 @@ Agents can also swap any folder of the project's .git, and any folder beside the
 So git only reads there. What is made there is made through open folders, which no link can redirect, and everything
 that is filled or emptied stands in the home until then, where no agent can write.
 
-Two things are deleted here and nothing else: a run's folder, and what an unfinished start made.
+Three things are deleted here and nothing else: a run's folder, what an unfinished start made, and what an unfinished clone made.
 """
 import asyncio
 import errno
@@ -19,6 +19,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import signal
 import stat
 import subprocess
@@ -36,6 +37,10 @@ log = logging.getLogger("agent_room")
 GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false")
 LOOK = 4  # seconds for a git call that takes none: an agent can put a named pipe where git expects a file
 WRITE = 300  # seconds for writing the files of a new worktree
+CLONE = 1800  # seconds for getting a project
+ADDRESS = re.compile(r"(?:https://)?(?:www\.)?([a-z0-9][a-z0-9.-]*\.[a-z]{2,})/([^?#]+)(?:[?#].*)?", re.I)  # and so no name or password in it
+ONLINE = ("-c", "credential.helper=", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always")  # without a login, also without one that git keeps
+PROXY = tuple(name for word in ("https_proxy", "all_proxy", "no_proxy") for name in (word, word.upper())) + ("SSL_CERT_FILE", "GIT_SSL_CAINFO")
 SHA = re.compile("[0-9a-f]{40}")
 FOLDERS = ("verify", "new")  # in the home: the one for runs, and the one where worktrees are made. Whatever is in them is deleted
 DEEP = 20  # levels of folders that are open at a time while they are emptied
@@ -150,7 +155,7 @@ async def _git(*args, cwd, limit=LOOK, check=True, **env):
     if code is None:
         raise TimeoutError
     if code and check:
-        name = next(arg for arg in args if not arg.startswith("-"))
+        name = next(arg for arg in args if not arg.startswith("-") and "=" not in arg)
         raise GitError(f"git {name} failed: {(text.splitlines() or ['no output'])[-1][:200]}")
     return None if code else text
 
@@ -299,6 +304,35 @@ async def head(home, project, branch):
     """The commit that an agent's worktree is on, whatever the agent has checked out there."""
     _has_history(project)
     return await _commit(_view(home, project), _checked_out(_git_dirs(project)[1] / "worktrees" / _entry(branch)))
+
+
+async def clone(address, into):
+    """Get a public project from GitHub, GitLab or the like, with all of its history. Returns its new folder, <into>/<owner>/<project>."""
+    host, parts = (found[1].lower(), found[2].split("/-/")[0].strip("/").split("/")) if (found := ADDRESS.fullmatch(address.strip())) else ("", [])
+    if host == "github.com":
+        del parts[2:]  # of a file or a branch in it
+    if parts:
+        parts[-1] = parts[-1].removesuffix(".git")
+    if len(parts) < 2 or not all(re.fullmatch(r"\w[\w.-]*", part, re.A) for part in parts):
+        raise GitError("that is no address of a project, like https://github.com/owner/project")
+    folder = os.path.join(into, *parts)
+    if os.path.lexists(folder):
+        raise GitError(f"you have that project already. To use it as it is there, enter its folder: {folder}")
+    os.makedirs(os.path.dirname(folder), exist_ok=True)
+    new = tempfile.mkdtemp(prefix=".new-", dir=into)
+    try:
+        await _git(*ONLINE, "clone", "-q", "--", f"https://{host}/{'/'.join(parts)}", f"{new}/it", cwd=new, limit=CLONE,
+                   **{name: os.environ[name] for name in PROXY if name in os.environ})
+        os.rename(f"{new}/it", folder)
+    except TimeoutError:
+        raise GitError(f"it was not here after {CLONE // 60} minutes") from None
+    except GitError as e:
+        if "could not read Username" in str(e):
+            raise GitError("there is no public project at that address. A private one you can get with GitHub Desktop, and then enter its folder") from None
+        raise
+    finally:
+        await asyncio.to_thread(shutil.rmtree, new, True)
+    return folder
 
 
 # ---- an agent's worktree -----------------------------------------------------------------------

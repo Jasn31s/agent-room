@@ -339,6 +339,24 @@ else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "pa
         if administrator():  # as on GitHub's computers. The app does not decide that
             await until(lambda: "Agent Room has stopped: This account administers this Mac" in said.read_text(), 20)
 
+    async def test_a_folder_is_chosen_for_a_new_room(self):
+        box = Path(self.user.parent, "box.js")
+        box.write_text(f"""const answers = [[], [{json.dumps(str(self.home) + "/ä #1")}]];
+            require("electron").dialog.showOpenDialog = async (win, {{ properties }}) => ({{ filePaths: properties.includes("openDirectory") ? answers.shift() : ["wrong"] }});""")
+        app, page = await self.begin("-r", str(box))
+        await page.evaluate("window.same = true")
+        await page.get_by_role("button", name="New room").click()
+        where = page.get_by_label("Project directory")
+        await where.fill("/typed")
+        await page.get_by_role("button", name="Choose a folder").click()  # and cancelled
+        await asyncio.sleep(0.5)
+        await expect(where).to_have_value("/typed")
+        await page.get_by_role("button", name="Choose a folder").click()
+        await expect(where).to_have_value(f"{self.home}/ä #1")
+        self.assertTrue(await page.evaluate("window.same"))  # the page was not loaded anew, so its login holds
+        browser = await self.playwright.chromium.connect_over_cdp(self.window)
+        self.assertEqual(len(browser.contexts[0].pages), 1)
+
     async def test_if_the_app_is_killed_every_agent_ends_all_the_same(self):
         async def kill(app, page):
             app.kill()

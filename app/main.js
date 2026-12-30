@@ -82,18 +82,30 @@ function open(program) {
   win.webContents.on("render-process-gone", again);
   app.on("child-process-gone", (event, { serviceName }) => serviceName === "network.mojom.NetworkService" && again());  // the cookie was in it
   // shortcut: a request that comes in the moment another one goes leaves the number as it is, and brings no second notification.
-  let shown = null;
+  let shown = null, ended = false;
+  const tell = (title, body) => {
+    shown = new Notification({ title, body });  // no more: it can be read on a locked screen
+    shown.on("click", () => win.show());
+    shown.show();
+  };
   win.on("page-title-updated", (event, title) => {
     const before = waiting.get(win), now = Number(/^\((\d+)\) /.exec(title)?.[1] ?? 0);
     waiting.set(win, now);
     count();
     if (!now || now > before) shown?.close();  // answered, or a new one takes its place
-    if (now <= before || win.isFocused()) return;
-    shown = new Notification({ title: "An agent needs you", body: "Open Agent Room to answer." });  // no more: it can be read on a locked screen
-    shown.on("click", () => win.show());
-    shown.show();
+    const news = title.includes("✓") && !ended;  // a task that an agent was to go on with until it's done
+    ended = title.includes("✓");
+    if (win.isFocused()) return;
+    if (now > before) tell("An agent needs you", "Open Agent Room to answer.");
+    else if (news) tell("A task has ended", "Open Agent Room to see how.");
   });
   confine(win);
+  win.webContents.setWindowOpenHandler(({ url }) => {  // what the page cannot do itself: let the human choose a folder. No window opens for this either
+    if (url === "agent-room:folder") dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] }).then(({ filePaths: [folder] }) => {
+      if (folder && !win.isDestroyed()) win.loadURL(win.webContents.getURL().replace(/#.*|$/, `#folder=${encodeURIComponent(folder)}`)).catch(() => {});
+    });
+    return { action: "deny" };
+  });
   return win;
 }
 

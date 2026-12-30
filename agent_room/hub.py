@@ -19,6 +19,7 @@ import pwd
 import re
 import secrets
 import sqlite3
+import time
 import unicodedata
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -59,6 +60,9 @@ INTERRUPTED = "the human interrupted the turn"
 VERIFY_TIMEOUT = 900  # seconds for a run's checkout, setup and tests. shortcut: one limit; a room setting when a project needs more
 UNFINISHED = "('waiting', 'queued', 'running')"
 CANCELLED = ("cancelled", None)
+LONGEST = 12 * 60  # minutes that a task can keep an agent going: any number, but never none
+PERSISTENT = ("\n\n(Go on until this is done, without waiting for me. Commit before you end a turn{}. When nothing is left to do, "
+              "when you need me, or when it cannot be done: say so, and end your turn without a new commit.)")
 REASONING_LIMITS = {"claim": 500, "why": 2000, "ask": 1000}
 LIST_LIMIT, ITEM_LIMIT = 10, 1000
 PEER_REASONING = 5
@@ -68,6 +72,7 @@ TERMINALS = 8  # that the human can have open at a time
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}")  # it becomes an argument of a program, and must not be read as an option
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # how hard an agent thinks, in words that Claude Code and Codex share
 AT_ONCE = 10  # agents that one press or one call adds
+PROJECTS = "~/Agent-Room"  # where what get_project() gets is put. No space in it: some build tools cannot take one
 TEAM = 12     # agents running in a room, above which a lead adds none
 # Where providers keep credentials when a profile uses the default location.
 DEFAULT_DIRS = {"claude": ["~/.claude", "~/.claude.json"], "codex": ["~/.codex"], "antigravity": ["~/.gemini"]}
@@ -154,6 +159,7 @@ class Launch:
         self.interrupts = 0     # how often the human has ended a turn of it
         self.interrupting = False  # the human is ending its turn: it is allowed nothing and delivered nothing
         self.left = ""          # the warning that something its CLI had started may still run, once that is known
+        self.job = None         # the task that persist() keeps it going on. It ends with the launch, and nothing starts it again
 
     @property
     def child(self):
@@ -753,6 +759,16 @@ class Hub:
 
     # ---- rooms and agents ----------------------------------------------------------------
 
+    async def get_project(self, address):
+        """Human action: get a public project from its address on GitHub or the like. Returns its folder, which a room can then be made for (§10.1)."""
+        self._open()
+        if not isinstance(address, str) or not _plain(address):
+            raise HubError("that is no address of a project")
+        try:
+            return await git.clone(address, os.path.expanduser(PROJECTS))
+        except (git.GitError, OSError) as e:
+            raise HubError(str(e) if isinstance(e, git.GitError) else f"the project could not be stored ({type(e).__name__})") from None
+
     def create_room(self, name, project_path, auto_turn_budget=10):
         self._open()
         if not isinstance(name, str) or not NAME.fullmatch(name) or not (_plain(name) and _plain(project_path)):
@@ -1205,6 +1221,8 @@ class Hub:
         # hub itself put the agent back to idle after a refused turn. Else refusing would be a loop without a human.
         if kind == "state" and clean["state"] == "idle" and news and not current.offering:
             await self._kick(agent_id)
+            if current.job:
+                self._background(self._go_on(current))
 
     def _reported(self, agent_id, kind, ref):
         """Whether the agent's events hold a record of this type with this ref. A read that fails is a no: report
@@ -1294,16 +1312,19 @@ class Hub:
         self._resets[room_id] += 1
         self._held.pop(room_id, None)
 
-    def _release(self, room_id, rows):
+    def _release(self, agent_id, room_id, rows):
         """The one pause policy, for push and pull alike (§4): which queued rows may be handed over now.
 
-        Handing an agent messages written by other agents costs one turn credit, and so does the result of a
-        verification: an agent that asks for the next one each time would never stop. Without a credit
+        Handing an agent messages written by other agents costs one turn credit, and so does what the hub tells it, such as
+        the result of a verification: an agent that asks for the next one each time would never stop. Only while it is on a
+        task that the human keeps it going on are the hub's own free: that task has its own limit, the clock. Without a credit
         the room pauses and those messages stay queued. Returns (rows, reservation to refund).
         Callers run it in the transaction that records the hand-over.
         """
+        launch = self.launches.get(agent_id)
+
         def costs(r):
-            return r["sender_kind"] == "agent" or r["kind"] == "test"
+            return r["sender_kind"] == "agent" or r["sender_kind"] == "hub" and not (launch and launch.job)
         if not any(map(costs, rows)):
             return rows, None
         credit, paused = self.db.execute("SELECT auto_turns_left, paused FROM rooms WHERE id=?", (room_id,)).fetchone()
@@ -1394,7 +1415,7 @@ class Hub:
                 rows = [r for r in rows if r["sender_kind"] == "human" and r["id"] not in self._later]
             else:
                 offered = len(rows)
-                rows, reservation = self._release(a["room_id"], rows)
+                rows, reservation = self._release(agent_id, a["room_id"], rows)
                 if len(rows) < offered:
                     self._held[a["room_id"]].add(agent_id)  # turned away by the pause: first in line for a refund
             if rows and not steer:
@@ -1463,7 +1484,7 @@ class Hub:
                     for r in reversed(recent)]
             # Peers' reasoning is written by other agents too: it is handed over under the same policy as their messages.
             wanted = self._queued(agent_id) + ([REASONING] if any(reasoning.values()) else [])
-            rows, _ = self._release(a["room_id"], wanted)
+            rows, _ = self._release(agent_id, a["room_id"], wanted)
             shown, rows = any(r is REASONING for r in rows), [r for r in rows if r is not REASONING]
             self._mark_delivered(agent_id, rows)
             out = {
@@ -1585,6 +1606,7 @@ class Hub:
             if run.launch is launch and not run.begun and run.stopped is None:
                 run.stopped, run.told = ("denied", why), False
                 run.task.cancel()
+        self._job_over(launch, why)
 
     def _ended(self, run_id, run, task):
         """The task of a run is over, whatever ended it. This is the one place where that is given its name."""
@@ -1623,6 +1645,9 @@ class Hub:
             told = told and row["requested_by_agent_id"]
             if told:
                 self._write("INSERT INTO deliveries(message_id, agent_id) VALUES (?,?)", (message_id, told))
+        launch = self.launches.get(row["requested_by_agent_id"])
+        if launch and state not in ("passed", "failed", "timed out"):  # nothing was tested, and the next try would end the same way
+            self._job_over(launch, f"verification {run_id}: {state}")
         if told:
             self._deliver_soon(told)
 
@@ -1642,6 +1667,96 @@ class Hub:
         if run.stopped is None:
             run.stopped = CANCELLED
             run.task.cancel()
+
+    # ---- a task that an agent is kept going on (§10.1) ---------------------------------------
+
+    async def persist(self, agent_id, text, minutes=120):
+        """Human action: give an agent a task, and after each of its turns test what is new and tell it, until it is done or the time is up."""
+        self._open()
+        a, launch = self.agent(agent_id), self.launches.get(agent_id)
+        project, repository = self._project(a["room_id"])
+        if type(minutes) is not int or not 1 <= minutes <= LONGEST:
+            raise HubError(f"the time limit must be 1 to {LONGEST} minutes")
+        if not isinstance(text, str) or not text.strip():
+            raise HubError("say what the agent is to do")
+        if not repository:
+            raise HubError("this needs a git project: the agent's commits show how far it is")
+        if a["permission_mode"] == "read-only":
+            raise HubError(f"{a['name']} can only read, so it can never commit anything; give it another access first")
+        if launch is None or not launch.verified or launch.halted:
+            raise HubError(f"{a['name']} is not running; start it first")
+        if launch.job or a["state"] != "idle":
+            raise HubError(f"{a['name']} is still at work; wait until it is done, or interrupt it")
+        launch.job = job = {"tries": 0, "until": time.time() + minutes * 60}  # before git is asked: a second press finds it
+        try:
+            job["start"] = job["last"] = await git.head(self.home, project, a["branch"])
+            if launch.job is not job or launch.halted:
+                raise HubError("the agent has been stopped or interrupted")
+            job["clock"] = self._background(self._time(launch, job["until"]))
+            tested = ": Agent Room then tests that commit and tells you the result" if self._tests(a["room_id"]) else ""
+            return await self.post(a["room_id"], None, [a["name"]], text + PERSISTENT.format(tested))
+        except BaseException as e:
+            self._job_over(launch)
+            if isinstance(e, (git.GitError, OSError)):
+                raise HubError(str(e) if isinstance(e, git.GitError) else f"git could not read this room's project ({type(e).__name__})") from None
+            raise
+
+    def _tests(self, room_id):
+        return self.db.execute("SELECT trim(test_command) FROM rooms WHERE id=?", (room_id,)).fetchone()[0]
+
+    async def _time(self, launch, until):
+        """By the clock on the wall: a timer of asyncio's stands still while a Mac sleeps."""
+        while (left := until - time.time()) > 0:
+            await asyncio.sleep(min(left, 30))
+        launch.job["clock"] = None  # else its end would cancel this very task
+        self._job_over(launch, "the time is up")
+        with suppress(HubError):  # the page shows an agent that did not stop
+            await self.stop_agent(launch.agent_id, "the time for its task was up")
+
+    def _job_over(self, launch, why=None):
+        job, launch.job = launch.job, None
+        if job and job.get("clock"):
+            job["clock"].cancel()
+        if job and why:
+            a = self.agent(launch.agent_id)
+            self._best_effort("the end of a task", self._system, a["room_id"], f"{a['name']} no longer goes on by itself: {why}.")
+
+    async def _go_on(self, launch):
+        """After a turn: test what is new, ask once more for what is left, or end the task."""
+        a, job = self.agent(launch.agent_id), launch.job
+
+        def later():  # it has its next turn already, or gets one with the result that is still to come
+            return (launch.job is not job or launch.halted or self.agent(a["id"])["state"] != "idle" or self._queued(a["id"])
+                    or any(run.launch is launch for run in self._runs.values()))
+        if later():
+            return
+        try:
+            head = await git.head(self.home, self._project(a["room_id"])[0], a["branch"])
+            if later():
+                return
+            if head != job["last"]:
+                job["last"], job["tries"] = head, 0
+            tests, new = self._tests(a["room_id"]), head != job["start"]
+            row = new and self.db.execute("SELECT state FROM test_runs WHERE requested_by_agent_id=? AND commit_sha=? ORDER BY id DESC",
+                                          (a["id"], head)).fetchone()
+            if tests and new and not row:
+                await self.verify(a["room_id"], "HEAD", a["id"])
+            elif row and row[0] == "passed":
+                self._job_over(launch, f"FINISHED, the tests pass on its commit {head[:12]}. What it has not committed was not tested")
+            elif job["tries"]:
+                self._job_over(launch, "it has nothing more to commit, and " + (
+                    "the tests do not pass" if row else "it committed nothing at all" if not new else "nothing was tested, because the room has no test command")
+                    + ". Read its last message")
+            else:  # it may only have stopped early
+                job["tries"] = 1
+                with self._tx():
+                    mid = self._system(a["room_id"], f"To {a['name']}: if anything is left to do, go on and commit it. If nothing is, if you need "
+                                                     "the human, or if it cannot be done, say so and end your turn without a new commit.")
+                    self._write("INSERT INTO deliveries(message_id, agent_id) VALUES (?,?)", (mid, a["id"]))
+                self._deliver_soon(a["id"])
+        except (HubError, git.GitError, OSError) as e:
+            if launch.job is job:
+                self._job_over(launch, str(e))
 
     # ---- the human's own files and terminals (§9) ------------------------------------------
 

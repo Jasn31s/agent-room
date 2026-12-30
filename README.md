@@ -71,6 +71,20 @@ others stop the agent first.
   administrator's rights. Agent Room knows these by their words, so a script can get past it. Use it where you could bear to lose something: in a
   project that is also on GitHub, and best in a macOS account of its own.
 
+**A project from GitHub.** In New room you can choose a folder, or paste the address of a public project on GitHub, GitLab or the like. Agent Room then gets
+it, with all of its history, into `Agent-Room` in your home folder. It uses no login for that. A private project you can get with
+[GitHub Desktop](https://desktop.github.com), and then choose its folder. Agent Room sends nothing to GitHub yet: you do, with GitHub Desktop or in the terminal
+of the Developer look.
+
+**Until it's done.** Beside Send you can choose that an agent goes on by itself, for 30 minutes, 2 hours or 8 hours at most. `/persistent` in front of a
+message does the same, for 2 hours. After each of its turns Agent Room runs the room's tests (the command that you set under Tests) on what the agent has
+committed, and tells it the result. It ends when the tests pass and the agent has nothing more to commit, when it gives up or needs you, when you press
+Stop or Interrupt, or when the time is up; the app then sends a notification. It needs a git project. Without a test command it goes by the agent's word,
+and says so. What the agent may do stays the same: with Limited or Auto it still waits for your answers, also before each test run; with Turbo it doesn't.
+Each turn uses your plan, or costs money with an API key.
+
+**Your skills.** `/name` in front of a message tells the agents to use your skill of that name. It has to be in your own Claude Code or Codex settings.
+
 The window that opens can't start an agent yet, whatever its page says about accounts, because the real programs are off. To see it at
 work with simulated ones, choose Open Demo Room in the File menu.
 
@@ -238,6 +252,14 @@ uv run --locked --group ui python -m unittest -v tests.developer
 ```
 
 ```bash
+uv run --locked --group ui python -m unittest -v tests.persist
+```
+
+```bash
+uv run --locked --group ui python -m unittest -v tests.projects
+```
+
+```bash
 uv run --locked --group ui python -m unittest -v tests.team
 ```
 
@@ -278,7 +300,7 @@ kept exactly as they were written. The third, fifth and seventh cover what the t
 changed beyond those. The eighth covers F1 of the functional verification (M1_FOLLOWUP.md). The
 four M2 suites cover the live-connection gate, the CLI process and JSON-RPC client, each adapter
 against its simulated CLI, and the hub end to end with simulated Claude and Codex (M2_IMPLEMENTATION.md).
-`tests.m3_ui`, `tests.m4_ui`, `tests.m5_live`, `tests.mac_app`, `tests.developer` and `tests.team` drive the page in a headless Chromium. They and `tests.mac_app_packed` are the only suites that need the `ui` group, and
+`tests.m3_ui`, `tests.m4_ui`, `tests.m5_live`, `tests.mac_app`, `tests.developer`, `tests.persist`, `tests.projects` and `tests.team` drive the page in a headless Chromium. They and `tests.mac_app_packed` are the only suites that need the `ui` group, and
 Playwright's browser once: `uv run --locked --group ui playwright install chromium`.
 `tests.m4_verify` and `tests.m4_ui` need `git`, and use only repositories that they make in temporary folders.
 
