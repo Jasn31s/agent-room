@@ -1362,11 +1362,12 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
     has not finished, and goes. macOS ends it if the app crashes or is killed. The hub
     tries again five seconds after each try that failed, also when the app has gone. If the hub itself is
     killed, the app ends what is left in the hub's session.
-  - The Dock shows how many requests wait, and a notification comes with a new one if the window is not in front. Both go by the page's title.
+  - The icon in the Dock shows how many requests wait. The number is drawn into it (`dock/`), because macOS shows a badge only of an app that
+    may send notifications. And a notification comes with a new one if the window is not in front. Both go by the page's title.
   - File, Open Demo Room starts a second hub, on a temporary home, in a window of its own.
   - It has only an ad-hoc signature, because there is no paid Apple account: macOS has to be told once that this copy may be opened. Nothing may
     be written into the app, or the signature breaks and macOS calls it damaged. So `pack.sh` compiles all of the Python.
-  - What an app gets as `PATH` is only the system's folders. A room's setup and
+  - What an app gets as `PATH`, opened from Finder or the Dock, is only the system's folders. A room's setup and
     test commands have to add the folder of other programs, such as Homebrew's, themselves: `export PATH=/opt/homebrew/bin:$PATH; npm test`. Nor does
     it see an `AGENT_ROOM_HOME` that is set for a shell: its home is `~/.agent-room`.
 - Footprint: the hub is one small Python process. Each agent is one CLI process plus whatever it

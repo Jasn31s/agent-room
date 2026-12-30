@@ -143,7 +143,7 @@ class Window(unittest.IsolatedAsyncioTestCase):
         options = [f"--user-data-dir={self.user}", "--remote-debugging-port=0", *(["--no-sandbox"] if os.geteuid() == 0 else [])]
         app = subprocess.Popen([ELECTRON, *options, ROOT / "app"], env={**os.environ, "AGENT_ROOM_HOME": str(self.home)}, stderr=subprocess.PIPE)
         self.addCleanup(app.stderr.close)
-        self.addCleanup(app.wait)
+        self.addCleanup(app.wait, 30)
         self.addCleanup(app.terminate)  # nothing, if it has ended already
         while not (found := re.search(rb"DevTools listening on (ws://\S+)", await asyncio.wait_for(asyncio.to_thread(app.stderr.readline), 20))):
             self.assertIsNone(app.poll())
@@ -179,10 +179,11 @@ class Window(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_page_that_has_crashed_comes_back_signed_in(self):
         app, page = await self.begin()
+        await page.evaluate("history.replaceState(null, '', '#7')")  # the room that is open
         crashed = asyncio.create_task((await page.context.new_cdp_session(page)).send("Page.crash"))
         await page.wait_for_event("crash")
         await asyncio.sleep(2)  # so that another window would be there by now
-        await self.shown()
+        self.assertRegex((await self.shown()).url, "/#7$")
         crashed.cancel()
 
     async def ends(self, how, status=0):

@@ -20,11 +20,12 @@ function open(program) {
   // Detached: in a session of its own, so that it can finish when the app is killed, and so that what it leaves can be found.
   const hub = spawn(PYTHON, ["-I", "-m", program, "--app"], { detached: true });
   const win = new BrowserWindow({ width: 1440, height: 900, backgroundColor: "#142a47", webPreferences: { partition: `hub-${hub.pid}` } });  // kept in memory only
+  const name = program === "agent_room" ? "Agent Room" : "The demo room";
   let said = "", wrong = "", late;
   hubs.add(hub);
   waiting.set(win, 0);
 
-  const again = () => hub.stdin.write("\n");  // for another address
+  const again = () => setTimeout(() => hub.stdin.write("\n"), 1000);  // for another address. Not at once: it may fail each time
   hub.stdin.on("error", () => {});  // it has exited, and "close" says so
   hub.stderr.setEncoding("utf8").on("data", (text) => { wrong = (wrong + text).slice(-2000); });
   hub.stdout.setEncoding("utf8").on("data", (text) => {
@@ -34,20 +35,21 @@ function open(program) {
     const start = said.indexOf("Agent Room. ");  // it says that only once, and so -1 with another address
     if (start > 0) note(win, said.slice(0, start).trim());  // the demo's steps: it prints them first
     said = "";
-    win.loadURL(found[1]).catch(() => setTimeout(again, 1000));
+    const room = /#\d+$/.exec(win.webContents.getURL())?.[0] ?? "";  // if the page has been there before: the one that was open
+    win.loadURL(found[1] + room).catch(again);
   });
   hub.on("error", (error) => { wrong += error.message; });  // it could not be started
   hub.on("close", (code) => {
+    if (!win.isDestroyed()) win.destroy();
+    clearTimeout(late);  // after that, because "closed" sets it
     if (code !== 0) {
       try { execFileSync(PYTHON, ["-I", "-m", "agent_room.session", String(hub.pid)]); } catch { /* there is no more to be done */ }
-      dialog.showErrorBox(`${program === "agent_room" ? "Agent Room" : "The demo room"} has stopped`, wrong.trim() || "It did not say why.");
+      dialog.showErrorBox(`${name} has stopped`, wrong.trim() || "It did not say why.");
     }
     done();
   });
   function done() {
     hubs.delete(hub);
-    if (!win.isDestroyed()) win.destroy();
-    clearTimeout(late);  // last, because "closed" sets it
     if (!hubs.size) app.exit(0);
   }
 
@@ -57,8 +59,8 @@ function open(program) {
     shown?.close();
     hub.stdin.end();  // the hub stops every agent and exits. A crash of the app does the same
     late = setTimeout(() => {
-      dialog.showErrorBox("Agent Room has not finished yet", "An agent has not stopped, or something could not be saved or deleted, for example because the disk is full. "
-        + "Agent Room keeps trying without a window. You can't open it again before it has finished.");
+      dialog.showErrorBox(`${name} has not finished yet`, "An agent has not stopped, or something could not be saved or deleted, for example because the disk is full. "
+        + "It keeps trying without a window.");
       done();
     }, SLOW);
   });
@@ -80,8 +82,10 @@ function open(program) {
   return win;
 }
 
+// Drawn into the icon: macOS shows a real badge only of an app that may send notifications.
 function count() {
-  app.setBadgeCount([...waiting.values()].reduce((sum, n) => sum + n, 0));
+  const all = [...waiting.values()].reduce((sum, n) => sum + n, 0);
+  app.dock?.setIcon(path.join(__dirname, "dock", `${Math.min(all, 10)}.png`));  // the last one says 9+
 }
 
 // Electron allows a page more than a browser does: every permission without a question, new windows, and to go anywhere.
@@ -95,7 +99,8 @@ function confine({ webContents }) {
 // What to do in the demo, beside the faces and above the message box.
 function note(parent, text) {
   const { x, y, width } = parent.getBounds();
-  const win = new BrowserWindow({ parent, x: x + width - 352, y: y + 92, width: 340, height: 400, title: "Demo", webPreferences: { partition: "note" } });
+  const win = new BrowserWindow({ parent, x: x + width - 352, y: y + 92, width: 340, height: 400, title: "Demo", show: false, webPreferences: { partition: "note" } });
+  win.once("ready-to-show", () => win.showInactive());  // the first click is for the demo
   win.loadURL(`data:text/plain;charset=utf-8,${encodeURIComponent(text)}`);
   confine(win);
   parent.on("closed", () => win.isDestroyed() || win.destroy());  // a Mac leaves it open

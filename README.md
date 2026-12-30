@@ -41,8 +41,9 @@ uv run --locked python -m tests.m3_demo
 ```
 
 **As a Mac app,** without a terminal, on a Mac with Apple silicon. It is the same hub and page in a window of its own, on `~/.agent-room`, with
-the number of waiting requests in the Dock and a notification when an agent needs you. The real programs are off in it. Closing the window, or quitting,
-stops every agent, also those of the demo. Only a Codex Desktop session that you attached yourself goes on: end that in Codex.
+the number of waiting requests on its icon in the Dock, and a notification when an agent needs you and the window is not in front. The real programs
+are off in it. Closing the window, or quitting, stops every agent, also those of the demo. A Codex Desktop session that you attached yourself
+goes on: end that in Codex.
 
 1. Download the `.dmg`: on GitHub under Actions, Mac app, the newest run with a green tick, Artifacts. You have to be logged in to GitHub, which
    keeps it for 90 days. Changes on `main` are not built by themselves: for a new one press Run workflow there, or build it yourself (below).
@@ -50,13 +51,13 @@ stops every agent, also those of the demo. Only a Codex Desktop session that you
 3. Open Agent Room. macOS refuses, because no paid Apple account stands behind it. Press Done, then open System Settings, Privacy & Security,
    scroll down and press Open Anyway. The warning comes back once more: this time open the app, and enter your Mac password. That is
    needed once for each new version.
-4. Allow the notifications when it asks. The number in the Dock needs that too.
+4. Allow the notifications when it asks. If you missed that: System Settings, Notifications, Agent Room.
 
 The window that opens can't start an agent yet, whatever its page says about accounts, because the real programs are off. To see it at
 work, choose Open Demo Room in the File menu.
 
-The app does not see your terminal's `PATH`. If a room's setup or tests end with `command not found`, begin each of the two commands with the
-folder of the program, for example `export PATH=/opt/homebrew/bin:$PATH; npm test`.
+A room's setup and tests find only macOS's own programs in the app, and those can be older than yours. For others begin each of the two commands with
+their folder, written out from the first `/`, for example `export PATH=/opt/homebrew/bin:$PATH; npm test`.
 
 To build it yourself, on a Mac with `uv` 0.11.21 or newer and Node 22, in a folder that iCloud does not sync, or macOS may refuse to sign it:
 

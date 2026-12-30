@@ -2,7 +2,7 @@
 
     uv run --locked python -m tests.m3_demo
 
-The Mac app has it in its File menu. It prepares a temporary home and runs the program itself on it, `python -m agent_room`. Everything is gone when it ends.
+The Mac app has it in its File menu. It prepares a temporary home and runs the program itself on it, `python -m agent_room`. That home is gone when it ends.
 """
 import asyncio
 import os
@@ -27,7 +27,7 @@ STEPS = """Three simulated agents wait in the room "demo". They follow a script 
   6. Send anything to c again. It answers.
 
 Any other answer or message is not in the script, and that simulated CLI exits: the sidebar says so.
-To begin again, quit and start the demo once more."""
+To begin again, quit and start the demo once more. Whatever you have made in it is gone then."""
 
 
 async def prepare(home):
