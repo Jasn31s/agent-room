@@ -174,7 +174,7 @@ summary:hover { background: var(--hover); }
 /* windows */
 dialog { --up: rgba(17, 40, 59, .92); width: calc(100% - 32px); padding: 26px; scroll-padding-top: 72px; }
 .dialog-head { position: sticky; top: -25px; z-index: 1; margin: -25px -25px -10px; padding: 15px 25px 10px; border-radius: 29px 29px 0 0; background: var(--up); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }  /* Done stays in reach */
-@media (max-height: 680px) {
+@media (max-height: 760px) {
   dialog { padding-block: 18px; }
   dialog, dialog form { gap: 10px; }
   dialog form > label { gap: 4px; }
@@ -191,7 +191,7 @@ dialog h2 { font-size: 22px; line-height: 28px; font-weight: 700; }
 :is(#modes, #what) { margin: 0 -14px; }
 :is(#modes, #what) legend { padding-left: 14px; }
 :is(#modes, #what) label { padding: 9px 14px; }
-@media (max-height: 680px) { :is(#modes, #what) label { padding-block: 6px; } }
+@media (max-height: 760px) { :is(#modes, #what) label { padding-block: 6px; } }
 #programs label { border-radius: 11px; color: var(--ink); font-weight: 600; }
 .tick input { appearance: none; position: relative; width: 20px; height: 20px; border: 1px solid var(--line2); border-radius: 6px; background: var(--code); }
 .tick input:checked { border-color: transparent; background: var(--btn); }
