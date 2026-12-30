@@ -351,6 +351,7 @@ class Page(UiCase):
         async def post(room_id, sender_id, to, text, later=False):
             sent.append((to, text))
 
+        await expect(self.page.get_by_role("group", name="To").get_by_role("checkbox")).to_have_count(2)  # the page may still be on its way to b
         with mock.patch.object(self.hub, "persist", persist), mock.patch.object(self.hub, "post", post):
             await choice.select_option("Until it's done, 8 hours at most")
             await box.fill("make it")
