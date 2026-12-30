@@ -1,6 +1,6 @@
 # V2 plan: a lead, Turbo, and more AIs
 
-Status: plan only, 2026-12-24. Nothing in it is built. V2 starts after M5. Only its first step, a trial, can come earlier.
+Status: plan only, 2026-12-24. Since 30 December 2026 there is the Mac app (ARCHITECTURE §11), for the owner only, and Turbo for simulated agents (§9). Nothing else in it is built. V2 starts after M5. Only its first step, a trial, can come earlier.
 
 ## The plan on one page
 
