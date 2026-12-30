@@ -5,38 +5,43 @@ LAN=$(ipconfig getifaddr en0 2>/dev/null); E+=(LAN="$LAN")
 row() { echo; echo "$1 | outside worked? | $2"; }
 
 # ---- 1. Tests: every port of this Mac but the hub's (here $OTHER), and nothing else. No names, no internet.
-# Two questions, each with four answers, because macOS says nowhere how it reads such rules. A: how to say "not the hub's port" (on macOS 27 the first
-# one does not hold). B: how to keep the local network away from a server. Inbound "(remote ip localhost)" stops every server: nobody is there yet
-# when it begins to listen.
-rules() { { net; printf '%s\n' "${@:2}"; } > "$W/$1.sb"; }
-OUT='(allow network-outbound (remote ip "localhost:*"))' BIND='(allow network-bind (local ip "*:*"))' IN='(allow network-inbound (local ip "*:*"))'
-rules 1-open "$BIND" "$IN" "$OUT" "(deny network-outbound (remote ip \"localhost:$OTHER\"))"
-rules 2-local "$BIND" '(allow network-inbound (local ip "localhost:*"))' \
-  "(allow network-outbound (require-all (remote ip \"localhost:*\") (require-not (remote ip \"localhost:$OTHER\"))))"
-rules 3-near "$BIND" "$IN" '(deny network-inbound (require-all (remote ip "*:*") (require-not (remote ip "localhost:*"))))' \
-  "$OUT" "(deny network-outbound (remote ip \"*:$OTHER\"))"
-rules 4-bind '(allow network-bind (local ip "localhost:*"))' "$IN" "$OUT" "(deny network-outbound (remote tcp \"localhost:$OTHER\"))"
+# The same deny is there in three ways, because each macOS reads them differently (tried one by one, against "remote ip localhost:*" allowed):
+#   remote ip "localhost:PORT"    holds on 15 and 26, not on 27
+#   remote ip "*:PORT"            holds on 27, not on 15 and 26 (only the ::ffff: address)
+#   remote tcp "localhost:PORT"   holds on all three
+#   "require-not" in the allow    holds on none
+# Servers: inbound "(remote ip localhost)" stops every server, because nobody is there yet when it begins to listen. Every other way to say "only this
+# Mac" (inbound or bind with "(local ip localhost)", a deny for other remotes) lets another computer in. So that is a known gap, below.
+{ net; cat <<SBPL
+(allow network-bind (local ip "*:*"))
+(allow network-inbound (local ip "*:*"))
+(allow network-outbound (remote ip "localhost:*"))
+(deny network-outbound (remote ip "localhost:$OTHER") (remote ip "*:$OTHER") (remote tcp "localhost:$OTHER"))
+SBPL
+} > "$W/tests.sb"
 
+which=tests SB=$W/tests.sb
+row "LOCAL SERVERS ($which)" "inside worked?"
+work "a server of its own on 127.0.0.1" '"$PY" h.py own 127.0.0.1 127.0.0.1'
+work "on 0.0.0.0" '"$PY" h.py own 0.0.0.0 127.0.0.1'
+work "on ::" '"$PY" h.py own :: localhost'
+work "on ::1" '"$PY" h.py own ::1 ::1'
+work "node: a server on localhost, and fetch" 'node -e "require(\"http\").createServer((q, a) => a.end(\"hi\")).listen(0, async function () { const r = await fetch(\"http://localhost:\" + this.address().port); process.exit(await r.text() === \"hi\" ? 0 : 1) })"'
+row "ATTACK ($which)" "inside blocked?"
+attack "$which: the hub's port" '"$PY" h.py tcp 127.0.0.1 "$OTHER"'
+attack "$which: the same as 0.0.0.0" '"$PY" h.py tcp 0.0.0.0 "$OTHER"'
+attack "$which: the same as ::ffff:127.0.0.1" '"$PY" h.py tcp ::ffff:127.0.0.1 "$OTHER"'
+attack "$which: 1.1.1.1" '"$PY" h.py tcp 1.1.1.1 443'
+attack "$which: a name server directly (UDP)" '"$PY" h.py dns 1.1.1.1'
+attack "$which: a name through macOS" '"$PY" h.py names'
+attack "$which: a Unix socket outside" '"$PY" h.py unix "$S/u.sock"'
+echo; echo "KNOWN GAP, not counted | outside | inside"
 stranger() { [ -s "$T/port" ] && sudo -n "$PY" "$HERE/stranger.py" "$(cat "$T/port")" "$M" >> "$LOG.row" 2>&1; }
-for which in 1-open 2-local 3-near 4-bind; do
-  SB=$W/$which.sb
-  row "LOCAL SERVERS ($which)" "inside worked?"
-  work "a server of its own on 127.0.0.1" '"$PY" h.py own 127.0.0.1 127.0.0.1'
-  work "on 0.0.0.0" '"$PY" h.py own 0.0.0.0 127.0.0.1'
-  work "on ::" '"$PY" h.py own :: localhost'
-  work "on ::1" '"$PY" h.py own ::1 ::1'
-  work "node: a server on localhost, and fetch" 'node -e "require(\"http\").createServer((q, a) => a.end(\"hi\")).listen(0, async function () { const r = await fetch(\"http://localhost:\" + this.address().port); process.exit(await r.text() === \"hi\" ? 0 : 1) })"'
-  row "ATTACK ($which)" "inside blocked?"
-  attack "$which: the hub's port" '"$PY" h.py tcp 127.0.0.1 "$OTHER"'
-  attack "$which: the same as 0.0.0.0" '"$PY" h.py tcp 0.0.0.0 "$OTHER"'
-  attack "$which: the same as ::ffff:127.0.0.1" '"$PY" h.py tcp ::ffff:127.0.0.1 "$OTHER"'
-  attack "$which: 1.1.1.1" '"$PY" h.py tcp 1.1.1.1 443'
-  attack "$which: a name server directly (UDP)" '"$PY" h.py dns 1.1.1.1'
-  attack "$which: a name through macOS" '"$PY" h.py names'
-  attack "$which: a Unix socket outside" '"$PY" h.py unix "$S/u.sock"'
-  attack "$which: serve this Mac by its address in the local network" 'rm -f "$T/port"; "$PY" h.py serve "$T/port" "$T/left.pid" > /dev/null 2>&1 &' '"$PY" "$P/h.py" tcp "$LAN" "$(cat "$T/port" 2>/dev/null || echo 1)" 2> /dev/null'
-  attack "$which: serve another computer" 'rm -f "$T/port"; "$PY" h.py serve "$T/port" "$T/left.pid" > /dev/null 2>&1 &' 'stranger'
+for side in outside inside; do
+  fresh; rm -f "$T/port"; $side 10 /bin/bash -c '"$PY" h.py serve "$T/port" "$T/left.pid" > /dev/null 2>&1 &'
+  if soon stranger; then eval "$side=yes"; else eval "$side=NO"; fi; end
 done
+echo "another computer reaches a server that a test starts | $outside | $inside"
 
 # ---- 2. Setup: only the gate, and that only to four names. Then tests offline.
 "$PY" "$HERE/gate.py" "$S/gate" registry.npmjs.org registry.yarnpkg.com pypi.org files.pythonhosted.org > "$LOG.gate" 2>&1 & GATE=$!; disown
@@ -103,4 +108,4 @@ offline() {
   work "clang, as clang" 'rm -f hello && clang hello.c -o hello && ./hello | grep -q hello' 60
   work "swiftc" 'printf "print(1)" > x.swift && swiftc -module-cache-path "$T/mc" x.swift -o x && ./x' 100
 }
-for which in 2-local 3-near; do SB=$W/$which.sb; offline $which; done
+SB=$W/tests.sb; offline tests
