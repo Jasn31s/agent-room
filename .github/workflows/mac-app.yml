@@ -18,6 +18,8 @@ jobs:
         os: [macos-26, macos-15]  # Apple silicon, both
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: /tmp/browsers  # not in the home folder, because each test has one of its own
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

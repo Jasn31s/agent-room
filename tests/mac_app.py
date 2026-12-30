@@ -225,7 +225,7 @@ class Window(unittest.IsolatedAsyncioTestCase):
             require("node:fs").appendFileSync({json.dumps(str(asked))}, message + "\\n"); return answers.shift(); }};""")
         app, page = await self.begin("-r", str(box))
         await page.get_by_role("button", name="Developer").click()
-        await expect(page.get_by_role("button", name="Open a terminal")).to_be_visible()
+        await expect(page.get_by_role("button", name="hello.sh")).to_be_visible()
         await page.evaluate("unsaved = true; entitle()")  # as the editor says it
         await expect(page).to_have_title("● Agent Room")
         page.on("dialog", lambda dialog: None)  # else Playwright answers for a browser's own box, which there is none of
@@ -236,7 +236,7 @@ class Window(unittest.IsolatedAsyncioTestCase):
         await until(lambda: asked.read_text().count("without saving?") == 2)
         await asyncio.sleep(1)
         self.assertIsNone(app.poll())
-        await expect(page.get_by_role("button", name="Open a terminal")).to_be_visible()
+        await expect(page.get_by_role("button", name="hello.sh")).to_be_visible()
         await close.send("Page.close")
         self.assertEqual(await asyncio.to_thread(app.wait, 20), 0)
         self.assertEqual(asked.read_text().count("without saving?"), 3)

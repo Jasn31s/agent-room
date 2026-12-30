@@ -110,9 +110,10 @@ class Files(Case):
         self.assertEqual(await self.look(), [("node_modules", "folder"), ("src", "folder"), ("Zoo", "folder"), (".gitignore", "file"), ("a.txt", "file"),
                                              ("B.txt", "file"), ("etc", "link"), ("pipe", "other"), ("same", "link")])
         self.assertEqual(await self.look("src"), [("deep", "folder")])
-        os.mkdir(os.path.join(os.fsencode(self.project), b"src/deep/\xff"))  # a name that is no text
-        (name, _), = await self.look("src/deep")
-        self.assertEqual(await self.look(f"src/deep/{name}"), [])
+        if sys.platform != "darwin":  # a Mac refuses a name that is no text
+            os.mkdir(os.path.join(os.fsencode(self.project), b"src/deep/\xff"))
+            (name, _), = await self.look("src/deep")
+            self.assertEqual(await self.look(f"src/deep/{name}"), [])
         with mock.patch.object(files, "ENTRIES", 2):
             found = await self.tab.do("list_folder", room_id=self.room)
             self.assertEqual((len(found["entries"]), found["more"]), (2, 7))
@@ -311,14 +312,14 @@ class Terminals(Case):
 
     def session(self, number):
         """The shell's own process, and everything in its session."""
-        shell = next(c for c in processes().items() if c[1].parent == os.getpid() and c[0] == c[1].session and c[1].name in ("bash", "sh"))[0]
+        shell = next(c for c in processes().items() if c[1].parent == os.getpid() and c[0] == c[1].session and c[1].name.lstrip("-") in ("bash", "sh"))[0]
         return shell, {n for n, p in processes().items() if p.session == shell}
 
     async def test_it_is_the_humans_login_shell_in_the_project(self):
         with mock.patch.dict(os.environ, {"VIRTUAL_ENV": "/hub", "AGENT_ROOM_HOME": self.dir, "PATH": "/hub/bin:" + os.environ["PATH"]}):
             t = await self.open()
         said = await self.run_(t, "pwd; tty; shopt login_shell; env | cut -d= -f1 | sort | tr '\\n' ' '; echo $PATH; echo do''ne", "done\r\n")
-        self.assertIn(f"\r\n{self.project}\r\n", said)
+        self.assertIn(f"\r\n{os.path.realpath(self.project)}\r\n", said)
         self.assertRegex(said, r"/dev/(pts/|ttys)\d+\r\nlogin_shell +\ton")
         self.assertNotRegex(said, "VIRTUAL_ENV|AGENT_ROOM|/hub/bin")
         self.assertNotIn("job control", self.tab.printed[t])
@@ -445,13 +446,15 @@ class Terminals(Case):
 
         def like_a_mac(fd, most):
             try:
-                return read(fd, most)
+                data = read(fd, most)
             except BlockingIOError:
                 if fd != master or "\nbye\r\n" not in self.hub.terminals[t].kept:
                     raise
+                data = b""
+            if fd == master and not data:
                 self.assertLess(len(empty), 1000, "it reads for ever")
                 empty.append(fd)
-                return b""
+            return data
 
         def refuse(fd, data):
             if fd == master and empty:
