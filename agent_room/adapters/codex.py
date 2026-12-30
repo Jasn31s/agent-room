@@ -88,6 +88,7 @@ class CodexAdapter:
                                           "goals": False,  # no turns that nobody asked for
                                           "multi_agent_v2": False},  # no helpers: they go on after an interrupt
                              "agents": {"enabled": False},  # this too, for each of the two brings them
+                             "shell_environment_policy": {"exclude": ["AGENT_ROOM_TOKEN"]},  # a command is not the agent
                              "web_search": "cached",  # OpenAI's own copy of the web; "live" opens any address, unasked
                              "sandbox_workspace_write": {"network_access": False, "writable_roots": [],
                                                          "exclude_tmpdir_env_var": False, "exclude_slash_tmp": False},

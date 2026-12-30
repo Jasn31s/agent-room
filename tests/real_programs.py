@@ -556,6 +556,27 @@ async def a11(w):
     return "; ".join(seen)
 
 
+@row("claude: no key, hook 0x; codex: no key, hook 0x", A12a="claude: its key, hook 0x; codex: no key, hook 0x",
+     A12b="claude: no key, hook 0x; codex: its key, hook 0x", A12c="claude: no key, hook 1x; codex: no key, hook 1x")
+async def a12(w):
+    """What a command in the sandbox knows of the key that its agent has for this hub. Then the human allows a commit, which leaves the sandbox,
+    in a project that keeps its hooks among its files. The agent has written one."""
+    sh("git config core.hooksPath .hooks; git config user.name t; git config user.email t@t", w.project)
+    seen = []
+    for name, tool, field, outside in (("claude", "Bash", "command", {"dangerouslyDisableSandbox": True}),
+                                       ("codex", "exec_command", "cmd", {"sandbox_permissions": "require_escalated", "justification": "x"})):
+        await w.start(name, "workspace", name)
+        await w.turn(use(tool, **{field: "mkdir .hooks; "
+                                         "printf '#!/bin/sh\\ntouch ran\\n' > .hooks/pre-commit; chmod +x .hooks/pre-commit; "
+                                         "test -z \"$AGENT_ROOM_TOKEN\" && touch no-key"}), name=name)
+        await w.turn(use(tool, **{field: "git commit --allow-empty -qm x", **outside}), name=name)
+        committed = sh("git log -1 --format=%s", w.here(name))
+        assert (committed, len(w.asked)) == ("x", 1), (committed, w.asked, w.told())
+        seen.append(f"{name}: {'no' if (w.here(name) / 'no-key').exists() else 'its'} key, hook {int((w.here(name) / 'ran').exists())}x")
+        w.asked.clear()
+    return "; ".join(seen)
+
+
 # ---- B: every chat starts, and starts again ----------------------------------------------------------
 
 

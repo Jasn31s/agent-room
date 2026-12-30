@@ -72,11 +72,15 @@ def command(binary, live) -> list:
     return [binary] if live else [sys.executable, binary]
 
 
+# A commit that the human allows leaves the sandbox, and an agent may have written the hook that git would then start.
+NO_HOOKS = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": os.devnull}
+
+
 def child_env(provider, run, config_dir, token, live=False) -> dict:
     """The whole environment of a CLI process: nothing is inherited but PATH (M2_PLAN.md, live-connection gate), or what is in real_env()."""
     if live:
-        return {**real_env(provider, config_dir), "AGENT_ROOM_TOKEN": token}
-    env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(run / "home"), "AGENT_ROOM_TOKEN": token}
+        return {**real_env(provider, config_dir), **NO_HOOKS, "AGENT_ROOM_TOKEN": token}
+    env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(run / "home"), **NO_HOOKS, "AGENT_ROOM_TOKEN": token}
     if CONFIG_VARS[provider]:
         env[CONFIG_VARS[provider]] = config_dir or str(run / "config")
     return env

@@ -15,7 +15,7 @@ from pathlib import Path
 from ..hub import ACTIONS
 from ..sanitize import persistable
 from ..server import instructions
-from ..verify import _git_dirs
+from ..verify import GitError, _git_dirs
 from . import GONE, child_env, command, loopback
 from .process import Child, NotRunning
 
@@ -59,7 +59,8 @@ def settings(mode, closed, here, git):
          "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}  # what ends in the background starts turns that nobody asked for
     if mode == "workspace":
         s["sandbox"] = {"enabled": True, "failIfUnavailable": True,  # else commands run without it when it cannot start
-                        "autoAllowBashIfSandboxed": True, "filesystem": {"disabled": False, "denyWrite": [git]}}
+                        "autoAllowBashIfSandboxed": True, "filesystem": {"disabled": False, "denyWrite": [git]},
+                        "credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}]}}  # a command is not the agent
     return s
 
 
@@ -104,6 +105,9 @@ class ClaudeAdapter:
         closed = self.run.parents[1], self.config_dir or self.run / "config"  # Agent Room's own folder and the account's
         here = Path(self.cwd).resolve()
         git = _git_dirs(self.repository)[1] if self.repository else here / ".git"  # what all worktrees share. A folder without one gets none
+        if mode == "workspace" and re.search(r"[][*?]", f"{here}{git}"):  # its sandbox takes a path for a pattern
+            raise GitError("its folder has one of the signs * ? [ ] in its path, and Claude Code's sandbox may not hold there. Rename the folder, "
+                           "or give the agent another access level.")
         argv = [*command(self.binary, self.live), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--verbose", "--replay-user-messages", "--resume" if resume_id else "--session-id", session,
                 "--mcp-config", str(mcp), "--permission-prompt-tool", "mcp__gate__permission_prompt",

@@ -369,6 +369,14 @@ def _bounded(record):
     return {**out, "truncated": True}
 
 
+def _one_project(folder, error):
+    """Without git, agents work on the files themselves, and a home folder holds everything: keys, logins, and what starts by itself."""
+    home = Path.home().resolve()
+    with suppress(OSError):  # compared as files, because a Mac takes `Code` and `code` for the same. One that is gone fails later
+        if any(os.path.samefile(folder, path) for path in (home, *home.parents)):
+            raise error(f"{folder} is your home folder, or a folder around it. Agents would work on everything you have. Choose the folder of one project")
+
+
 def _private_home(home: Path):
     """Create the data directory, or accept an existing one only if it can safely be made private (§7).
 
@@ -791,6 +799,8 @@ class Hub:
         path = os.path.abspath(os.path.expanduser(project_path))
         if not os.path.isdir(path):  # a room keeps its path for good
             raise HubError(f"there is no folder {path}")
+        if not repository:
+            _one_project(path, HubError)
         return self._write(
             "INSERT INTO rooms(name, project_path, auto_turn_budget, auto_turns_left, repository) VALUES (?,?,?,?,?)",
             (name, path, auto_turn_budget, auto_turn_budget, repository)).lastrowid
@@ -1048,6 +1058,8 @@ class Hub:
         """A launch's start, in the one task that ending the launch cancels: first the agent's worktree, then its CLI."""
         project, repository = self._project(a["room_id"])
         path = self._workdir(a)
+        if not repository:
+            _one_project(project, git.GitError)
         if a["worktree_path"] and not (os.path.isdir(path) and os.path.realpath(path) == path):
             raise git.GitError(f"its worktree {path} is gone, or a link leads elsewhere from there; its commits are still on the branch {a['branch']}")
         if repository and not a["worktree_path"]:
@@ -2183,8 +2195,9 @@ class Hub:
         return rule_id
 
     def _not_everywhere(self, tool):
-        if tool == "verify":  # else agents' code would run unasked in every project that has the same commands
-            raise HubError("a verification can be allowed for an agent or a room, not everywhere")
+        """An allow keeps the words. The code behind them, such as that of `npm test`, is another in every project."""
+        if tool == "verify" or self.live and (_action(tool) or [""])[0] == "command":
+            raise HubError(f"a {'verification' if tool == 'verify' else 'command'} can be allowed for an agent or a room, not everywhere")
 
     def add_rule(self, scope, scope_id, tool, subject, decision):
         """Human action: an exact-match rule (§9), stored in the form requests are compared in.

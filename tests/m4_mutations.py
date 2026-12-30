@@ -427,7 +427,7 @@ CASES = [
     ("A7bz", "hub", "or launch.halted or launch.interrupting:\n            raise HubError(\"the agent", "or launch.interrupting:\n            raise HubError(\"the agent"),
     ("A8a", "hub", 'for k, v in clean.items() if k != "commit"}', "for k, v in clean.items()}"),
     ("A8b", "hub", 'for k, v in clean.items() if k != "commit"}', 'for k, v in clean.items() if k == "setup_command"}'),
-    ("A8c", "hub", 'if tool == "verify":  # else', "if False:  # else"),
+    ("A8c", "hub", 'if tool == "verify" or self.live', "if self.live"),
     # AC-9 and AC-10: results
     ("A9a", "verify", "await _whole(asyncio.to_thread(_try_delete, top))", "pass"),
     ("A9b", "verify", DELETES, "\n    os.path.islink(path) or delete(path)\n"),
@@ -884,8 +884,8 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A22aq", JS, 'tests ? h("p", { className: "risk" }', 'false ? h("p", { className: "risk" }'),
     ("A22ar", JS, 'const tests = r.tool === "verify";', "const tests = true;"),
     ("A22as", JS, " If you allow more than \\\"just this one\\\", these commands run without asking on any commit an agent names.", ""),
-    ("A22at", JS, 'if (tests) remember.onchange = () => enable(allow, remember.value !== "global");', ""),
-    ("A22au", JS, 'tests ? "everywhere, only to deny" : "every time, everywhere"', '"every time, everywhere"'),
+    ("A22at", JS, 'if (bound) remember.onchange = () => enable(allow, remember.value !== "global");', ""),
+    ("A22au", JS, 'bound ? "everywhere, only to deny" : "every time, everywhere"', '"every time, everywhere"'),
     ("A22av", JS, 'verify: ["use this tool", "run the tests", "test"],', ""),
     ("A22aw", "web", '("command", "mcp_tool", "verify")', '("command", "mcp_tool")'),
     # 6. where an agent works

@@ -84,7 +84,8 @@ class Fakes(unittest.TestCase):
              {"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {
                  "cwd": "/w", "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "read-only",
                  "developerInstructions": "Agent Room connects you", "config": {
-                     "features": {"apps": False, "goals": False, "multi_agent_v2": False}, "agents": {"enabled": False}, "web_search": "cached",
+                     "features": {"apps": False, "goals": False, "multi_agent_v2": False}, "agents": {"enabled": False},
+                     "shell_environment_policy": {"exclude": ["AGENT_ROOM_TOKEN"]}, "web_search": "cached",
                      "sandbox_workspace_write": {"network_access": False, "writable_roots": [], "exclude_tmpdir_env_var": False,
                                                  "exclude_slash_tmp": False},
                      "mcp_servers": {"room": {

@@ -207,7 +207,7 @@ class Turbo(ServerCase):
         self.assertEqual([r[0] for r in self.q("SELECT room_id FROM messages WHERE body LIKE '%every time%'")], [self.room])
         await self.hub.start_agent(a)
         await self.always(a)
-        self.hub.add_rule("global", None, "Bash", "make all", "allow")
+        self.hub.add_rule("room", other, "Bash", "make all", "allow")
         await self.hub.close()
         self.hub = Hub(self.dir, self.factory, live=True)
         self.assertEqual([r[1] for r in rules()], ["deny", "allow", "allow"])  # those were given to the real ones
@@ -216,6 +216,16 @@ class Turbo(ServerCase):
         self.hub = Hub(self.dir, self.factory, live=True)
         self.assertEqual([r[1] for r in rules()], ["deny"])
         self.assertEqual({r[0] for r in self.q("SELECT room_id FROM messages WHERE body LIKE '%every time%'")}, {self.room, other})
+
+    async def test_no_command_of_the_real_programs_is_allowed_everywhere(self):
+        """Its words are the same in every project, and the code behind them is not."""
+        self.hub.add_rule("global", None, "Bash", "make", "allow")
+        self.hub.live = True
+        for tool in ("Bash", "commandExecution"):
+            with self.assertRaisesRegex(HubError, "a command can be allowed for an agent or a room, not everywhere"):
+                self.hub.add_rule("global", None, tool, "make all", "allow")
+        self.hub.add_rule("global", None, "Bash", "rm x", "deny")
+        self.hub.add_rule("global", None, "WebSearch", "x", "allow")
 
     async def test_a_damaged_file_makes_nobody_turbo_and_a_lead_passes_it_on(self):
         lead = await self.one("lead", lead=True, model="opus")
@@ -315,6 +325,17 @@ class Page(UiCase):
         await self.open_row("c")
         await expect(self.agent_box("c").locator("option[disabled]")).to_have_text("Turbo (with the sandbox)")
         self.assertLess((await self.agent_box("c").locator(".access").bounding_box())["height"], 40)  # its long name leaves "Access" its room
+
+    async def test_a_command_of_the_real_programs_is_everywhere_only_to_deny(self):
+        a = await self.launch("a", "codex")
+        self.hub.live = True
+        await self.page.reload()
+        _, _, card = await self.request(a, command="make")
+        await card.get_by_label("Answer for").select_option(label="everywhere, only to deny")
+        await expect(card.get_by_role("button", name="Allow")).to_be_disabled()
+        await self.press(card, "Deny")
+        await self.seen(card, "Denied by you")
+        self.assertEqual([tuple(r) for r in self.q("SELECT scope, decision FROM permission_rules")], [("global", "deny")])
 
     async def test_only_what_a_program_takes_is_offered(self):
         form = await self.open("Add an agent")

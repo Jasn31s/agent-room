@@ -1106,10 +1106,11 @@ function tool(r) {
 const boxed = (r) => r.provider === "claude" && !["read-only", "strict"].includes(r.mode) && !r.input.some(([name, text]) => name === "dangerouslyDisableSandbox" && text !== "false");
 
 function makeCard(r) {
-  const tests = r.tool === "verify";  // an allow for everywhere is refused: agents' code would run unasked in every project with the same commands
+  const tests = r.tool === "verify";
+  const bound = tests || state.live && r.kind === "command";  // an allow for everywhere is refused: the same words run other code in every project
   const note = h("input", { maxLength: 500, autocomplete: "off" }), noting = h("label", { className: "note", hidden: true }, `Note to ${r.agent}`, note);
   const remember = h("select", {}, h("option", { value: "" }, "just this one"), h("option", { value: "agent" }, `every time ${r.agent} asks this`),
-    h("option", { value: "room" }, `every time in ${r.room}`), h("option", { value: "global" }, tests ? "everywhere, only to deny" : "every time, everywhere"));
+    h("option", { value: "room" }, `every time in ${r.room}`), h("option", { value: "global" }, bound ? "everywhere, only to deny" : "every time, everywhere"));
   const error = alertLine(), outcome = h("p", { className: "outcome", tabIndex: -1 });
   const decide = (allow) => async (key, { detail }) => {
     const place = () => { const { x, y } = key.parentElement.getBoundingClientRect(), eye = visualViewport; return `${x - eye.offsetLeft} ${y - eye.offsetTop} ${eye.scale}`; };
@@ -1129,7 +1130,7 @@ function makeCard(r) {
     if (!noting.hidden) note.focus();
   } }, "Add a note");
   const allow = button("Allow", decide(true), { className: "allow solid" });
-  if (tests) remember.onchange = () => enable(allow, remember.value !== "global");
+  if (bound) remember.onchange = () => enable(allow, remember.value !== "global");
   const el = h("li", { className: "strip", tabIndex: 0 },
     h("div", { className: "strip-head" }, face(r.seat, "wait"),
       h("h3", {}, h("span", { className: "who" }, r.agent), h("span", { className: "elsewhere" }), ` wants to ${r.main && wants(r)?.[0] || "use this tool"}`), h("span", { className: "waited", ariaHidden: "true" }, waited(r)), h("span", { className: "on" }, `${PROVIDER[r.provider]}, ${MODE[r.mode][0]}`)),

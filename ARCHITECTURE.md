@@ -282,6 +282,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | deny `Edit(//<worktree>/**/.claude/…)` for `agent-memory/`, `agent-memory-local/` and `launch.json` | These too are written unasked in every mode, in the project and in each folder below it: notes of a helper for later chats, and a list of programs for Claude's desktop app to start. In `workspace` a command can still write them, like any file in the agent's folder. |
 | `sandbox.filesystem`: `denyWrite` with the project's git folder by its real path, and `disabled: false`, in `workspace` | The sandbox leaves that folder open: a command moves any branch. In a folder without git it makes a git folder that names a program, which other agents then start. And `disabled: true` in the user's own settings opens the whole disk. |
 | `sandbox.failIfUnavailable`, in `workspace` | If the sandbox cannot start, commands run without it. |
+| `sandbox.credentials`: `deny` for `AGENT_ROOM_TOKEN`, in `workspace` | A command in the sandbox can read the agent's key and speak in the room as that agent. |
 | `sandbox.autoAllowBashIfSandboxed: false`, in the other modes | A sandbox that the user has switched on in their own settings takes the questions away. |
 | `env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"` | What ends in the background starts turns that nobody asked for, and the loop guard does not count them (§4). |
 
@@ -316,6 +317,7 @@ codex app-server -c 'projects={"<folder>"={trust_level="untrusted"},…}'      t
                 sandbox: "read-only",                          (strict mode; see §9)
                 developerInstructions: <room briefing>,
                 config: {features: {apps: false, goals: false, multi_agent_v2: false}, agents: {enabled: false}, web_search: "cached",
+                         shell_environment_policy: {exclude: ["AGENT_ROOM_TOKEN"]},      (a command is not the agent)
                          sandbox_workspace_write: {network_access: false, writable_roots: [],
                                                    exclude_tmpdir_env_var: false, exclude_slash_tmp: false},
                          mcp_servers: {room: {url, bearer_token_env_var: "AGENT_ROOM_TOKEN",
@@ -1169,7 +1171,7 @@ register, receive a turn or overwrite a later one, however late its startup comp
   is recorded as a denied request. This check never waits for the human, so no room tool blocks.
 - "Allow and remember" creates a rule that matches the **exact** subject only, scoped to an
   agent, a room, or globally. An allow for `verify` cannot be global: it would run agents' code unasked in every
-  project that has the same commands.
+  project that has the same commands. Nor can one for a command of the real programs: `npm test` is other code in every project.
   `shortcut: exact match only; upgrade to provider-native pattern grants (Claude updatedPermissions, Codex execpolicy amendments) if prompts become the bottleneck.`
   Prefix or glob matching on shell commands is unsafe without a real shell parser
   (`npm test; rm -rf ~` starts with `npm test`).
@@ -1484,9 +1486,12 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
   overwrite each other. A folder or branch that exists already is never reused: the start is refused and says which.
   The hub does not remove worktrees or branches, except those of a start that did not get to its end.
   Whether a room uses worktrees is settled when it is made: only if its project folder has a `.git` then. Otherwise its
-  agents share the folder, and nothing can be verified. A worktree's git metadata lives in the main repository's `.git`,
+  agents share the folder, and nothing can be verified. That folder cannot be the home folder or one around it: no room is made for
+  it, and no agent starts there. A worktree's git metadata lives in the main repository's `.git`,
   outside the worktree, so a sandboxed agent's `git commit` asks for approval. (Codex's sandbox closes that folder by itself, Claude
-  Code's because the hub says so, §3.1.) That is acceptable in V1.
+  Code's because the hub says so, §3.1.) That is acceptable in V1. An allowed commit runs outside the sandbox, so the git of every
+  agent starts no hooks (`core.hooksPath` in its environment): the agent may have written them. Claude Code does not start at `workspace`
+  in a folder with `*`, `?`, `[` or `]` in its path, because its sandbox takes a path for a pattern.
 - **The real programs start only with `--live`,** for that one run ([M5_PLAN.md](M5_PLAN.md), section 3). It is not stored, no variable
   sets it, and the page only shows it. Without it the gate of M2 holds: simulated programs only. With it the hub starts nothing but
   Claude Code and Codex, each only if the file is to the byte the Mac program of the accepted version (SHA-256, before each start).

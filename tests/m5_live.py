@@ -59,8 +59,9 @@ class Switch(M2Case):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.hub.live = True
-        self.account = Path(self.dir) / "account"
-        self.account.mkdir()
+        folder = tempfile.TemporaryDirectory()  # not in the project: a home folder is none
+        self.addCleanup(folder.cleanup)
+        self.account = Path(folder.name)
         here = mock.patch.dict(os.environ, {"HOME": str(self.account), "USER": "agents", "TMPDIR": self.dir, "ANTHROPIC_API_KEY": "canary"})
         here.start()
         self.addCleanup(here.stop)
@@ -100,6 +101,7 @@ class Switch(M2Case):
                     self.assertRegex(env.pop("AGENT_ROOM_TOKEN"), "^aroom_")
                     self.assertEqual(env, {
                         "PATH": os.environ["PATH"], "HOME": str(self.account), "USER": "agents", "TMPDIR": self.dir, "DISABLE_UPDATES": "1",
+                        "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": os.devnull,
                         VARS[provider]: profile.get("config_dir") or str(self.hub.home / "profiles" / provider)})
                     await self.hub.stop_agent(agent_id)
 
