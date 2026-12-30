@@ -23,7 +23,7 @@ function visible(text) {
   for (const { 0: char, index } of text.matchAll(HIDDEN)) {
     if (char === "\n" || char === "\t") continue;
     const hex = char.codePointAt(0).toString(16);
-    out.append(text.slice(at, index), h("mark", { title: "a character that cannot be seen" }, hex.length > 4 ? `\\u{${hex}}` : `\\u${hex.padStart(4, "0")}`));
+    out.append(text.slice(at, index), h("mark", { title: "a character you can't see" }, hex.length > 4 ? `\\u{${hex}}` : `\\u${hex.padStart(4, "0")}`));
     at = index + char.length;
   }
   out.append(text.slice(at));
@@ -69,38 +69,18 @@ function alertLine() {
   return el;
 }
 
-// An agent's face: its provider is the shape, its place in the room the color, and its mood the eyes.
-function face(provider, seat, mood = "idle") {
-  const el = h("span", { className: "face", ariaHidden: "true" }, h("i"), h("i"), h("i"));
-  redraw(el, provider, seat, mood);
+// An agent's character: its place in the room says which of the nine it is, and its mood how that one looks. The look draws it.
+function face(seat, mood = "idle") {
+  const el = h("span", { className: "face", ariaHidden: "true" });
+  redraw(el, seat, mood);
   return el;
 }
 
-function redraw(el, provider, seat, mood) {
-  Object.assign(el.dataset, { provider, seat: color(seat), mood });
+function redraw(el, seat, mood) {
+  Object.assign(el.dataset, { seat: color(seat), mood });
 }
 
-const color = (seat) => seat === null ? "none" : String(seat % 5);
-
-// ---- light and dark --------------------------------------------------------------------
-
-const LOOK = "agent-room-look", system = matchMedia("(prefers-color-scheme: dark)");
-
-function dress() {  // without a choice of the human's, the style sheet follows the system
-  const chosen = localStorage.getItem(LOOK);
-  if (["light", "dark"].includes(chosen)) document.documentElement.dataset.look = chosen;
-  else delete document.documentElement.dataset.look;
-}
-
-$("look").onclick = () => {
-  const own = system.matches ? "dark" : "light", now = document.documentElement.dataset.look ?? own;
-  const next = now === "dark" ? "light" : "dark";
-  if (next === own) localStorage.removeItem(LOOK);  // back to what the system has: follow it again
-  else localStorage.setItem(LOOK, next);
-  dress();
-};
-addEventListener("storage", dress);  // chosen in another tab
-dress();
+const color = (seat) => seat === null ? "none" : String(seat % 9);
 
 // ---- talking to the hub ----------------------------------------------------------------
 
@@ -127,8 +107,8 @@ function offline(why) {
   if (why) for (const el of document.querySelectorAll("#live dialog[open]")) el.close();  // it would cover this; what was typed stays
 }
 
-const LOST = "Disconnected. What you see may be out of date, and nothing on this page can be used. "
-  + "If Agent Room was restarted, open the new address in its terminal.";
+const LOST = "Disconnected. What you see may be old, and nothing here works right now. "
+  + "If you restarted Agent Room, open the new address in its terminal.";
 const STRANGER = "This tab is not signed in. Open the address in Agent Room's terminal; press Enter there for a new one.";
 
 async function listen() {  // not an EventSource, which cannot send the secret
@@ -178,7 +158,7 @@ async function act(action, args, error) {
     if (answer.ok) return said;
     put(error, said.error);
   } catch {
-    put(error, "Agent Room did not answer. What this page shows once it is connected again is what happened.");
+    put(error, "Agent Room did not answer. Once the page is connected again, it shows what really happened.");
   }
   return null;
 }
@@ -285,18 +265,18 @@ function show(id) {
 
 // ---- agents
 
-// Its eyes, its state in a word, and a line about it. All of it is what the hub knows.
+// Its mood, its state in a word, and a line about it. All of it is what the hub knows.
 function stateOf(a) {
   const asks = state.requests.find((r) => r.waiting && r.agent === a.name && r.room === here().name);
   if (!a.exit_confirmed && !a.launched) return ["off", "Not confirmed",  // an earlier hub never saw this process end
-    "Agent Room could not see this agent's process end. Check that it is gone, then confirm it: only then can the agent start."];
+    "Agent Room could not see this agent's process end. Make sure it's really gone, then confirm. Only then can it start again."];
   if (asks) return ["wait", "Needs you", `Wants to ${(wants(asks) ?? ["", "use a tool"])[1]}`];
   if (a.kind === "attached") return a.state === "attached" ? ["idle", "Attached", ATTACHED] : ["off", "Cut off", `${a.reason ?? ""} (${ATTACHED})`];
   return {
-    starting: ["work", "Starting", "Its program is starting"],
+    starting: ["work", "Starting", "Starting up"],
     idle: ["idle", "Idle", "Ready"],
-    running: ["work", "Working", "On its turn"],
-    stopping: ["work", "Stopping", a.reason ?? "Its program is ending"],
+    running: ["work", "Working", "On it"],
+    stopping: ["work", "Stopping", a.reason ?? "Shutting down"],
     refused: ["off", "Refused", a.reason ?? ""],
   }[a.state] ?? ["off", "Stopped", a.reason ?? "Not started yet"];
 }
@@ -325,7 +305,7 @@ function makeAgent(a) {
     : { start: on("start_agent", "Start"), interrupt: on("interrupt_agent", "Interrupt"), stop: on("stop_agent", "Stop"),
         confirm: on("confirm_stopped", "Confirm it exited") };
   const row = h("button", { type: "button", className: "row", onclick: () => { opened = opened === a.id ? null : a.id; renderAgents(); } },
-    face(a.provider, a.seat), h("span", {}, h("span", { className: "top" }, h("span", {}, a.name), h("span", { className: "state" })), h("span", { className: "doing" })));
+    face(a.seat), h("span", {}, h("span", { className: "top" }, h("span", {}, a.name), h("span", { className: "state" })), h("span", { className: "second" }, h("span", { className: "on" }, PROVIDER[a.provider]), " ", h("span", { className: "doing" }))));
   const about = `${PROVIDER[a.provider]}, ${a.profile} account.${a.kind === "attached" ? "" : ` ${MODE[a.mode][1]}`}`;
   const el = h("li", { className: `agent ${a.kind}`, ariaLabel: `Agent ${a.name}` }, row,
     h("div", { className: "more" }, h("p", {}, about), h("p", { className: "workplace" }), h("div", { className: "buttons" }, ...Object.values(buttons))), error);
@@ -335,7 +315,7 @@ function makeAgent(a) {
 
 function updateAgent(el, a) {
   const [mood, word, doing] = stateOf(a), lost = !a.exit_confirmed && !a.launched, open = opened === a.id;
-  redraw(el.querySelector(".face"), a.provider, a.seat, mood);
+  redraw(el.querySelector(".face"), a.seat, mood);
   put(el.querySelector(".state"), word);
   el.querySelector(".state").dataset.mood = mood;
   put(el.querySelector(".doing"), doing);
@@ -386,7 +366,7 @@ function renderForms() {
     const error = alertLine(), name = `${PROVIDER[p.provider]} ${p.name}`;
     const approve = button("Approve", () => act("lock_provider", { provider: p.provider, profile_name: p.name }, error),
       { ariaLabel: `Approve ${name}`, className: "line" });
-    return h("li", { ariaLabel: name }, face(p.provider, null, "none"), h("b", {}, PROVIDER[p.provider]), h("span", {}, p.name),
+    return h("li", { ariaLabel: name }, h("b", {}, PROVIDER[p.provider]), h("span", {}, p.name),
       h("span", { className: "approved" }, "Approved"), approve, h("code", {}, p.binary_path || (state.live ? "the program that doctor checks" : "no CLI program set")), error);
   }, (el, p) => {
     el.querySelector(".approved").hidden = !p.locked;
@@ -404,8 +384,8 @@ function renderNewAgent() {  // what the form would make, as it is filled in
   $("modes").hidden = kind.checked;
   $("attached-help").hidden = !kind.checked;
   put($("new-line"), kind.checked ? `${called} is a Codex Desktop session that you open.` : `${called} runs on ${PROVIDER[provider]} and ${MODE[mode.value][0]}.`);
-  if (!$("new-face").firstChild) $("new-face").append(face(provider, 0));
-  redraw($("new-face").firstChild, provider, state.agents.length, "idle");  // the color it will have
+  if (!$("new-face").firstChild) $("new-face").append(face(0));
+  redraw($("new-face").firstChild, state.agents.length, "idle");  // the one it will be
 }
 
 for (const el of $("modes").querySelectorAll("label")) el.querySelector("span").append(MODE[el.querySelector("input").value][1]);
@@ -600,7 +580,7 @@ function makeMessage(m) {
   if (run) return h("li", { className: "message result" }, makeRun(run, line));
   if (mine) return h("li", { className: "message from-human" }, h("b", { className: "unseen" }, "You"), h("p", { className: "body" }, m.body), line);
   if (!by) return h("li", { className: "message from-hub" }, h("b", {}, "Agent Room"), " ", h("p", { className: "body" }, m.body), " ", line);
-  const el = h("li", { className: "message from-agent" }, face(by.provider, by.seat),
+  const el = h("li", { className: "message from-agent" }, face(by.seat),
     h("div", { className: "head" }, h("b", { className: "who" }, m.sender), h("span", { className: "to-whom" }, `to ${list(m.to.map(([name]) => name)) || "you"}`), line),
     m.kind === "reasoning" ? reasoning(JSON.parse(m.body)) : h("p", { className: "body" }, m.body));
   el.dataset.seat = color(by.seat);
@@ -650,13 +630,13 @@ function renderStart() {
       const made = agent ?? await act("create_agent", { room_id: state.room, name: id, provider: id, profile_name: el.account, mode: "strict" }, $("start-error"));
       if (made) await act("start_agent", { agent_id: agent ? agent.id : made.result[0] }, $("start-error"));
     }, { className: "seat" });
-    el.append(face(id, null, "off"), h("span", {}, PROVIDER[id]), h("span", { className: "small" }));
+    el.append(face(null, "off"), h("span", {}, PROVIDER[id]), h("span", { className: "small" }));
     return el;
   }, (el, { id }) => {
     const a = state.agents.find((one) => one.provider === id), [mood, word] = a ? stateOf(a) : ["off", ""];
     const asleep = !a || ["Stopped", "Refused"].includes(word);
     el.account = approved[id];
-    redraw(el.querySelector(".face"), id, asleep ? null : a.seat, mood);
+    redraw(el.querySelector(".face"), a ? a.seat : null, mood);
     put(el.querySelector(".small"), !a && !approved[id] ? "Needs an account" : asleep ? "Click to wake up" : ["Idle", "Working", "Attached"].includes(word) ? "In the room" : word);
     el.ariaPressed = String(!asleep);
     enable(el, asleep);
@@ -694,7 +674,10 @@ function renderComposer() {
   put($("to-label"), state.agents.length ? "To" : "Nobody here yet");
   sync($("to"), state.agents, (a) => h("label", { className: "chip" },
     h("input", { type: "checkbox", checked: !skipped.has(a.id), onchange: (e) => { e.target.checked ? skipped.delete(a.id) : skipped.add(a.id); renderSend(); } }),
-    face(a.provider, a.seat), a.name), (el, a) => redraw(el.querySelector(".face"), a.provider, a.seat, stateOf(a)[0]));
+    face(a.seat), a.name), (el, a) => {
+    el.dataset.seat = color(a.seat);
+    redraw(el.querySelector(".face"), a.seat, stateOf(a)[0]);
+  });
   renderSend();
 }
 
@@ -873,6 +856,7 @@ function clear(done) {
 }
 
 setInterval(() => {
+  for (const el of cards()) if (waits(el)) put(el.querySelector(".waited"), waited(el.request));
   const done = cards().filter((el) => !waits(el) && performance.now() - el.decided > STAYS);
   const inUse = strips.matches(":hover") || strips.querySelector(":focus-visible");
   if (done.length && !inUse) clear(done);
@@ -1024,11 +1008,11 @@ function makeCard(r) {
   const allow = button("Allow", decide(true), { className: "allow solid" });
   if (tests) remember.onchange = () => enable(allow, remember.value !== "global");
   const el = h("li", { className: "strip", tabIndex: 0 },
-    h("div", { className: "strip-head" }, face(r.provider, r.seat, "wait"),
-      h("h3", {}, h("span", { className: "who" }, r.agent), h("span", { className: "elsewhere" }), ` wants to ${r.main && wants(r)?.[0] || "use this tool"}`), h("span", {}, `${PROVIDER[r.provider]}, ${MODE[r.mode][0]}`)),
+    h("div", { className: "strip-head" }, face(r.seat, "wait"),
+      h("h3", {}, h("span", { className: "who" }, r.agent), h("span", { className: "elsewhere" }), ` wants to ${r.main && wants(r)?.[0] || "use this tool"}`), h("span", { className: "waited", ariaHidden: "true" }, waited(r)), h("span", { className: "on" }, `${PROVIDER[r.provider]}, ${MODE[r.mode][0]}`)),
     fields(r.input, r.main, r.kind), h("p", { className: "how" }, tool(r), ` in ${r.room}, `, time(r.created_at)),
     r.redacted ? h("p", { className: "redacted" },
-      "Part of this looked like a credential and is hidden. An allow counts for this one request only, because the hidden part could differ next time.") : "",
+      "Part of this looked like a password or a key, so it's hidden. An allow counts for this one request only, because the hidden part could be different next time.") : "",
     tests ? h("p", { className: "risk" },
       "This runs the agent's code as you, outside any sandbox. If you remember an allow, it covers these commands on any commit that an agent names, not only this one.") : "",
     noting, error,
@@ -1046,8 +1030,14 @@ function makeCard(r) {
     settle();
   };
   el.dataset.seat = color(r.seat);
+  el.request = r;
   layout.observe(el);
   return el;
+}
+
+function waited({ created_at: since }) {  // beside a request, and it goes on while the request waits
+  const seconds = Math.max(0, Math.floor((Date.now() - new Date(since)) / 1000)), hours = Math.floor(seconds / 3600);
+  return `Waiting ${hours ? plural(hours, "hour") : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`}`;
 }
 
 function said(r) {

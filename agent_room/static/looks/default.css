@@ -1,0 +1,162 @@
+/* The Default look: glass over hills at sunset. Everything about it is here and in the two files it names: default.svg is the
+   background, default.webp the nine characters. app.css says how the page works, and needs what is set under :root below. */
+:root {
+  color-scheme: dark;
+  --bg: #142a47; --side: #54434f; --up: rgba(14, 33, 50, .68); --code: rgba(5, 14, 24, .72);
+  --hover: rgba(255, 255, 255, .11); --sel: rgba(6, 19, 32, .58); --line: rgba(255, 255, 255, .15); --line2: rgba(255, 255, 255, .26);
+  --ink: #ffffff; --dim: #dde7ee; --faint: #d3dfe8; --btn: #ffffff; --onbtn: #0d2032; --accent: #ffffff;
+  --wait: #ffd98f; --waitline: rgba(255, 200, 92, .95); --work: #bfe6ff; --ok: #a5efc0; --bad: #ffbdb0; --veil: rgba(5, 14, 24, .5);
+  --mine: #0062cc; --bubble: rgba(12, 27, 41, .87);
+  --shadow: 0 20px 50px rgba(3, 10, 20, .34);
+  --low: 0 3px 16px rgba(3, 10, 20, .3);  /* the area of the requests ends 24px beside them */
+  --shine: inset 0 1px 0 rgba(255, 255, 255, .55), inset 1px 0 0 rgba(255, 255, 255, .2), inset -1px 0 0 rgba(255, 255, 255, .12), inset 0 -1px 0 rgba(255, 255, 255, .2);
+  --glass: linear-gradient(140deg, rgba(255, 255, 255, .17), rgba(255, 255, 255, .03) 38%, rgba(255, 255, 255, .08));
+  --log: 146px; --queue: 36px;
+  --r-small: 9px; --r-button: 99px; --r-field: 15px; --r-row: 18px; --r-panel: 16px; --r-chip: 99px; --r-bubble: 22px; --r-card: 30px; --r-side: 30px; --r-dialog: 30px;
+}
+body { background: var(--bg) url(default.svg) center / cover no-repeat; font-size: 15px; line-height: 22px; }
+
+/* the nine characters, side by side in default.webp, and under each other how they are: ready, working, asking, asleep */
+.face { background: url(default.webp) calc(var(--which) * 12.5%) calc(var(--how, 0) * 100% / 3) / 900% 400%; }
+.face[data-mood=work] { --how: 1; }
+.face[data-mood=wait] { --how: 2; }
+.face[data-mood=off] { --how: 3; }
+[data-seat="0"] { --which: 0; --name: #ffc39a; }
+[data-seat="1"] { --which: 1; --name: #cfc0ff; }
+[data-seat="2"] { --which: 2; --name: #ffb5d6; }
+[data-seat="3"] { --which: 3; --name: #f7e58b; }
+[data-seat="4"] { --which: 4; --name: #b3eba0; }
+[data-seat="5"] { --which: 5; --name: #8fe8f0; }
+[data-seat="6"] { --which: 6; --name: #ffaca0; }
+[data-seat="7"] { --which: 7; --name: #b5d3f7; }
+[data-seat="8"] { --which: 8; --name: #ffba85; }
+.face[data-seat=none] { background: none; }  /* nobody yet: an egg */
+.face[data-seat=none]::before { content: ""; position: absolute; inset: 6% 15% 2%; border: 2px dashed rgba(255, 255, 255, .6); border-radius: 50% 50% 50% 50% / 60% 60% 40% 40%; background: rgba(255, 255, 255, .1); }
+
+/* glass: what lies on the hills. The blur is a plain one, and nothing moves behind it */
+:where(#here-bar, .strip, #composer, #start > .card, #queue, dialog) { background: var(--glass), var(--up); -webkit-backdrop-filter: blur(16px) saturate(1.6); backdrop-filter: blur(16px) saturate(1.6); border: 0; box-shadow: var(--shine), var(--shadow); }
+button { border-color: transparent; background: rgba(255, 255, 255, .13); font-weight: 600; }
+button:hover:enabled { background: rgba(255, 255, 255, .22); }
+button.plain { background: transparent; color: var(--ink); font-weight: 600; }
+button.plain:hover:enabled { background: var(--hover); }
+button.solid { font-weight: 700; }
+button.line { height: 32px; padding: 0 14px; }
+:is(input:not([type=radio], [type=checkbox]), select) { background: var(--code); }
+input::placeholder { color: #9db1c1; }  /* an example, and not something typed */
+
+/* the list on the left. It is painted, as if the hills were seen through it: that costs nothing */
+aside { margin: 16px 0 16px 16px; max-height: calc(100vh - 32px); padding: 20px 12px 16px; border: 0; gap: 22px; box-shadow: var(--shine), var(--shadow);
+  background: linear-gradient(rgba(9, 22, 36, .34), rgba(9, 22, 36, .34)), linear-gradient(180deg, #3d5a72 0%, #2e5c73 26%, #5d6470 36%, #96564f 43%, #8a5450 49%, #27697a 57%, #1f5a6d 68%, #1b4459 82%, #1c364b 100%), var(--side); }
+h1 { font-size: 19px; line-height: 24px; font-weight: 700; }
+.side-head { padding: 0 2px 0 10px; }
+.side-head button { width: 36px; height: 36px; background: rgba(255, 255, 255, .18); color: var(--ink); }
+aside h2 { font-size: 13px; line-height: 18px; font-weight: 600; }
+nav, #rooms { gap: 4px; }
+.room { padding: 10px 12px; border-radius: var(--r-row); }
+.room, .row { background: transparent; }
+:is(.room, .row):hover:enabled { background: rgba(255, 255, 255, .08); }
+.agent.open { background: var(--sel); }
+.room[aria-current=true] { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08); }
+.top > :first-child { font-weight: 600; font-size: 15px; line-height: 22px; }
+.state { font-size: 13px; color: var(--dim); }
+.doing { font-size: 13px; }
+.row { padding: 4px 10px 4px 4px; gap: 8px; }
+.row .face { --size: 50px; }
+.more { padding: 4px 12px 14px; font-size: 13px; }
+.row:has([data-mood=wait]) .on { display: none; }  /* what it wants needs the room, and the request says the rest */
+.buttons { margin-left: 0; }
+#simulated { font-size: 13px; line-height: 18px; color: var(--dim); }
+.places { gap: 0; }
+.places button { padding: 0 16px; font-size: 14px; border-radius: 99px; }
+
+/* on top: the room, and beside it the places that are not one */
+header { min-height: 0; padding: 16px 24px 4px; }
+#here-bar { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; max-width: 100%; padding: 10px 20px; border-radius: 24px; }
+#here { font-size: 16px; line-height: 24px; font-weight: 700; }
+#path { flex: 0 1 auto; color: var(--dim); }
+@media (min-width: 832px) {  /* the list is beside the conversation, and not above it */
+  main { flex-basis: 552px; }
+  header { padding-right: 344px; }
+  .places { position: absolute; z-index: 1; top: 16px; right: 24px; flex-direction: row; gap: 2px; padding: 4px; border-radius: 99px;
+    background: var(--glass), var(--up); -webkit-backdrop-filter: blur(16px) saturate(1.6); backdrop-filter: blur(16px) saturate(1.6); box-shadow: var(--shine), var(--shadow); }
+  .places .icon { display: none; }
+  .places button { display: flex; align-items: center; gap: 7px; height: 36px; }
+}
+
+/* the conversation: bubbles, and a character beside each */
+.column { padding: 10px 24px 14px; line-height: 22px; }
+#log { mask-image: linear-gradient(transparent, #000 12px, #000 calc(100% - 12px), transparent); }
+#messages > li + li { margin-top: 14px; }
+#older { background: var(--bubble); }
+.status { font-size: 13px; line-height: 18px; color: var(--faint); }
+.from-human { width: fit-content; max-width: min(540px, 86%); margin-left: auto; padding: 11px 17px; gap: 2px; border-radius: var(--r-bubble) var(--r-bubble) 7px var(--r-bubble); background: var(--mine); }
+.from-human .body { max-width: none; padding: 0; background: none; align-self: flex-start; }
+.from-human .status { color: #e4effd; }
+.from-agent { position: relative; display: block; width: fit-content; min-width: 260px; max-width: min(600px, 100% - 54px); margin-left: 54px; padding: 11px 18px 13px; border-radius: var(--r-bubble) var(--r-bubble) var(--r-bubble) 7px; background: var(--bubble); }
+.from-agent.follows { min-width: 0; padding: 5px 18px; }
+.from-agent > .face { --size: 46px; position: absolute; left: -54px; bottom: 0; }
+.head .to-whom { color: var(--dim); }
+.who { font-weight: 700; }
+:is(.from-hub, .entry, .result) { width: fit-content; max-width: 100%; border-radius: 15px; background: var(--bubble); }
+.from-hub { padding: 5px 14px; color: var(--dim); }
+.entry { padding-inline: 11px 14px; border-block: 1px solid transparent; background-clip: padding-box; }  /* a gap that takes no room */
+.result { padding: 0 12px; }
+.result:has([open]) { width: 100%; padding-bottom: 6px; }
+.run > summary { font-size: 14px; color: var(--dim); }
+.reasoning dl { border: 0; font-size: 14px; }
+summary:hover { background: var(--hover); }
+
+/* what waits for an answer, and the box to write in */
+#dock > #strips { margin: 0 -24px; }
+#queue { padding: 2px 6px 2px 18px; border-radius: 18px; color: var(--ink); }
+.strip { padding: 16px 22px; box-shadow: inset 0 0 0 1.5px var(--waitline), inset 0 0 26px rgba(255, 190, 80, .14), var(--low); }
+.strip[data-outcome] { box-shadow: var(--shine), var(--low); }
+.strip-head { gap: 0 12px; }
+.strip-head .face { --size: 44px; margin: -7px -4px -5px -6px; }
+.strip-head h3 { font-size: 18px; line-height: 24px; font-weight: 700; }
+.strip .input { margin-top: 10px; }
+.strip-foot { margin-top: 12px; }
+.waited { color: #ffe0a3; }
+.elsewhere b { border: 0; background: rgba(255, 200, 92, .24); }
+:is(.strip, .run) .input dd.main { padding: 12px 16px; border: 0; font-size: 14px; }
+.how { font-size: 13px; color: var(--dim); }
+:is(.redacted, .risk) { border: 0; padding: 10px 16px; background: rgba(255, 200, 92, .17); }
+.choice button { height: 42px; }
+.choice .deny { padding: 0 20px; background: rgba(6, 16, 26, .5); }
+.choice .deny:hover:enabled { background: rgba(6, 16, 26, .8); }
+.choice .allow { padding: 0 22px; }
+.choice label { color: var(--dim); }
+.choice select { height: 40px; border-radius: 99px; background: rgba(6, 16, 26, .5); }
+#composer { padding: 14px 14px 12px 20px; border-radius: var(--r-card); }
+.box { padding: 0; border: 2px solid transparent; border-radius: 12px; background: none; box-shadow: none; margin: 0 -6px 0 -8px; padding: 0 4px 0 6px; }
+.to { margin-top: 8px; gap: 8px; }
+.chip { min-height: 34px; padding: 0 14px 0 6px; gap: 4px; border: 0; background: rgba(6, 16, 26, .45); color: var(--ink); font-size: 14px; }
+.chip .face { --size: 28px; margin: -2px 0; }
+.chip:hover { background: rgba(6, 16, 26, .7); }
+.chip:has(:checked) { background: var(--name); color: #0b1c2b; font-weight: 600; }
+#send { width: 40px; height: 40px; }
+#send:disabled { background: rgba(255, 255, 255, .3); color: #0d2032; }
+#credits { margin-top: 6px; padding: 0 6px 0 0; font-size: 13px; color: var(--dim); }
+
+/* a room where nothing has happened yet */
+#start .card { padding: 26px 30px 28px; border-radius: 34px; }
+.seat { background: transparent; border-radius: 24px; font-size: 15px; }
+.seat .face { --size: 72px; }
+.seat .small { font-size: 13px; }
+#hello-more { font-size: 16px; line-height: 23px; }
+
+/* windows */
+dialog { --up: rgba(17, 40, 59, .9); padding: 26px; }
+dialog h2 { font-size: 22px; line-height: 28px; font-weight: 700; }
+:is(dialog h3, dialog legend, dialog form > label) { font-size: 14px; font-weight: 600; color: var(--ink); }
+.dialog-face .face { --size: 72px; margin: -6px -4px -6px -6px; }
+.ends button, .dialog-head button { height: 42px; padding: 0 20px; }
+.ends .solid { padding: 0 24px; }
+#programs label:has(:checked), :is(#modes, #what) label:has(:checked) { background: rgba(255, 255, 255, .2); }
+#programs label { color: var(--ink); font-weight: 600; }
+:is(#modes, #what) b { font-weight: 600; }
+:is(#profiles, #runs, #rules, #decisions) li { padding: 10px 14px; margin-top: 4px; border: 0; border-radius: var(--r-row); background: rgba(5, 14, 24, .34); font-size: 13px; }
+#decisions li { padding: 2px 14px; }
+#decisions summary, .run > summary { font-size: 13px; }
+#profiles .approved { font-weight: 600; }
+#profiles b, #rules b { font-weight: 600; }
