@@ -129,10 +129,12 @@ def downloaded():
         if name == "approved":
             subprocess.run(["xattr", "-w", "com.apple.quarantine", mark("01c1"), APP], check=True)
         with tempfile.TemporaryDirectory() as folder:
-            done = subprocess.run(["open", "-n", "-a", APP, "--stderr", f"{folder}/said", "--env", f"AGENT_ROOM_HOME={folder}/hub"], capture_output=True, text=True)
+            done = subprocess.Popen(["open", "-n", "-a", APP, "--stderr", f"{folder}/said", "--env", f"AGENT_ROOM_HOME={folder}/hub"])
             time.sleep(12)
             picture(name)
-            print(name, done, ours(), sep="\n")
+            print(name, done.poll(), ours(), sep="\n")
+            print(subprocess.run(["xattr", "-p", "com.apple.quarantine", APP, PYTHON], capture_output=True, text=True).stdout)
+            done.kill()
             for pid in ours():
                 try:
                     os.kill(pid, signal.SIGKILL)
