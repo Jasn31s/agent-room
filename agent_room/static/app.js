@@ -218,7 +218,7 @@ function render(next) {
   room = state.room ?? 0;
   if (state.live) {
     put($("simulated"), "The real Claude Code and Codex are on. They use your plan.");
-    put($("binary-help"), "Leave this and the settings directory empty, to use what doctor has checked.");
+    put($("binary-help"), "Leave this and the settings directory empty to use the program and login that doctor checks.");
   }
   renderCards(state.requests.filter((r) => r.waiting));
   renderRooms();
@@ -240,6 +240,7 @@ function renderRooms() {
   $("crew").hidden = !r;
   put($("here"), r?.name ?? "Agent Room");
   put($("path"), r?.project_path ?? "");
+  $("path").title = r?.project_path ?? "";
   sync($("rooms"), state.rooms, makeRoom, (el, one) => {
     const asks = state.requests.filter((w) => w.waiting && w.room === one.name).length;
     const word = el.querySelector(".state"), from = { human: "You", hub: "Agent Room" }[one.last_from] ?? one.last_from;
@@ -318,7 +319,7 @@ function updateAgent(el, a) {
   redraw(el.querySelector(".face"), a.seat, mood);
   put(el.querySelector(".state"), word);
   el.querySelector(".state").dataset.mood = mood;
-  put(el.querySelector(".doing"), doing);
+  put(el.querySelector(".doing"), doing.replace("by the human", "by you"));
   put(el.querySelector(".workplace"), workplace(a));
   el.classList.toggle("open", open);
   el.querySelector(".row").ariaExpanded = String(open);
@@ -367,7 +368,7 @@ function renderForms() {
     const approve = button("Approve", () => act("lock_provider", { provider: p.provider, profile_name: p.name }, error),
       { ariaLabel: `Approve ${name}`, className: "line" });
     return h("li", { ariaLabel: name }, h("b", {}, PROVIDER[p.provider]), h("span", {}, p.name),
-      h("span", { className: "approved" }, "Approved"), approve, h("code", {}, p.binary_path || (state.live ? "the program that doctor checks" : "no CLI program set")), error);
+      h("span", { className: "approved" }, "Approved"), approve, h("code", {}, p.binary_path || (state.live ? "the program that doctor checks" : "no program set, so it can't start")), error);
   }, (el, p) => {
     el.querySelector(".approved").hidden = !p.locked;
     el.querySelector("button").hidden = Boolean(p.locked);
@@ -985,7 +986,7 @@ function tool(r) {
 function makeCard(r) {
   const tests = r.tool === "verify";  // an allow for everywhere is refused: agents' code would run unasked in every project with the same commands
   const note = h("input", { maxLength: 500, autocomplete: "off" }), noting = h("label", { className: "note", hidden: true }, `Note to ${r.agent}`, note);
-  const remember = h("select", {}, h("option", { value: "" }, "just this one"), h("option", { value: "agent" }, `every time ${r.agent} asks`),
+  const remember = h("select", {}, h("option", { value: "" }, "just this one"), h("option", { value: "agent" }, `every time ${r.agent} asks this`),
     h("option", { value: "room" }, `every time in ${r.room}`), h("option", { value: "global" }, tests ? "everywhere, only to deny" : "every time, everywhere"));
   const error = alertLine(), outcome = h("p", { className: "outcome", tabIndex: -1 });
   const decide = (allow) => async (key, { detail }) => {
@@ -1014,10 +1015,10 @@ function makeCard(r) {
     r.redacted ? h("p", { className: "redacted" },
       "Part of this looked like a password or a key, so it's hidden. An allow counts for this one request only, because the hidden part could be different next time.") : "",
     tests ? h("p", { className: "risk" },
-      "This runs the agent's code as you, outside any sandbox. If you remember an allow, it covers these commands on any commit that an agent names, not only this one.") : "",
+      "This runs the agent's code as you, outside any sandbox. If you allow more than \"just this one\", these commands run without asking on any commit an agent names.") : "",
     noting, error,
     h("div", { className: "strip-foot" },
-      h("div", { className: "choice" }, h("label", {}, r.redacted ? "Remember a denial" : "Answer for", h("span", { className: "select" }, remember, icon("down"))), add,
+      h("div", { className: "choice" }, h("label", {}, r.redacted ? "Deny for" : "Answer for", h("span", { className: "select" }, remember, icon("down"))), add,
         button("Deny", decide(false), { className: "deny" }), allow), outcome));
   for (const part of el.children) part.inert = true;  // until it is in view
   el.onfocus = ({ relatedTarget }) => {  // the keyboard goes on from one request to another. From elsewhere it comes to the one in view

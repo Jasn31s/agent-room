@@ -1,9 +1,14 @@
 /* How the page is laid out and how it works. Every color, corner and background is a variable or a rule of the look, which is
-   loaded after this: looks/default.css. Another look is another file like that one, with its pictures. Only fonts the system has. */
+   loaded after this: looks/default.css. Only fonts the system has.
+
+   Another look is another file like that one, with its pictures: a line in FILES (web.py), and its name and color scheme in
+   index.html. It sets the same variables. It may change sizes too, but the guards against an Allow by accident count on three
+   things: .strip has 16px of padding or more and does not move or fade, and Deny and Allow take less than half of their row.
+   Run tests.m3_ui with it. */
 :root {
   --text: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
-  --log: 150px; --queue: 30px;  /* the least height of the conversation, and how high the line above a request is. A look with a higher one has to say so here */
+  --log: 150px; --queue: 30px;  /* the least height of the conversation, and how high the line above a request is. A look with other heights sets both */
 }
 
 * { box-sizing: border-box; }
@@ -74,6 +79,7 @@ aside .small { margin: 0 10px; }
 .second .on::after { content: " ·"; }
 .second .doing { flex: 1; min-width: 0; }
 :is(.agent.open, .agent.attached) .second, :is(.agent.open, .agent.attached) .doing { display: inline; white-space: normal; }
+@media (min-width: 832px) { .row:has([data-mood=wait], [data-mood=off]) :is(.second, .doing) { display: inline; white-space: normal; } .row { text-wrap: pretty; } }  /* what it wants, or why it is off, in full */
 .row { display: flex; align-items: center; gap: 10px; width: 100%; height: auto; padding: 7px 10px 7px 8px; border: 0; border-radius: var(--r-row); font-weight: 400; text-align: left; }
 .row > :last-child { flex: 1; min-width: 0; }
 .more { display: flex; flex-direction: column; gap: 10px; padding: 2px 10px 12px 52px; font-size: 12.5px; line-height: 18px; color: var(--dim); }
@@ -146,7 +152,8 @@ summary .icon { width: 12px; height: 12px; stroke-width: 2.4; }
 /* a room where nothing has happened yet */
 #start { flex: 1 1 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 20px; padding: 24px 24px 28px; text-align: center; }
 #start > .card { flex: none; margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: 20px; max-width: 100%; }
-#spacer { flex: .75 1 0; }
+main:has(#spacer:not([hidden])) #start { flex: 1 999 auto; }
+#spacer { flex: 0 999999 calc(42.86vh - 110px); }  /* what is above it is a little over the middle, and gets this room first when it is short */
 #seats { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .seat { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 136px; height: auto; padding: 16px 8px 12px; border: 0; border-radius: var(--r-card); }
 .seat .face { --size: 68px; margin-bottom: 10px; }
@@ -201,7 +208,7 @@ summary .icon { width: 12px; height: 12px; stroke-width: 2.4; }
 .left .choice > label { margin-left: auto; }
 .left .choice > :is(.deny, .allow) { order: -1; margin-left: 0; }
 .strip[data-outcome] .choice { visibility: hidden; }
-.outcome { position: absolute; inset: 0; display: flex; align-items: center; overflow-y: auto; border-radius: var(--r-button); color: var(--dim); }
+.outcome { position: absolute; inset: 0; display: flex; align-items: safe center; overflow-y: auto; border-radius: var(--r-button); color: var(--dim); }
 .outcome:empty { display: none; }
 .outcome b { color: var(--ink); }
 .strip[data-outcome=allowed] .outcome b { color: var(--ok); }
@@ -222,11 +229,12 @@ mark { padding: 0 2px; border-radius: var(--r-small); background: var(--bad); co
 .chip .face { --size: 20px; }
 :is(.chip, #programs label, #modes label, #what label) input { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 :is(.chip, #programs label, #modes label, #what label):has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-#send { margin-left: auto; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 50%; }
+#send { margin-left: auto; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; }
 #send .icon { width: 17px; height: 17px; stroke-width: 2.4; }
 #send:disabled { background: var(--sel); color: var(--dim); opacity: 1; }
 #composer .error:not(:empty) { margin: 8px 16px 0; }
 #credits { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; margin-top: 10px; padding: 0 16px; font-size: 12px; line-height: 18px; color: var(--faint); }
+#credits-text { flex: 1 1 190px; max-width: max-content; }
 #credits span:last-child { margin-left: auto; }
 #composer[data-paused="1"] #credits-text { color: var(--wait); font-weight: 600; }
 

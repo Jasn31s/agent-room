@@ -128,7 +128,7 @@
       <label>Turns the agents can take before they wait for you <input name="auto_turn_budget" type="number" min="1" max="1000" value="10" required></label>
       <label>Setup command (optional) <input name="setup_command" autocomplete="off" spellcheck="false" placeholder="npm ci"></label>
       <label>Test command (optional) <input name="test_command" autocomplete="off" spellcheck="false" placeholder="npm test" aria-describedby="commands-help"></label>
-      <p id="commands-help" class="small">Agent Room can run these itself, so you don't have to take an agent's word for it. You can change them later under Tests.</p>
+      <p id="commands-help" class="small">In a git project, Agent Room can run these itself, so you don't have to take an agent's word for it. You can change them later under Tests.</p>
       <p class="error" role="alert"></p>
       <div class="ends"><button type="button" class="line" data-closes>Cancel</button><button class="solid">Create room</button></div>
     </form>
@@ -136,7 +136,7 @@
 
   <dialog id="accounts" aria-labelledby="accounts-title">
     <div class="dialog-head"><h2 id="accounts-title">Accounts</h2><button type="button" class="line" data-closes>Done</button></div>
-    <p class="small">Each program runs on the one account you approve here. Your other accounts stay out of it.</p>
+    <p class="small">Agent Room only starts agents on the account you approve here, one per program.</p>
     <ul id="profiles"></ul>
     <details id="add-account">
       <summary><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>Add an account</summary>
@@ -159,14 +159,14 @@
 
   <dialog id="tests" aria-labelledby="tests-title">
     <div class="dialog-head"><h2 id="tests-title">Tests</h2><button type="button" class="line" data-closes>Done</button></div>
-    <p id="no-repository" class="small">This room's project was not a git repository when the room was made. There is no commit here that could be tested.</p>
+    <p id="no-repository" class="small">This project wasn't a git repository when you made the room, so there's no commit to test. Run git init, commit, then make a new room for it.</p>
     <form data-action="verify" aria-label="Test a commit" id="verify">
       <fieldset id="what"><legend>Test a commit</legend>
         <div id="branches"></div>
         <label><input type="radio" name="what" value=""><b>Another commit</b><span>By its SHA, or the name of a branch or a tag</span><svg class="icon" aria-hidden="true"><use href="#i-yes"/></svg></label>
       </fieldset>
       <label id="ref">Commit <input name="ref" autocomplete="off" spellcheck="false" placeholder="main"></label>
-      <div><p class="small">Agent Room copies that commit into its own folder and runs this there, as you and outside any sandbox.</p>
+      <div><p class="small">Agent Room copies that commit into its own folder and runs this there, as you and outside any sandbox. So it can do anything you can.</p>
         <div id="what-runs"></div></div>
       <p class="error" role="alert"></p>
       <div class="ends"><button class="solid">Run the tests</button></div>
@@ -187,8 +187,8 @@
 
   <dialog id="record" aria-labelledby="record-title">
     <div class="dialog-head"><h2 id="record-title">Decisions and rules</h2><button type="button" class="line" data-closes>Done</button></div>
-    <section><h3>Your rules. These get answered without asking you</h3>
-      <p id="no-rules" class="small">No rules. Every request comes to you.</p>
+    <section><h3>Your rules. Agent Room answers these requests without asking you</h3>
+      <p id="no-rules" class="small">No rules yet. You make one when you answer a request for more than "just this one".</p>
       <ul id="rules"></ul><p class="error" role="alert" id="rules-error"></p></section>
     <section><h3>Recent decisions</h3>
       <p id="no-decisions" class="small">None in this room yet.</p>
