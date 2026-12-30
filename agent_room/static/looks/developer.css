@@ -7,7 +7,7 @@
   --hover: #24262b; --sel: #2a2d34; --line: #25272c; --line2: #3a3e47;
   --ink: #e7e8ea; --dim: #b4b8c1; --faint: #9a9da6; --btn: #e7e8ea; --onbtn: #0e0f11; --accent: #7db0ff;
   --wait: #f0b54a; --waitline: #b9852b; --work: #7db0ff; --ok: #6fd08c; --bad: #f59a8f; --veil: rgba(0, 0, 0, .55);
-  --shadow: none; --log: 140px; --queue: 36px;
+  --shadow: none; --log: min(140px, 18vh); --queue: 36px;
   --r-small: 4px; --r-button: 6px; --r-field: 6px; --r-row: 6px; --r-panel: 7px; --r-chip: 6px; --r-bubble: 10px; --r-card: 8px; --r-side: 0; --r-dialog: 10px;
 }
 body { font-size: 13.5px; }

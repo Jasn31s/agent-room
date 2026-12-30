@@ -26,6 +26,7 @@ function open(program) {
   const hub = spawn(PYTHON, ["-I", "-m", program, "--app", ...(LIVE && program === "agent_room" ? ["--live"] : [])], { detached: true });
   const win = new BrowserWindow({ width: 1440, height: 900, backgroundColor: "#142a47", webPreferences: { partition: `hub-${hub.pid}` } });  // kept in memory only
   const name = program === "agent_room" ? "Agent Room" : "The demo room";
+  const shown = {};           // its notifications: of requests, and of tasks that have ended
   let said = "", wrong = "", late;
   hubs.add(hub);
   waiting.set(win, 0);
@@ -44,10 +45,11 @@ function open(program) {
     const room = /#\d+$/.exec(win.webContents.getURL())?.[0] ?? "";  // if the page has been there before: the one that was open
     win.loadURL(found[1] + room).catch(() => win.isDestroyed() || unsaved(win) || again());  // if text is not saved, the human has just said no
   });
+  const kill = () => { try { execFileSync(PYTHON, ["-I", "-m", "agent_room.session", String(hub.pid)]); } catch { /* there is no more to be done */ } };
   hub.on("error", (error) => { wrong += error.message; });  // it could not be started
   hub.on("close", (code) => {
     if (code !== 0) {
-      try { execFileSync(PYTHON, ["-I", "-m", "agent_room.session", String(hub.pid)]); } catch { /* there is no more to be done */ }
+      kill();
       boxes.push([`${name} has stopped`, wrong.trim() || "It did not say why."]);
     }
     const end = () => { clearTimeout(late); done(); };  // after "closed", which sets it
@@ -68,9 +70,10 @@ function open(program) {
   win.on("closed", () => {
     waiting.delete(win);
     count();
-    shown?.close();
+    for (const one of Object.values(shown)) one.close();
     hub.stdin.end();  // the hub stops every agent and exits. A crash of the app does the same
     const slow = () => {
+      if (!said.includes("Stopping every agent")) return kill();  // it hangs, and would never begin. What watches over each agent ends that one when the hub is gone, and "close" says so
       dialog.showErrorBox(`${name} has not finished yet`, "It is still waiting for an agent to stop, or for the disk, which may be full or slow. It goes on without a window.");
       done();
     };
@@ -81,22 +84,24 @@ function open(program) {
   win.webContents.on("render-process-gone", again);
   app.on("child-process-gone", (event, { serviceName }) => serviceName === "network.mojom.NetworkService" && again());  // the cookie was in it
   // shortcut: a request that comes in the moment another one goes leaves the number as it is, and brings no second notification.
-  let shown = null, ended = false;
-  const tell = (title, body) => {
-    shown = new Notification({ title, body });  // no more: it can be read on a locked screen
-    shown.on("click", () => win.show());
-    shown.show();
+  let ended = 0;
+  const tell = (what, title, body) => {
+    shown[what]?.close();
+    shown[what] = new Notification({ title, body });  // no more: it can be read on a locked screen
+    shown[what].on("click", () => win.show());
+    shown[what].show();
   };
   win.on("page-title-updated", (event, title) => {
     const before = waiting.get(win), now = Number(/^\((\d+)\) /.exec(title)?.[1] ?? 0);
     waiting.set(win, now);
     count();
-    if (!now || now > before) shown?.close();  // answered, or a new one takes its place
-    const news = title.includes("✓") && !ended;  // a task that an agent was to go on with until it's done
-    ended = title.includes("✓");
+    if (!now || now > before) shown.asks?.close();  // answered, or a new one takes its place
+    const over = /✓(\d*)/.exec(title), known = ended;  // tasks that agents were to go on with until they are done
+    ended = over ? Number(over[1] || 1) : 0;
+    if (!ended) shown.ends?.close();
     if (win.isFocused()) return;
-    if (now > before) tell("An agent needs you", "Open Agent Room to answer.");
-    else if (news) tell("A task has ended", "Open Agent Room to see how.");
+    if (now > before) tell("asks", "An agent needs you", "Open Agent Room to answer.");
+    if (ended > known) tell("ends", "A task has ended", "Open Agent Room to see how.");
   });
   confine(win);
   win.webContents.setWindowOpenHandler(({ url }) => {  // what the page cannot do itself: let the human choose a folder. No window opens for this either

@@ -138,7 +138,7 @@ LOGIN = """#!/bin/sh
 echo "$0 $*, key: $ANTHROPIC_API_KEY, no updates: $DISABLE_UPDATES" >> "$HOME/started"
 login="${CLAUDE_CONFIG_DIR:-$CODEX_HOME}/login"
 case "$*" in
-  "auth status" | "login status")
+  "auth status" | "login status") [ -e "$HOME/slow" ] && sleep 60
     [ "$(cat "$login" 2>&1)" = broken ] && exit 7
     [ -e "$login" ] || { echo "Not logged in"; exit 1; }
     case "$1 $(cat "$login")" in
@@ -227,7 +227,7 @@ class Doctor(unittest.TestCase):
             with self.subTest(answer):
                 said = self.ask()
                 self.assertEqual(said[0], status)
-                self.assertEqual(said[1].count(words), 1 if answer == "oauth_token" else 2, said[1])  # Claude's login for scripts counts in the plan
+                self.assertEqual(said[1].count(words), 2, said[1])  # the second is also what Claude says of a login that is billed by the call
         for provider, other in (("claude", "codex"), ("codex", "claude")):  # one that is ready does not make up for the other
             login[provider].unlink(missing_ok=True)
             login[other].write_text("claude.ai")
@@ -352,6 +352,17 @@ case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served
         self.assertRaises(ProcessLookupError, os.kill, int(pid.read_text()), 0)
         self.assertEqual(list((self.home / "programs").iterdir()), [])
 
+    def test_an_unanswered_question_ends_too(self):
+        self.packages()
+        for provider in PROGRAMS:
+            doctor.for_the_app(self.home, "install", provider)
+        (self.account / "slow").touch()
+        self.cancel(lambda: len(self.started()) == 2)
+        before = time.monotonic()
+        with self.assertRaisesRegex(SystemExit, "Cancelled"):
+            doctor.for_the_app(self.home, "doctor", "--json")
+        self.assertLess(time.monotonic() - before, 20)
+
     def test_an_unanswered_login_ends_too(self):
         self.packages()
         doctor.for_the_app(self.home, "install", "claude")
@@ -359,7 +370,8 @@ case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served
         self.cancel(self.started)
         with self.assertRaisesRegex(SystemExit, "Cancelled"):
             doctor.for_the_app(self.home, "sign-in", "claude", "plan")
-        self.assertEqual(self.states()["claude"], "out")
+        (self.account / "slow").unlink()
+        self.assertEqual(doctor._look(self.home, "claude")[0], "out")
 
     def test_codex_keeps_no_login_in_a_plain_file(self):
         self.packages()

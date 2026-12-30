@@ -164,6 +164,27 @@ class Turbo(ServerCase):
             with self.subTest(mode), self.assertRaises(HubError):
                 self.hub.set_mode(agent_id, mode)
 
+    async def test_with_the_real_programs_on_nobody_has_it(self):
+        lead = await self.one("lead", lead=True, model="opus")
+        self.hub.create_agent(self.room, "plain", "codex", "main", "turbo")
+        await self.hub.close()
+        self.hub = Hub(self.dir, self.factory, live=True)
+        self.assertEqual(self.hub.choices, {lead: {"model": "opus", "lead": True}})
+        self.assertEqual({r[0] for r in self.q("SELECT permission_mode FROM agents")}, {"workspace"})
+        self.assertEqual([r[0].split(",")[0] for r in self.q("SELECT body FROM messages ORDER BY id DESC LIMIT 2")][::-1],
+                         ["lead went back from Turbo to Auto", "plain went back from Turbo to Auto"])
+        for ask in (lambda: self.hub.set_mode(lead, "turbo"), lambda: self.hub.create_agents(self.room, "new", "claude", "main", "turbo", 2)):
+            with self.assertRaisesRegex(HubError, "comes with the sandbox"):
+                ask()
+        await self.hub.start_agent(lead)
+        self.assertTrue(await self.asked(lead, "Bash", {"command": "make"}))
+        self.hub.add_agents(lead, "part")
+        self.assertEqual(self.hub.choices, {lead: {"model": "opus", "lead": True}, 3: {"model": "opus"}})
+        self.assertEqual(self.q("SELECT count(*) FROM agents")[0][0], 3)
+        await self.hub.close()
+        self.hub = Hub(self.dir, self.factory)  # nor does it come back when they are off again
+        self.assertNotIn("turbo", str(self.hub.choices))
+
     async def test_a_damaged_file_makes_nobody_turbo_and_a_lead_passes_it_on(self):
         lead = await self.one("lead", lead=True, model="opus")
         await self.fakes["lead"].call("add_agents", name="part")
@@ -250,6 +271,18 @@ class Page(UiCase):
         await access.select_option("Turbo")
         await self.seen(self.agent_box("c"), "stop c first")
         await expect(access).to_have_value("strict")
+
+    async def test_with_the_real_programs_on_it_is_shown_but_not_offered(self):
+        self.hub.live = True
+        await self.page.reload()
+        self.hub.create_agent(self.room, "c", "codex", "sim", "workspace")
+        form = await self.open("Add an agent")
+        await expect(form.get_by_role("radio", name="Turbo")).to_be_disabled()
+        await self.seen(form, "Comes with the sandbox.")
+        await self.press(form, "Cancel")
+        await self.open_row("c")
+        await expect(self.agent_box("c").locator("option[disabled]")).to_have_text("Turbo (with the sandbox)")
+        self.assertLess((await self.agent_box("c").locator(".access").bounding_box())["height"], 40)  # its long name leaves "Access" its room
 
     async def test_only_what_a_program_takes_is_offered(self):
         form = await self.open("Add an agent")

@@ -369,7 +369,7 @@ class Terminals(Case):
         self.assertRegex(shell.kept, "^x{70}\r\n")  # it is cut where a line begins
         late = await self.tab_()
         await until(lambda: late.printed.get(t, "").endswith("> "))
-        self.assertLessEqual(len(late.printed[t]), terminal.KEEP)
+        self.assertLessEqual(len(late.printed[t]), terminal.KEEP + 100)  # and what the shell printed since
 
     async def test_a_program_that_reads_nothing(self):
         t = await self.open()
@@ -786,11 +786,14 @@ class Page(Repository, UiCase):
         await page.keyboard.type("cat src/x*\n")
         await self.printed("still here")
         # The end of a paste, in what is pasted: the shell would take the rest as typed, with its Enter.
-        await page.keyboard.type("bind 'set enable-bracketed-paste on'\n")
+        await page.keyboard.type("printf '\\033[?2004h'; echo re''ady; cat > pasted\n")  # as zsh does, and not the old bash of a Mac
+        await self.printed("ready")
         await page.evaluate("""() => { const data = new DataTransfer(); data.setData("text/plain", "echo one\\x1b[201~\\ntouch pasted\\n");
             document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })); }""")
-        await asyncio.sleep(0.5)
-        self.assertFalse(Path(self.project, "pasted").exists())
+        await page.keyboard.press("Enter")
+        await page.keyboard.press("Control+d")
+        await until(lambda: Path(self.project, "pasted").read_text().endswith("\x1b[201~\n"))
+        self.assertEqual(Path(self.project, "pasted").read_text(), "\x1b[200~echo one[201~\ntouch pasted\n\x1b[201~\n")  # one end, and that is its own
 
     async def test_many_files_are_one_stop_for_tab_and_the_one_opened_has_its_tab_in_view(self):
         for n in range(20):

@@ -254,7 +254,7 @@ class Ui:
                                     "WHERE a.room_id=? AND d.message_id>=? ORDER BY a.id", room, shown[0]["id"])
         for message in shown:
             message["to"] = [(d["name"], d["state"]) for d in deliveries if d["message_id"] == message["id"]]
-        tasks = {launch.agent_id: launch.job for launch in self.hub.launches.values() if launch.job}
+        tasks = {launch.agent_id: launch.job for launch in self.hub.launches.values() if launch.job and "clock" in launch.job}  # those that have begun
         cards = {int(c) for c in query.get("cards", "").split(",") if c.isascii() and c.isdigit() and len(c) < 19}
         ids = ",".join(map(str, sorted(cards | self.hub.pending.keys())))  # whole numbers, checked above
         return {

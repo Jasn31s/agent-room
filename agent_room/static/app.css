@@ -86,7 +86,7 @@ aside .small { margin: 0 10px; }
 .row { display: flex; align-items: center; gap: 10px; width: 100%; height: auto; padding: 7px 10px 7px 8px; border: 0; border-radius: var(--r-row); font-weight: 400; text-align: left; }
 .row > :last-child { flex: 1; min-width: 0; }
 .access { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
-.access select { flex: 0 1 auto; width: auto; height: 28px; padding: 0 8px; font-size: 13px; }
+.access select { flex: none; width: 116px; height: 28px; padding: 0 8px; font-size: 13px; }
 .more { display: flex; flex-direction: column; gap: 10px; padding: 2px 10px 12px 52px; font-size: 12.5px; line-height: 18px; color: var(--dim); }
 .buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-left: -42px; }
 .agent > .error:not(:empty) { padding: 0 10px 10px; }
@@ -289,6 +289,7 @@ dialog form > .tick { flex-direction: row; align-items: center; margin-top: -8px
 :is(#modes, #what) label { position: relative; display: grid; grid-template-columns: 1fr 16px; align-items: center; column-gap: 12px; margin-top: 2px; padding: 9px 12px 9px 8px; border-radius: var(--r-row); }
 :is(#modes, #what) label:hover { background: var(--hover); }
 :is(#modes, #what) label:has(:checked) { background: var(--sel); }
+#modes label:has(:disabled), #modes :disabled { background: none; color: var(--dim); cursor: default; }
 :is(#modes, #what) b { font-weight: 500; }
 :is(#modes, #what) span { grid-column: 1; font-size: 13px; line-height: 18px; color: var(--dim); }
 :is(#modes, #what) .icon { grid-area: 1 / 2 / span 2; stroke-width: 2.6; opacity: 0; }

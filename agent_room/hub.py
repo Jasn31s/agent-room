@@ -37,6 +37,7 @@ log = logging.getLogger("agent_room")
 PROVIDERS = ("claude", "codex", "antigravity")
 MODES = ("read-only", "strict", "workspace")
 TURBO = "turbo"  # `workspace`, and the hub answers what is left to ask, all but RESERVED (§9)
+NO_TURBO = "with the real programs on nobody can have Turbo: it comes with the sandbox. Choose Auto or Limited"
 ACTIVE = ("starting", "idle", "running", "stopping")
 SCOPES = ("global", "room", "agent")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
@@ -61,6 +62,7 @@ VERIFY_TIMEOUT = 900  # seconds for a run's checkout, setup and tests. shortcut:
 UNFINISHED = "('waiting', 'queued', 'running')"
 CANCELLED = ("cancelled", None)
 LONGEST = 12 * 60  # minutes that a task can keep an agent going: any number, but never none
+ROUND = 30  # seconds after which an agent with a task is looked at again, if nothing has called for it
 PERSISTENT = ("\n\n(Go on until this is done, without waiting for me. Commit before you end a turn{}. When nothing is left to do, "
               "when you need me, or when it cannot be done: say so, and end your turn without a new commit.)")
 REASONING_LIMITS = {"claim": 500, "why": 2000, "ask": 1000}
@@ -530,6 +532,10 @@ class Hub:
                                 f"was confirmed stopped' WHERE kind='spawned' AND state IN {ACTIVE}")
             self._attached = {row[0]: row[1] for row in self.db.execute(f"SELECT attach_token_hash, id FROM agents WHERE {IN_FORCE}")}
             self._settle_runs()
+            for agent_id in [n for n, choice in self.choices.items() if live and choice.get(TURBO)]:  # it is not only out of force: it does not come back by itself
+                self._keep_choice(agent_id, {k: v for k, v in self.choices[agent_id].items() if k != TURBO})
+                if a := self.db.execute("SELECT room_id, name FROM agents WHERE id=?", (agent_id,)).fetchone():
+                    self._system(a["room_id"], f"{a['name']} went back from Turbo to Auto, because the real programs are on. For them Turbo comes with the sandbox.")
             git.tidy(self.home)
         except BaseException:
             if self._closed is not None:  # a quarantine in here scheduled a close of what is released right now:
@@ -818,6 +824,8 @@ class Hub:
         `model` and `effort`: None leaves it to the program, which then decides itself how hard to think. `lead`: it may add others.
         """
         self._open()
+        if self.live and mode == TURBO:
+            raise HubError(NO_TURBO)
         choice = {k: v for k, v in (("model", model), ("effort", effort), ("lead", lead), (TURBO, mode == TURBO)) if v}
         mode = "workspace" if mode == TURBO else mode
         if not _choice(choice):
@@ -871,6 +879,8 @@ class Hub:
         a = self.agent(agent_id)
         if mode not in (*MODES, TURBO) or a["kind"] != "spawned":
             raise HubError(f"bad mode {mode!r} for {a['name']}")
+        if self.live and mode == TURBO:
+            raise HubError(NO_TURBO)
         own = "workspace" if mode == TURBO else mode
         if own != a["permission_mode"] and (agent_id in self.launches or not a["exit_confirmed"]):
             raise HubError(f"stop {a['name']} first: its program works with the access that it was started with")
@@ -1224,7 +1234,7 @@ class Hub:
         if kind == "state" and clean["state"] == "idle" and news and not current.offering:
             await self._kick(agent_id)
             if current.job:
-                self._background(self._go_on(current))
+                current.job["news"].set()
 
     def _reported(self, agent_id, kind, ref):
         """Whether the agent's events hold a record of this type with this ref. A read that fails is a no: report
@@ -1689,12 +1699,12 @@ class Hub:
             raise HubError(f"{a['name']} is not running; start it first")
         if launch.job or a["state"] != "idle":
             raise HubError(f"{a['name']} is still at work; wait until it is done, or interrupt it")
-        launch.job = job = {"tries": 0, "until": time.time() + minutes * 60}  # before git is asked: a second press finds it
+        launch.job = job = {"tries": 0, "failed": 0, "until": time.time() + minutes * 60, "news": asyncio.Event()}  # before git is asked: a second press finds it
         try:
             job["start"] = job["last"] = await git.head(self.home, project, a["branch"])
             if launch.job is not job or launch.halted:
                 raise HubError("the agent has been stopped or interrupted")
-            job["clock"] = self._background(self._time(launch, job["until"]))
+            job["clock"] = self._background(self._keep_on(launch, job))
             tested = ": Agent Room then tests that commit and tells you the result" if self._tests(a["room_id"]) else ""
             return await self.post(a["room_id"], None, [a["name"]], text + PERSISTENT.format(tested))
         except BaseException as e:
@@ -1706,59 +1716,82 @@ class Hub:
     def _tests(self, room_id):
         return self.db.execute("SELECT trim(test_command) FROM rooms WHERE id=?", (room_id,)).fetchone()[0]
 
-    async def _time(self, launch, until):
-        """By the clock on the wall: a timer of asyncio's stands still while a Mac sleeps."""
-        while (left := until - time.time()) > 0:
-            await asyncio.sleep(min(left, 30))
-        launch.job["clock"] = None  # else its end would cancel this very task
+    async def _keep_on(self, launch, job):
+        """What drives a task: after each turn it sees to what comes next, until the task is over or the time is up.
+
+        It also looks unasked: a program can refuse a turn, git or the disk can fail for a moment, and a timer of asyncio's stands
+        still while a Mac sleeps, so the time is that of the clock on the wall."""
+        while (left := job["until"] - time.time()) > 0:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(job["news"].wait(), min(left, ROUND))
+            job["news"].clear()
+            try:
+                await self._go_on(launch, job)
+                job["failed"] = 0
+            except Exception as e:
+                log.error("the task of agent %s: %s", launch.agent_id, scrub(repr(e)))
+                job["failed"] += 1
+                if job["failed"] == 3:
+                    self._job_over(launch, str(e) if isinstance(e, (HubError, git.GitError)) else f"Agent Room could not go on ({type(e).__name__})")
+            if launch.job is not job:
+                return
         self._job_over(launch, "the time is up")
         with suppress(HubError):  # the page shows an agent that did not stop
             await self.stop_agent(launch.agent_id, "the time for its task was up")
 
     def _job_over(self, launch, why=None):
+        """In memory first, because an end may not depend on the database."""
         job, launch.job = launch.job, None
-        if job and job.get("clock"):
-            job["clock"].cancel()
+        if job and (clock := job.get("clock")) and clock is not asyncio.current_task():
+            clock.cancel()
         if job and why:
-            a = self.agent(launch.agent_id)
-            self._best_effort("the end of a task", self._system, a["room_id"], f"{a['name']} no longer goes on by itself: {why}.")
+            self._best_effort("the end of a task", lambda: self._system(
+                (a := self.agent(launch.agent_id))["room_id"], f"{a['name']} no longer goes on by itself: {why}."))
 
-    async def _go_on(self, launch):
-        """After a turn: test what is new, ask once more for what is left, or end the task."""
-        a, job = self.agent(launch.agent_id), launch.job
+    async def _go_on(self, launch, job):
+        """Test what is new, ask once more for what is left, or end the task."""
+        a = self.agent(launch.agent_id)
 
         def later():  # it has its next turn already, or gets one with the result that is still to come
-            return (launch.job is not job or launch.halted or self.agent(a["id"])["state"] != "idle"
+            return (launch.job is not job or launch.halted or self.agent(a["id"])["state"] != "idle" or launch.delivery and not launch.delivery.done()
                     or any(run.launch is launch for run in self._runs.values()))
         if later():
             return
-        try:
-            head = await git.head(self.home, self._project(a["room_id"])[0], a["branch"])
-            if later():
-                return
-            if head != job["last"]:
-                job["last"], job["tries"] = head, 0
-            tests, new = self._tests(a["room_id"]), head != job["start"]
-            row = new and self.db.execute("SELECT state FROM test_runs WHERE requested_by_agent_id=? AND commit_sha=? ORDER BY id DESC",
-                                          (a["id"], head)).fetchone()
-            if tests and new and not row:
-                await self.verify(a["room_id"], "HEAD", a["id"])
-            elif row and row[0] == "passed":
-                self._job_over(launch, f"FINISHED, the tests pass on its commit {head[:12]}. What it has not committed was not tested")
-            elif job["tries"]:
-                self._job_over(launch, "it has nothing more to commit, and " + (
-                    "the tests do not pass" if row else "it committed nothing at all" if not new else "nothing was tested, because the room has no test command")
-                    + ". Read its last message")
-            else:  # it may only have stopped early
-                job["tries"] = 1
-                with self._tx():
-                    mid = self._system(a["room_id"], f"To {a['name']}: if anything is left to do, go on and commit it. If nothing is, if you need "
-                                                     "the human, or if it cannot be done, say so and end your turn without a new commit.")
-                    self._write("INSERT INTO deliveries(message_id, agent_id) VALUES (?,?)", (mid, a["id"]))
-                self._deliver_soon(a["id"])
-        except (HubError, git.GitError, OSError) as e:
-            if launch.job is job:
-                self._job_over(launch, str(e))
+        head = await git.head(self.home, self._project(a["room_id"])[0], a["branch"])
+        if later():
+            return
+        if head != job["last"]:
+            job["last"], job["tries"] = head, 0
+        tests, new = self._tests(a["room_id"]), head != job["start"]
+        row = new and self.db.execute(
+            "SELECT t.state FROM test_runs t JOIN rooms r ON r.id=t.room_id WHERE t.requested_by_agent_id=? AND t.commit_sha=? "
+            "AND t.command=r.test_command AND t.setup_command=r.setup_command ORDER BY t.id DESC", (a["id"], head)).fetchone()
+        if tests and new and not row:
+            await self.verify(a["room_id"], "HEAD", a["id"])
+        elif row and row[0] == "passed":
+            self._job_over(launch, f"FINISHED, the tests pass on its commit {head[:12]}. What it has not committed was not tested")
+        elif self._awaits(a):
+            pass
+        elif job["tries"]:
+            self._job_over(launch, "it did not take what it was told" if any(r["sender_kind"] != "agent" for r in self._queued(a["id"]))
+                           else "it has nothing more to commit, and " + (
+                "the tests do not pass" if row else "it committed nothing at all" if not new else "nothing was tested, because the room has no test command")
+                + ". Read its last message")
+        else:  # it may only have stopped early
+            with self._tx():
+                mid = self._system(a["room_id"], f"To {a['name']}: if anything is left to do, go on and commit it. If nothing is, if you need "
+                                                 "the human, or if it cannot be done, say so and end your turn without a new commit.")
+                self._write("INSERT INTO deliveries(message_id, agent_id) VALUES (?,?)", (mid, a["id"]))
+            job["tries"] = 1
+            self._deliver_soon(a["id"])
+
+    def _awaits(self, a):
+        """Whether another agent still owes it an answer, and is at work or about to be. The answer can only come as its next turn."""
+        last = "(SELECT coalesce(max(m.id), 0) FROM deliveries d JOIN messages m ON m.id=d.message_id WHERE d.agent_id=%s AND m.sender_agent_id=%s)"
+        return self.db.execute(
+            "SELECT 1 FROM agents o WHERE o.room_id=:room AND o.id<>:me AND (o.state='running' OR o.state='idle' AND EXISTS "
+            f"(SELECT 1 FROM deliveries WHERE agent_id=o.id AND state='queued')) AND {last % ('o.id', ':me')} > {last % (':me', 'o.id')}",
+            {"room": a["room_id"], "me": a["id"]}).fetchone()
 
     # ---- the human's own files and terminals (§9) ------------------------------------------
 

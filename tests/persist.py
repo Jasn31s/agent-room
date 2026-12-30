@@ -11,6 +11,7 @@ from unittest import mock
 from playwright.async_api import expect
 
 from agent_room import hub as hub_module
+from agent_room import verify
 from agent_room.hub import HubError
 
 from .m3_ui import UiCase
@@ -61,7 +62,7 @@ class Tasks(Repository, ServerCase):
         await asyncio.sleep(0.5)
         self.assertEqual((len(self.fakes["a"].turns), sum(s.startswith("a no longer") for s in self.said())), (turns, 1))
         self.assertFalse([launch for launch in self.hub.launches.values() if launch.job])
-        self.assertFalse([t for t in self.hub._bg if "_time" in repr(t)], "a time limit still runs")
+        self.assertFalse([t for t in self.hub._bg if "_keep_on" in repr(t)], "a time limit still runs")
         return turns
 
     # ---- how it goes on, and how it ends
@@ -113,13 +114,13 @@ class Tasks(Repository, ServerCase):
         async def forever(fake):
             await asyncio.sleep(60)
         await self.play(forever)
-        slept, real, sleep = [0], time.time, asyncio.sleep
+        slept, real = [0], time.time
         with (mock.patch.object(hub_module.time, "time", lambda: real() + slept[0]),  # as after a night with the lid closed
-              mock.patch.object(hub_module.asyncio, "sleep", lambda s: sleep(0.05 if s == 30 else s))):
+              mock.patch.object(hub_module, "ROUND", 0.05)):
             await self.hub.persist(self.a, "make it", 120)
             await until(lambda: self.state(self.a) == "running")
             slept[0] = 119 * 60
-            await sleep(0.3)
+            await asyncio.sleep(0.3)
             self.assertIsNone(self.ending())
             slept[0] = 121 * 60
             await until(lambda: self.state(self.a) == "stopped")
@@ -176,6 +177,74 @@ class Tasks(Repository, ServerCase):
         await self.over(PASSED)
         self.assertEqual([r[0] for r in self.q("SELECT d.state FROM deliveries d JOIN messages m ON m.id=d.message_id WHERE m.sender_agent_id=?", other)], ["queued"])
 
+    async def test_it_waits_for_an_answer_that_another_agent_owes_it(self):
+        """It can only wait by ending its turn. And one that is at work, but owes it nothing, holds nothing up."""
+        async def asks(fake):
+            await fake.call("send_message", to=["b"], text="which one?")
+            return "waiting"
+
+        async def thinks(fake, text):
+            await go.wait()
+            if "which one?" in text:
+                await fake.call("send_message", to=["a"], text="the second")
+        go = asyncio.Event()
+        self.behaviors["b"] = thinks
+        with mock.patch.object(hub_module, "ROUND", 0.1):
+            await self.play(asks, "touch done", None, budget=10)
+            await self.agent("b", provider="codex")
+            await self.hub.persist(self.a, "make it")
+            await until(lambda: self.fakes["b"].turns)
+            await asyncio.sleep(1)
+            self.assertEqual((self.ending(), len(self.fakes["a"].turns)), (None, 1))
+            go.set()
+            await self.over(PASSED)
+            go.clear()
+            await self.hub.post(self.room, None, ["b"], "something else")
+            await self.hub.persist(self.a, "and now this")
+            await until(lambda: sum(s.startswith("a no longer") for s in self.said()) == 2)
+
+    async def test_only_what_the_rooms_own_commands_say_counts(self):
+        await self.play("echo 1 > x", None, None, tests="fasle")
+        await self.hub.persist(self.a, "make it")
+        await until(lambda: self.runs() and self.runs()[0]["state"] == "failed")
+        self.hub.set_commands(self.room, "true")
+        await self.over(PASSED)  # the same commit
+
+    async def test_a_turn_that_is_refused_does_not_hang_it(self):
+        await self.play()
+        with mock.patch.object(hub_module, "ROUND", 0.1), mock.patch.object(self.fakes["a"], "send", side_effect=RuntimeError("no")):
+            await self.hub.persist(self.a, "make it")
+            await until(self.ending)
+        self.assertIn("it did not take what it was told", self.ending())
+        self.assertEqual(self.state(self.a), "idle")
+
+    async def test_git_may_fail_for_a_moment_but_not_for_good(self):
+        head, fails = verify.head, []
+
+        async def git(*args):
+            if fails and fails.pop():
+                raise TimeoutError
+            return await head(*args)
+        with mock.patch.object(hub_module, "ROUND", 0.1), mock.patch.object(verify, "head", git):
+            await self.play("echo 1 > x", "touch done", None)
+            await self.hub.persist(self.a, "make it")
+            fails += [True, True]
+            await self.over(PASSED)
+            await self.hub.persist(self.a, "once more")
+            fails += [True] * 5
+            await until(lambda: "Agent Room could not go on (TimeoutError)" in self.said()[-1])
+
+    async def test_its_end_needs_no_database(self):
+        async def forever(fake):
+            await asyncio.sleep(60)
+        await self.play(forever)
+        await self.hub.persist(self.a, "make it")
+        await until(lambda: self.state(self.a) == "running")
+        launch = self.hub.launches[self.a]
+        with mock.patch.object(self.hub, "agent", side_effect=OSError("the disk")), self.assertLogs("agent_room", "ERROR"):
+            self.hub._withdraw(launch, "agent stopped")
+        self.assertIsNone(launch.job)
+
     # ---- how it begins
 
     async def test_what_cannot_begin_leaves_nothing_behind(self):
@@ -220,6 +289,9 @@ class Page(UiCase):
             for text, wanted in (("make it", (a, "make it", 480)),  # and with that the choice is back at one answer
                                  ("make it", (["a"], "make it")),
                                  ("/persistent make it\nand test it", (a, "make it\nand test it", 120)),
+                                 ("/Persistent: make it", (a, "make it", 120)),
+                                 ("/a:review it", (["a"], "Use your skill a:review ($a:review) for this.\n\nit")),
+                                 (" /login shows nothing", (["a"], " /login shows nothing")),
                                  ("/review", (["a"], "Use your skill review ($review) for this.")),
                                  ("/review the last commit", (["a"], "Use your skill review ($review) for this.\n\nthe last commit")),
                                  ("/usr/bin is a folder", (["a"], "/usr/bin is a folder"))):
@@ -228,6 +300,21 @@ class Page(UiCase):
                     await box.press("Enter")
                     await expect(box).to_have_value("")
                     self.assertEqual(sent.pop(), wanted)
+            await self.fill(await self.open("New room"), Name="other", Project_directory=self.dir)
+            await self.press(self.page.locator("#new-room"), "Create room")
+            await expect(self.page.locator("#new-room")).to_be_hidden()
+            await expect(choice).to_have_value("")
+            demo = self.page.get_by_role("navigation", name="Rooms").get_by_role("button", name="demo")
+            await demo.click()
+            await expect(demo).to_have_attribute("aria-current", "true")
+            await box.fill("a draft")
+            await choice.select_option("480")
+            await self.page.get_by_role("navigation", name="Rooms").get_by_role("button", name="other").click()
+            await expect(choice).to_have_value("")
+            await demo.click()  # it belongs to the draft
+            await expect(box).to_have_value("a draft")
+            await expect(choice).to_have_value("480")
+            await choice.select_option("")
         await box.fill("/")
         await self.seen(self.page.locator("#keys"), "/persistent")
         await box.fill("/persistent")
@@ -237,9 +324,16 @@ class Page(UiCase):
     async def test_the_page_says_that_it_goes_on_and_that_it_has_ended(self):
         a = await self.launch("a", "codex")
         line, launch = self.agent_box("a"), self.hub.launches[a]
-        launch.job = {"tries": 0, "until": time.time() + 3600}
+        b = await self.launch("b", "codex")
+        self.hub.launches[b].job = {"until": time.time() + 3600, "clock": mock.Mock()}
+        launch.job = {"until": time.time() + 3600}
         self.hub._system(self.room, "so that the page looks again")
+        await self.seen(self.agent_box("b"), "Between two turns")
+        await self.seen(line, "Ready")  # it has not begun
+        launch.job["clock"] = mock.Mock()
+        run = self.hub._write("INSERT INTO test_runs(room_id, requested_by_agent_id, commit_sha, setup_command, command, state) VALUES (?,?,'c','','true','running')", (self.room, a))
         await self.seen(line, "Its work is being tested")
+        self.hub._write("UPDATE test_runs SET state='cancelled' WHERE id=?", (run.lastrowid,))
         self.hub._set_state(a, "running")
         await self.seen(line, "Until it's done, or ")
         await self.page.evaluate("document.hasFocus = () => false")  # the human is elsewhere
@@ -247,5 +341,7 @@ class Page(UiCase):
         self.hub._job_over(launch, "FINISHED")
         await expect(self.page).to_have_title("✓ Agent Room")
         await self.seen(line, "Ready")
+        self.hub._job_over(self.hub.launches[b], "FINISHED")
+        await expect(self.page).to_have_title("✓2 Agent Room")
         await self.page.evaluate("dispatchEvent(new Event('focus'))")
         await expect(self.page).to_have_title("Agent Room")

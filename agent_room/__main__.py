@@ -13,6 +13,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 from contextlib import suppress
 from pathlib import Path
 
@@ -30,10 +31,11 @@ def home():
 
 def path():
     """Where the human's own shell looks for programs. An app that is opened from Finder gets only the system's folders."""
-    with suppress(OSError, subprocess.TimeoutExpired):
-        done = subprocess.run([os.environ.get("SHELL") or "/bin/sh", "-ilc", r'printf "\0%s\0" "$PATH"'], stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True, timeout=5)
-        if len(said := done.stdout.split(b"\0")) == 3 and said[1]:
+    with suppress(OSError, subprocess.TimeoutExpired), tempfile.TemporaryFile() as out:  # not a pipe: what its files leave running would hold it open
+        subprocess.run([os.environ.get("SHELL") or "/bin/sh", "-ilc", r'printf "\0%s\0" "$PATH"'], stdin=subprocess.DEVNULL,
+                       stdout=out, stderr=subprocess.DEVNULL, start_new_session=True, timeout=5)
+        out.seek(0)
+        if len(said := out.read().split(b"\0")) == 3 and said[1]:
             return os.fsdecode(said[1])
     return os.environ.get("PATH", os.defpath)
 

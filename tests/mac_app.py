@@ -37,8 +37,11 @@ ADDRESS = re.compile(rb"http://127\.0\.0\.1:\d+/ui/\S+")
 FAILS_ONCE = """import runpy, sys
 from agent_room import hub
 close = hub.Hub.close
+async def again(self):
+    await close(self)
+    print("closed", file=sys.stderr)
 async def fails(self):
-    hub.Hub.close = close
+    hub.Hub.close = again
     raise hub.HubError("agent(s) ann did not confirm they stopped")
 hub.Hub.close = fails
 sys.argv = ["agent_room", "--app"]
@@ -101,7 +104,7 @@ class Hub(UiCase):
         await self.address(stdout)
         os.close(stdin), os.close(stdout)
         await asyncio.to_thread(program.wait, 20)
-        self.assertNotIn(b"Traceback", program.stderr.read())
+        self.assertEqual(program.stderr.read(), b"closed\n")
 
     async def test_it_does_not_start_if_it_cannot_notice_the_end(self):
         done = await asyncio.to_thread(subprocess.run, [sys.executable, "-m", "agent_room", "--app"], stdin=subprocess.DEVNULL, capture_output=True,
@@ -110,6 +113,7 @@ class Hub(UiCase):
 
     async def test_programs_are_found_where_the_humans_own_shell_finds_them(self):
         for shell, wanted in (("echo hello; exec /bin/sh -c 'PATH=/mine:$PATH; eval \"$1\"' sh \"$2\"", "/mine:/usr/bin:/bin"),
+                              ("sleep 8 & exec /bin/sh -c 'PATH=/mine:$PATH; eval \"$1\"' sh \"$2\"", "/mine:/usr/bin:/bin"),
                               ("exit 1", "/usr/bin:/bin"), ("sleep 60", "/usr/bin:/bin")):
             file = Path(self.dir) / "shell"
             file.write_text(f"#!/bin/sh\n{shell}\n")
@@ -199,8 +203,8 @@ class Window(unittest.IsolatedAsyncioTestCase):
         self.assertRegex((await self.shown()).url, "/#7$")
         crashed.cancel()
 
-    async def ends(self, how, status=0):
-        app, page = await self.begin()
+    async def ends(self, how, status=0, *more):
+        app, page = await self.begin(*more)
         await busy(page)
         await expect(page).to_have_title("(1) Agent Room")  # the number in the Dock
         now = processes()
@@ -221,6 +225,22 @@ class Window(unittest.IsolatedAsyncioTestCase):
             app.send_signal(signal.SIGTERM)
 
         self.assertEqual(await self.ends(quit_) & processes().keys(), set())
+
+    async def test_a_hub_that_hangs_ends_too_and_every_agent_with_it(self):
+        said, box = Path(self.user.parent, "said"), Path(self.user.parent, "box.js")
+        box.write_text(f"""const later = setTimeout; global.setTimeout = (run, ms) => later(run, Math.min(ms, 3000));
+            require("electron").dialog.showErrorBox = (title) => require("node:fs").appendFileSync({json.dumps(str(said))}, title + "\\n");""")
+
+        async def hang(app, page):
+            now = processes()
+            for n in family({app.pid}, now):
+                if now[n].parent == app.pid and now[n].name.startswith("python"):
+                    os.kill(n, signal.SIGSTOP)
+            app.send_signal(signal.SIGTERM)
+
+        rest = await self.ends(hang, 0, "-r", str(box))
+        await until(lambda: not rest & processes().keys())
+        self.assertEqual(said.read_text(), "Agent Room has stopped\n")
 
     async def test_it_asks_before_text_that_is_not_saved_is_lost(self):
         """In the place of the box is a program that notes the question and presses Cancel twice, and then the other button."""

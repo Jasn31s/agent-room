@@ -125,7 +125,6 @@ run/<agent-id>/          per-launch MCP config file; contains no secret
 git/<project>/           the hub's view of a project: its commits and branches, under a config no agent can write (§10.1)
 verify/                  the one run of the verifier that is going on, in a new folder; deleted before and after each (§10.1)
 new/                     where a new worktree is filled before it is moved to its place; emptied at each start of the hub (§11)
-logs/
 ```
 
 Agents' worktrees are beside it, in `~/.agent-room-worktrees/<room>/<agent>/`, because the home is closed to them (§9).
@@ -187,7 +186,10 @@ it itself, for every adapter and on macOS as on Linux (`adapters/process.py`):
 - **One without a parent has to work in the agent's folder.** A process that has already detached itself when the hub first sees it
   (`setsid x &`, a daemon) does not show who started it. It counts if it is newer than the CLI and works in the agent's own worktree,
   also if nobody was asked about it. In a room without git the folder is shared: there it counts only in the first second after an
-  allow, and then for each agent that was allowed a command in that second. The hub ends nothing else on the computer.
+  allow, and then for each agent that was allowed a command in that second. With it goes what it has
+  started, and the rest of its group or session if the first process of that has ended, wherever that works: so also what the human
+  leaves running from a closed tab of a terminal, or a `tmux` server, if it was started in that worktree while the agent ran. The hub
+  ends nothing else on the computer.
 - **It ends them for certain.** They are all made to stand still, then killed, and the hub looks again until none is left. After a
   stop, and if the CLI has exited, that is all that the CLI had started. After an interrupt that it survives, it is the commands that
   were allowed and what has detached itself in the agent's worktree. The others Codex ends itself, and has to confirm that (§3.2).
@@ -1029,7 +1031,9 @@ nothing; its row stays, because recorded decisions name it (`rule:<id>`). At the
 prompt per command. It is safe to offer only because each agent has its own worktree (§11).
 
 **Turbo** is `workspace`, and the hub answers what is left to ask. No CLI is started with weaker settings, so all of this section still holds, and
-every answer is on record as `turbo` and has its line in the conversation. The human chooses it for an agent, when they add it or later on the
+every answer is on record as `turbo` and has its line in the conversation. **Only simulated agents can have it**, until there is a sandbox that holds
+such an agent in (V2_PLAN.md, the two fences). A hub that was started with `--live` refuses it, whoever asks, and when it starts, each agent that has it
+goes back to `workspace` for good, with a line in its room. The human chooses it for an agent, when they add it or later on the
 page (`choices`, §7). No agent can: a lead that has it passes it on, and no other. What it does not answer:
 
 - What the hub denies to every agent, and what a rule of the human's denies, is denied.
@@ -1039,7 +1043,7 @@ page (`choices`, §7). No agent can: a lead that has it passes it on, and no oth
 
 A yes takes a command out of the sandbox, with all of the human's rights, and those words are only words: a script, or a program that the agent
 wrote, gets past them. An agent can also be talked into something by what it reads. Turbo is therefore for a project and a macOS account in
-which the human can bear to lose something, and its text on the page says that one can slip through. The agent is also told to leave these
+which the human can bear to lose something, its text on the page says that one can slip through, and the real programs cannot have it yet. The agent is also told to leave these
 things to the human, which is a request and not a control.
 
 **Verifying native enforcement, failing closed.** The broker only sees what a CLI chooses to ask.
@@ -1219,9 +1223,9 @@ cannot be framed, loads nothing from outside the hub, and sets agent text as tex
 
 The Mac app (§11) signs its window in the same way and is given nothing more. It is the program that started the hub, so it reads the
 address from a pipe that nobody else has. Its window keeps the cookie and the secret in memory, and refuses three things that Electron
-would allow a page: other addresses, new windows and permissions. The page can still move and close its own window, and closing it ends
-the agents. The page has no other way to the app, and the app has none to answer a request: a click on a notification only shows the
-window. A notification says that an agent waits, and not for what, because it can be read on a locked screen.
+would allow a page: other addresses, new windows and permissions. The page can still move, resize and close its own window, and closing it
+ends the agents. Its title sets the number in the Dock and brings the notifications (§11). The app has no way to answer a request: a click on a
+notification only shows the window. A notification says that an agent waits, and not for what, because it can be read on a locked screen.
 
 **The human's own files and terminals.** The page can list, read and save the files of a room's project, and open terminals in its
 folder: the human's login shell, in a pty that the hub holds. No agent has a way to either. Each action passes the same checks as every
@@ -1327,9 +1331,10 @@ through its own open descriptor, or, if nobody can read it, by its name without 
 itself whether it is in the folder that is its agent's, before the CLI runs. `shortcut: the CLI is also told that path, and what it does with it later is its own affair.`
 
 **Getting a project** (`Hub.get_project`) is the one time that the hub itself goes online, and only the page can ask for it. It runs `git clone` on the address
-of a public project, over https and nothing else, and with every credential helper switched off, so it uses no login. An address with a name or a password
-in it is refused. The project is new then and no agent has been in it, so this git reads the human's own settings. It is made in the home and
-moved to `~/Agent-Room/<owner>/<project>` when it is whole.
+of a public project, over https and nothing else. An address with a name or a password in it is refused. This git gets a `HOME` that is empty and reads
+no settings of the human's or the system's: a login can be in many of them, and a filter in them (Git LFS) could connect to where the project says. It is
+made in the home and moved to `~/Agent-Room/<host>+<owner>+<project>` when it is whole. No project lies in the folder of another one, which could
+bring a link in its place and so decide where the next one goes.
 
 The hub's git gets nothing of the hub's environment but `PATH` and `HOME`, and at most 4 seconds for a call that takes
 none, because a named pipe in the project's `.git` would hold it up for ever. The price: a filter or a line-ending
@@ -1338,15 +1343,16 @@ is. A project that uses SHA-256 is refused, and so is a partial clone that lacks
 
 **A task that an agent is kept going on** (`Hub.persist`) is a loop around these runs. Only the page can begin one: no MCP tool does. It is for one idle
 agent that can write, in a git project, and lives in memory, on the agent's launch: it ends with that launch, and a restart of the hub does not bring it
-back. When the agent goes idle, has nothing queued and no run open, the hub looks at the commit its worktree is on:
+back. When the agent has gone idle, has no run open and gets no turn already, the hub looks at the commit its worktree is on. It also looks every 30 seconds,
+because a program can refuse a turn. A look that fails (git took too long, the disk is full) is tried again, and ends the task the third time in a row:
 
 | Its last commit | What the hub does |
 |---|---|
-| new, and not tested | asks for a run, as the agent could. The same approval is needed, and the result starts the next turn |
+| new, and not tested with the room's present commands | asks for a run, as the agent could. The same approval is needed, and the result starts the next turn |
 | new, in a room without a test command | asks the agent once whether anything is left |
 | `passed` | ends the task: finished |
 | anything else, for the first time | asks the agent once whether anything is left |
-| the same again | ends the task, and says whether the tests failed or nothing was tested |
+| the same again | ends the task, and says whether the tests failed or nothing was tested. Not while another agent of the room still owes this one an answer and is at work |
 
 It also ends when a run is `denied`, `cancelled`, `interrupted` or an `error`, with a stop or an interrupt, and after the time that the human chose (at most
 12 hours), which stops the agent even in the middle of a turn. That time goes by the clock on the wall: a sleeping Mac does not add to it. What the agent
@@ -1371,7 +1377,7 @@ tiers 1 and 2 exercise production code only.
 **What runs today.** Twenty-one suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
 and one test that starts the real Claude Code and Codex, offline and with made-up logins:
 
-| Command (after `uv run --locked python -m`) | What it is |
+| Command (after `uv run --locked python -m`, and with `--group ui` if it needs a browser) | What it is |
 |---|---|
 | `unittest discover -s tests -t .` | the baseline: tiers 0 and 2 |
 | `unittest tests.audit_m1` | the independent audit's 42 invariants, kept exactly as written |
@@ -1396,7 +1402,7 @@ and one test that starts the real Claude Code and Codex, offline and with made-u
 | `unittest tests.persist` | a task that an agent is kept going on (§10.1), and the choice for it on the page |
 | `unittest tests.projects` | getting a public project from its address (§10.1), and the form that asks for it |
 | `unittest tests.team` | several agents at once, their model and thinking level, a lead that adds agents (§8), and Turbo (§9) |
-| `tests.mac_app_packed` | the finished app from its `.dmg`, used through macOS's accessibility. On a Mac only; the workflow `mac-app.yml` runs it on one of GitHub's |
+| `tests.mac_app_packed` | the finished app from its `.dmg`, used through macOS's accessibility. On a Mac only; the workflow `mac-app.yml` runs it on two of GitHub's, with macOS 26 and 15 |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |
 | `tests.remediation_mutations` | one mutation per correction and per M2 rule, against the thirteen M1 and M2 suites |

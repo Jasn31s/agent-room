@@ -38,7 +38,7 @@ LOOK = 4  # seconds for a git call that takes none: an agent can put a named pip
 WRITE = 300  # seconds for writing the files of a new worktree
 CLONE = 1800  # seconds for getting a project
 ADDRESS = re.compile(r"(?:https://)?(?:www\.)?([a-z0-9][a-z0-9.-]*\.[a-z]{2,})/([^?#]+)(?:[?#].*)?", re.I)  # and so no name or password in it
-ONLINE = ("-c", "credential.helper=", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always")  # without a login, also without one that git keeps
+ONLINE = ("-c", "credential.helper=", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always")
 PROXY = tuple(name for word in ("https_proxy", "all_proxy", "no_proxy") for name in (word, word.upper())) + ("SSL_CERT_FILE", "GIT_SSL_CAINFO")
 SHA = re.compile("[0-9a-f]{40}")
 FOLDERS = ("verify", "new")  # in the home: the one for runs, and the one where worktrees are made. Whatever is in them is deleted
@@ -54,11 +54,12 @@ ENTRY = ("HEAD", "commondir", "gitdir", "index")  # what a repository keeps abou
 OUTPUT = 4000          # characters of a run's output that are kept
 RAW, EDGE = 1 << 16, 1 << 14  # bytes held while it runs, and how much of their beginning may be half a secret
 # The command runs in a session of its own, with no stdin. A watcher beside it reads a pipe that only the hub holds
-# open. When that closes, however the hub ended, the watcher kills the whole session, and at least its group if that fails.
+# open. When that closes, however the hub ended, the watcher kills the whole session, and at least its group if that fails: a trap, because
+# the old bash of a Mac stops there if it cannot start one more process.
 # It is a grandchild: a test program that waits for all its children would wait for the watcher too. And it ignores the hang-up
 # that a terminal sends when the hub that held it has gone (terminal.py): the watcher shares the group of the shell.
 KILLER = shlex.join((sys.executable, "-I", session.__file__))
-WATCHED = f'exec 3<&0; ( (trap "" HUP; exec >/dev/null 2>&1; cat <&3; {KILLER} $$; kill -KILL 0) & ); exec 3<&- </dev/null; exec "$@"'
+WATCHED = f'exec 3<&0; ( (trap "" HUP; exec >/dev/null 2>&1; cat <&3; trap "kill -KILL 0" EXIT; {KILLER} $$) & ); exec 3<&- </dev/null; exec "$@"'
 
 
 class GitError(Exception):
@@ -155,7 +156,8 @@ async def _git(*args, cwd, limit=LOOK, check=True, **env):
         raise TimeoutError
     if code and check:
         name = next(arg for arg in args if not arg.startswith("-") and "=" not in arg)
-        raise GitError(f"git {name} failed: {(text.splitlines() or ['no output'])[-1][:200]}")
+        lines = text.splitlines() or ["no output"]  # after the reason there can be advice
+        raise GitError(f"git {name} failed: {next((line for line in reversed(lines) if line.startswith(('fatal:', 'error:'))), lines[-1])[:200]}")
     return None if code else text
 
 
@@ -306,24 +308,34 @@ async def head(home, project, branch):
 
 
 async def clone(home, address, into):
-    """Get a public project from GitHub, GitLab or the like, with all of its history. Returns its new folder, <into>/<owner>/<project>."""
+    """Get a public project from GitHub, GitLab or the like, with all of its history. Returns its new folder, <into>/<host>+<owner>+<project>: none lies in
+    another one, which could have brought a link in its place.
+
+    Without the human's own settings of git, ssh and the like: there a login can be in many places, and programs that git would start.
+    """
     host, parts = (found[1].lower(), found[2].split("/-/")[0].strip("/").split("/")) if (found := ADDRESS.fullmatch(address.strip())) else ("", [])
     if host == "github.com":
         del parts[2:]  # of a file or a branch in it
     if parts:
         parts[-1] = parts[-1].removesuffix(".git")
-    if len(parts) < 2 or not all(re.fullmatch(r"\w[\w.-]*", part, re.A) for part in parts):
+    if len(parts) < 2 or not all(re.fullmatch(r"\.?\w[\w.-]*", part, re.A) and part.lower() != ".git" for part in parts):
         raise GitError("that is no address of a project, like https://github.com/owner/project")
-    folder = os.path.join(into, *parts)
+    folder = os.path.join(into, "+".join((host, *parts)))
+    there = GitError(f"you have that project already. To use it as it is there, enter its folder: {folder}")
     if os.path.lexists(folder):
-        raise GitError(f"you have that project already. To use it as it is there, enter its folder: {folder}")
+        raise there
     os.close(_open(home, "new", make=True))  # what a hub that was killed leaves there is deleted when the next one starts
     new = tempfile.mkdtemp(dir=Path(home) / "new")
     try:
-        await _git(*ONLINE, "clone", "-q", "--", f"https://{host}/{'/'.join(parts)}", f"{new}/it", cwd=new, limit=CLONE,
+        await _git(*ONLINE, "clone", "-q", "--", f"https://{host}/{'/'.join(parts)}", f"{new}/it", cwd=new, limit=CLONE, HOME=new, GIT_CONFIG_NOSYSTEM="1",
                    **{name: os.environ[name] for name in PROXY if name in os.environ})
-        os.makedirs(os.path.dirname(folder), exist_ok=True)
-        os.rename(f"{new}/it", folder)  # shortcut: the home and the human's own folder must be on one disk
+        os.makedirs(into, exist_ok=True)
+        try:
+            os.rename(f"{new}/it", folder)  # shortcut: the home and the human's own folder must be on one disk
+        except OSError:
+            if os.path.lexists(folder):  # it was asked for twice
+                raise there from None
+            raise
     except TimeoutError:
         raise GitError(f"it was not here after {CLONE // 60} minutes") from None
     except GitError as e:

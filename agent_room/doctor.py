@@ -12,6 +12,7 @@ import select
 import signal
 import subprocess
 import tempfile
+import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -35,7 +36,7 @@ PACKED = {"claude": "bb345530426aaeb2bf1b40647c33735f4f14af0ba16f0ff03e4e618aa07
           "codex": "d1aceda1320d5ef95be559d97745e5d3c9034989377f0840efa3bd6b3c5c0e94"}
 FOR_THE_APP = [["doctor", "--json"], ["install", "claude"], ["install", "codex"],
                ["sign-in", "claude", "plan"], ["sign-in", "claude", "key"], ["sign-in", "codex", "plan"]]
-PLAN = re.compile(rb'"authMethod":\s*"(claude\.ai|oauth_token)"|Logged in using ChatGPT')
+PLAN = re.compile(rb'"authMethod":\s*"claude\.ai"|Logged in using ChatGPT')
 KEYRING = 'cli_auth_credentials_store = "keyring"'  # else Codex keeps its login in a plain file, which Claude could read
 TIMEOUT = 60  # seconds: with some logins Claude took 33 for its first answer
 
@@ -46,7 +47,20 @@ def administrator() -> bool:
     return me.pw_uid == 0 or 80 in os.getgrouplist(me.pw_name, me.pw_gid)
 
 
-def _look(home, provider):
+def _ask(command, **how):
+    """What it answers: its exit status and all that it prints. The human can end the program itself in their terminal."""
+    done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=TIMEOUT, **how)
+    return done.returncode, done.stdout + done.stderr
+
+
+def _ask_for_the_app(command, **how):
+    with tempfile.TemporaryFile() as said:
+        code = _run(command, TIMEOUT, stdout=said, stderr=said, **how)
+        said.seek(0)
+        return code, said.read()
+
+
+def _look(home, provider, ask=_ask):
     """(its state in one word, what was found, the command that repairs it or None). What a program answers stays in here: it can
     hold part of a key."""
     _, package, status, login = CHECKS[provider]
@@ -60,16 +74,15 @@ def _look(home, provider):
                 f"mkdir -p {into} && curl -fL {package} | tar -xz --strip-components 1 -C {into}")
     start = f"{CONFIG_VARS[provider]}={quote(str(folder))} {quote(str(program))}"
     try:
-        done = subprocess.run([program, *status.split()], cwd=folder, env=real_env(provider, str(folder)), stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=TIMEOUT)
+        code, said = ask([program, *status.split()], cwd=folder, env=real_env(provider, str(folder)))
     except (OSError, subprocess.TimeoutExpired):
-        done = None
-    if done is None or done.returncode not in (0, 1):
+        code = None
+    if code not in (0, 1):
         return "silent", "It is installed, but it does not say whether it is logged in. Its own words:", f"{start} {status}"
-    if done.returncode:
+    if code:
         first = f"echo {quote(KEYRING)} > {quote(str(folder / 'config.toml'))} && " if provider == "codex" and not (folder / "config.toml").exists() else ""
         return "out", "It is installed, but not logged in.", f"{first}{start} {login}"
-    if PLAN.search(done.stdout + done.stderr):
+    if PLAN.search(said):
         return "plan", "It is installed, and logged in with your plan.", None
     return "paid", "It is installed and logged in, but not with a plan that doctor knows: each call may cost money.", None
 
@@ -97,7 +110,7 @@ def for_the_app(home: Path, what, provider, how="plan") -> str:
             return json.dumps({"refused": ADMINISTRATOR})
         _private_home(home)
         with ThreadPoolExecutor() as pool:
-            found = pool.map(partial(_look, home), PROGRAMS)
+            found = list(pool.map(partial(_look, home, ask=_ask_for_the_app), PROGRAMS))
         return json.dumps({p: {"name": CHECKS[p][0], "state": state, "said": said.removesuffix(" Its own words:")}
                            for p, (state, said, _) in zip(PROGRAMS, found, strict=True)})
     if administrator():
@@ -110,11 +123,14 @@ def for_the_app(home: Path, what, provider, how="plan") -> str:
     return ""
 
 
-def _run(command, **how) -> int:
+def _run(command, timeout=None, **how) -> int:
     """Its exit status. If this program's own input ends first, it is ended: the app has gone, or its human has pressed Cancel."""
-    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, **how)
+    process = subprocess.Popen(command, start_new_session=True, **{"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, **how})
+    until = timeout and time.monotonic() + timeout
     try:
         while process.poll() is None:
+            if until and time.monotonic() > until:
+                raise subprocess.TimeoutExpired(command, timeout)
             if select.select([0], [], [], 0.2)[0] and not os.read(0, 4096):
                 raise SystemExit("Cancelled.")
         return process.returncode

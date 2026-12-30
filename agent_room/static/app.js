@@ -197,7 +197,7 @@ const MODE = {  // in a few words, and in full
   "read-only": ["can't edit files", "Can't edit files, but a command you allow can still change them. Asks before any command that could change something. Reads this project without asking. Codex can also read your files outside it without asking."],
   "strict": ["asks before changes", "Asks before anything that could change something. Reads this project without asking. Codex can also read your files outside it without asking."],
   "workspace": ["edits files in this project", "Edits files and runs commands in this project without asking. Asks before it changes your files outside the project, and before a command goes online. Can read your files outside the project without asking."],
-  "turbo": ["decides by itself", "Works without asking you, also online and outside this project, with your rights on this Mac. Still asks before it spends money, publishes, deletes, or uses a login, your connected services or an administrator's rights. Agent Room knows these by their words, so one can slip through."],
+  "turbo": ["decides by itself", "Works without asking you, also online and outside this project, with your rights on this Mac. Still asks before it spends money, publishes, deletes, or uses a login, your connected services or an administrator's rights. Agent Room knows these by their words, so one can slip through. Only for simulated agents: for the real AIs it comes with the sandbox."],
 };
 const MODELS = {  // what the dialog offers besides the program's own choice. shortcut: written down here; ask the programs when a list goes out of date
   claude: { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" },
@@ -221,10 +221,10 @@ const here = () => state.rooms.find((r) => r.id === state.room);
 
 function render(next) {
   const moved = next.room !== state?.room;
-  if (state && moved) drafts.set(state.room, $("text").value);
+  if (state && moved) drafts.set(state.room, [$("text").value, $("until").value]);
   state = next;
   if (moved) {
-    $("text").value = drafts.get(state.room) ?? "";
+    [$("text").value, $("until").value] = drafts.get(state.room) ?? ["", ""];
     following = true;
     was = "";
   }
@@ -232,6 +232,9 @@ function render(next) {
   if (state.live) {
     put($("simulated"), "The real Claude Code and Codex are on. They use the login you gave them. With an API key every call costs money.");
     put($("binary-help"), "Leave this and the settings directory empty to use the program and login that doctor checks.");
+    const turbo = $("modes").querySelector("[value=turbo]");
+    turbo.disabled = true;  // the hub refuses it
+    put(turbo.parentElement.querySelector("span"), "Comes with the sandbox. With the real AIs on, no agent can have it yet.");
   }
   renderLook();
   renderCards(state.requests.filter((r) => r.waiting));
@@ -300,7 +303,8 @@ function stateOf(a) {
   if (a.kind === "attached") return a.state === "attached" ? ["idle", "Attached", ATTACHED] : ["off", "Cut off", `${a.reason ?? ""} (${ATTACHED})`];
   return {
     starting: ["work", "Starting", "Starting up"],
-    idle: a.until ? ["work", "Working", "Its work is being tested"] : ["idle", "Idle", "Ready"],
+    idle: a.until ? ["work", "Working", state.runs.some((r) => r.agent === a.name && UNFINISHED.includes(r.state)) ? "Its work is being tested" : "Between two turns"]
+      : ["idle", "Idle", "Ready"],
     running: ["work", "Working", a.until ? `Until it's done, or ${clock(new Date(a.until * 1000))}` : "On it"],
     stopping: ["work", "Stopping", a.reason ?? "Shutting down"],
     refused: ["off", "Refused", a.reason ?? ""],
@@ -334,7 +338,7 @@ function makeAgent(a) {
         confirm: on("confirm_stopped", "Confirm it exited") };
   const row = h("button", { type: "button", className: "row", onclick: () => { opened = opened === a.id ? null : a.id; renderAgents(); } },
     face(a.seat), h("span", {}, h("span", { className: "top" }, h("span", {}, a.name), h("span", { className: "state" })), h("span", { className: "second" }, h("span", { className: "on" }, PROVIDER[a.provider]), " ", h("span", { className: "doing" }))));
-  const access = a.kind !== "attached" && h("select", { ariaLabel: `Access of ${a.name}` }, ...[...$("modes").querySelectorAll("label")].map((el) => h("option", { value: el.firstElementChild.value }, el.querySelector("b").textContent)));
+  const access = a.kind !== "attached" && h("select", { ariaLabel: `Access of ${a.name}` }, ...[...$("modes").querySelectorAll("label")].map((el) => h("option", { value: el.firstElementChild.value, disabled: el.firstElementChild.disabled }, `${el.querySelector("b").textContent}${el.firstElementChild.disabled ? " (with the sandbox)" : ""}`)));
   if (access) access.onchange = async () => {
     if (!await act("set_mode", { agent_id: a.id, mode: access.value }, error)) access.value = access.dataset.now;
   };
@@ -473,27 +477,37 @@ const THEN = {
   },
   verify: ({ run }) => { begun = run; renderTests(); },
 };
+const freeze = (form, on) => { for (const el of form.querySelectorAll("label, #choose")) el.inert = on; };
 for (const form of document.querySelectorAll("form[data-action]")) {
   form.onsubmit = async (event) => {
     event.preventDefault();
     if (form.busy) return;
-    form.busy = true;
-    const action = form.dataset.action, error = form.querySelector(".error"), where = form.elements.project_path;
-    if (where && !where.value.startsWith("/")) {  // an address
-      const go = form.querySelector(".solid"), said = go.textContent;
-      put(go, "Getting the project…");
-      const got = await act("get_project", { address: where.value }, error);
-      put(go, said);
-      if (got) where.value = got.result;
+    const mine = form.busy = {};
+    const action = form.dataset.action, error = form.querySelector(".error"), given = Object.fromEntries(new FormData(form));
+    if (given.project_path && !given.project_path.startsWith("/")) {  // an address: this can take minutes
+      put(form.querySelector(".solid"), "Getting the project…");
+      freeze(form, true);
+      const got = await act("get_project", { address: given.project_path }, error);
+      if (form.busy !== mine) return put(error, "");  // Cancel was pressed meanwhile. The project stays where it is
+      freeze(form, false);
+      put(form.querySelector(".solid"), "Create room");
+      if (!got) { form.busy = false; return; }
+      given.project_path = form.elements.project_path.value = got.result;
     }
-    const given = Object.fromEntries(new FormData(form));
-    const answer = (!where || where.value.startsWith("/")) && await act(action, GIVEN[action](given), error);
+    const answer = await act(action, GIVEN[action](given), error);
     form.busy = false;
     if (!answer) return refresh();  // refused: what was typed stays, and the page shows how things are by now
     if (action !== "verify") form.reset();  // that one often tests the same branch again
     THEN[action]?.(answer.result, given);
   };
 }
+
+$("new-room").addEventListener("close", () => {
+  const form = $("new-room").querySelector("form");
+  form.busy = false;
+  freeze(form, false);
+  put(form.querySelector(".solid"), "Create room");
+});
 
 // In the Mac app a folder can be chosen. The app hears of the wish by this address, opens no window for it, and puts the folder into the page's own.
 $("choose").hidden = !navigator.userAgent.includes("Electron");
@@ -758,7 +772,7 @@ function renderSend() {
   $("text").placeholder = !state.agents.length ? "Add an agent first" : !to.length ? "Pick who this is for"
     : `Message ${to.length > 1 && to.length === state.agents.length ? "everyone" : list(to)}`;
   $("send").disabled = !to.length || !$("text").value.trim();
-  put($("keys"), $("text").value.startsWith("/") ? "/persistent: until it's done. /name: with your skill of that name" : "Enter sends, ⌘ Enter queues");
+  put($("keys"), $("text").value.startsWith("/") ? "/persistent goes on until it's done, /name uses your skill of that name" : "Enter sends, ⌘ Enter queues");
 }
 
 $("resume").onclick = () => act("resume_room", { room_id: state.room }, $("composer").querySelector(".error"));
@@ -775,8 +789,8 @@ $("composer").onsubmit = async (event) => {
   event.preventDefault();
   const form = event.target, box = $("text"), text = box.value, sentFrom = state.room, to = recipients(), error = form.querySelector(".error");
   if (form.busy || !text.trim() || !to.length) return;
-  const [, command, rest = ""] = /^\/([a-z][\w:-]*)(?:\s+([^]*))?$/i.exec(text.trim()) ?? [], goes = command === "persistent";
-  const minutes = Number($("until").value) || (goes ? 120 : 0);
+  const [, command, rest = ""] = /^\/([a-z][\w-]*(?::[\w-]+)*):?(?:\s+([^]*))?$/i.exec(text.trimEnd()) ?? [], goes = command?.toLowerCase() === "persistent";
+  const until = $("until").value, minutes = Number(until) || (goes ? 120 : 0);
   const words = goes ? rest : command ? `Use your skill ${command} ($${command}) for this.\n\n${rest}`.trim() : text;  // Claude Code finds it by the name, Codex by the $
   if (minutes && to.length > 1) return put(error, "Only one agent at a time can go on until it's done. Pick which one.");
   form.busy = true;
@@ -784,9 +798,9 @@ $("composer").onsubmit = async (event) => {
     : act("post", { room_id: sentFrom, to, text: words, later }, error));
   form.busy = false;
   if (!sent) return;
-  $("until").value = "";
-  if (state.room !== sentFrom) drafts.delete(sentFrom);
-  else if (box.value === text) {  // else more was typed meanwhile
+  if (state.room !== sentFrom) return void drafts.delete(sentFrom);
+  if ($("until").value === until) $("until").value = "";
+  if (box.value === text) {  // else more was typed meanwhile
     if (document.activeElement === $("send")) box.focus();  // it is about to be off
     box.value = "";
     renderSend();
@@ -930,13 +944,13 @@ function askFirst(event) {
   if (mouse) mouse.on = undefined;
 }
 
-let going = [], ended = false;  // the agents that go on until they are done, in every room, and whether one of them ended while the human was elsewhere
-onfocus = () => { if (ended) { ended = false; entitle(); } };
+let going = [], ended = 0;  // the agents that go on until they are done, in every room, and how many of them have ended while the human was elsewhere
+onfocus = () => { if (ended) { ended = 0; entitle(); } };
 function entitle() {  // the Mac app goes by it: the number is in the Dock, a ✓ is a task that has ended, and it asks before a file that is not saved is lost
   const n = state.requests.filter((r) => r.waiting).length;
-  if (going.some((id) => !state.tasks.includes(id)) && !document.hasFocus()) ended = true;
+  if (!document.hasFocus()) ended += going.filter((id) => !state.tasks.includes(id)).length;
   going = state.tasks;
-  document.title = `${n ? `(${n}) ` : ""}${unsaved ? "● " : ""}${ended ? "✓ " : ""}Agent Room`;
+  document.title = `${n ? `(${n}) ` : ""}${unsaved ? "● " : ""}${ended ? `✓${ended > 1 ? ended : ""} ` : ""}Agent Room`;
   onbeforeunload = unsaved ? askFirst : null;  // only then: a page that hangs could not be closed with it
 }
 

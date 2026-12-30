@@ -3116,6 +3116,7 @@ class Redesign(UiCase):
         await expect(seats.get_by_role("button", name="Claude Code")).to_be_disabled()  # it is in the room
         await self.control("claude", "Stop")
         await self.seen(seats.get_by_role("button", name="Claude Code"), "Click to wake up")
+        await self.agent_box("claude").locator("[aria-expanded]").click()  # what it can do is over the others in one of the looks
         await seats.get_by_role("button", name="Codex").click()  # its CLI has no script: the refusal is said here
         await expect(seats.get_by_role("alert")).to_contain_text(re.compile("agent codex (failed to start|was halted while starting)"))
         await self.write("Hello.", "claude")

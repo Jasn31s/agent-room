@@ -69,13 +69,16 @@ others stop the agent first.
 
 - **Read only** and **Limited** ask before anything that could change something.
 - **Auto** works in the project without asking, and asks before it goes online or changes something elsewhere.
-- **Turbo** asks only before it spends money, publishes, deletes outside the project, or uses a login, another machine, a connected service or an
+- **Turbo** is for simulated agents only, for now. With the real AIs on you can't choose it, and an agent that has it goes back to Auto: for them it
+  comes with the sandbox. It asks only before it spends money, publishes, deletes outside the project, or uses a login, another machine, a connected service or an
   administrator's rights. Agent Room knows these by their words, so a script can get past it. Use it where you could bear to lose something: in a
   project that is also on GitHub, and best in a macOS account of its own.
 
 **A project from GitHub.** In New room you can choose a folder, or paste the address of a public project on GitHub, GitLab or the like. Agent Room then gets
-it, with all of its history, into `Agent-Room` in your home folder. It uses no login for that. A private project you can get with
-[GitHub Desktop](https://desktop.github.com), and then choose its folder. Agent Room sends nothing to GitHub yet: you do, with GitHub Desktop or in the terminal
+it, with all of its history, and puts it into `Agent-Room` in your home folder, as `github.com+owner+project`. If you press Cancel meanwhile, it comes
+all the same, and no room is made. Agent Room uses no login for that, and none of your git settings: large files that are kept with Git LFS stay
+small placeholders until you run `git lfs pull` in that folder. A private project you can get with [GitHub Desktop](https://desktop.github.com),
+and then choose its folder. Agent Room sends nothing to GitHub yet: you do, with GitHub Desktop or in the terminal
 of the Developer look.
 
 **Until it's done.** Beside Send you can choose that an agent goes on by itself, for 30 minutes, 2 hours or 8 hours at most. `/persistent` in front of a
@@ -152,7 +155,8 @@ And `additionalDirectories` opens those folders for writing in `workspace`.
 
 Claude asks before every web address and, in `workspace`, before every commit.
 
-**Stop and Interrupt also end the commands that the agent has started,** a test server too. If one may still be running, the page says
+**Stop and Interrupt also end the commands that the agent has started,** a test server too. So don't leave programs of your own running in an
+agent's folder while it works: they can end with it, and a `tmux` that you have started there too. If one may still be running, the page says
 which one, and that stays in the room. Some they can miss, and then the page says nothing. End those yourself:
 
 - A program in the background that works outside the agent's folder, for example after `cd /tmp && server &`.
