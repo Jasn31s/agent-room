@@ -3325,7 +3325,8 @@ class Redesign(UiCase):
         loaded = {url.removeprefix(self.ui).split("?")[0] for url in self.asked}
         look = {"looks/developer.css": "text/css", "looks/vibe.css": "text/css", "looks/vibe.webp": "image/webp", "looks/vibe-crew.webp": "image/webp",
                 "looks/default.css": "text/css", "looks/default.svg": "image/svg+xml", "looks/default-soft.webp": "image/webp", "looks/default.webp": "image/webp"}
-        self.assertLessEqual(loaded, {"", "app.js", "app.css", "api/state", "api/changes", *look})
+        panes = {"developer.js", "vendor/xterm.mjs", "vendor/xterm.css"} if LOOK == "developer" else set()  # they come a little later
+        self.assertLessEqual(loaded, {"", "app.js", "app.css", "api/state", "api/changes", *look, *panes})
         for name, kind in look.items():
             got = await self.attacker.get(self.ui + name)
             self.assertEqual((got.status, got.headers["content-type"].split(";")[0], got.headers["content-security-policy"]), (200, kind, answer.headers["content-security-policy"]))
