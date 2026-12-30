@@ -2066,11 +2066,12 @@ class Redesign(UiCase):
     async def test_r3_the_page_can_move_under_a_mouse_that_rests(self):
         """The browser says nothing when it shows or hides a bar of its own, goes to full screen, or when the window is moved. And another window of the page knows less of the mouse than this one."""
         agent_id = await self.launch("c", "codex")
-        await self.page.evaluate("""() => { window.at_ = { x: 0, y: 0, foot: 960 };  // a window of 960 px that shows a page of 760
-            Object.defineProperties(window, { screenX: { get: () => at_.x }, screenY: { get: () => at_.y }, outerHeight: { get: () => at_.foot } }) }""")
-        for what, high, by in (("full screen", 847, 87), ("the browser shows its bar", 726, -34), ("the window is moved", 760, -60), ("another window was used before", 760, 0)):
+        page = 900 if LOOK == "vibe" else 760  # that one has another arrangement below 860 px, and then the button does not come under the mouse
+        await self.page.evaluate("""page => { window.at_ = { x: 0, y: 0, foot: page + 200 };  // a window that shows a page 200 px lower than itself
+            Object.defineProperties(window, { screenX: { get: () => at_.x }, screenY: { get: () => at_.y }, outerHeight: { get: () => at_.foot } }) }""", page)
+        for what, high, by in (("full screen", page + 87, 87), ("the browser shows its bar", page - 34, -34), ("the window is moved", page, -60), ("another window was used before", page, 0)):
             with self.subTest(what):
-                await self.page.set_viewport_size({"width": 1440, "height": 760})
+                await self.page.set_viewport_size({"width": 1440, "height": page})
                 await self.page.evaluate("at_.y = 0")
                 other = await self.sign_in(self.page.context) if what.startswith("another") else None
                 if other:
@@ -2079,7 +2080,7 @@ class Redesign(UiCase):
                 (_, one, first), (_, two, _) = [await self.request(agent_id, command=text) for text in ("make one", "make two")]
                 await self.shows(one)
                 box = await first.get_by_role("button", name="Allow").bounding_box()
-                x, y = box["x"] + 30, box["y"] + 18 - (by if high == 760 else 0)  # where the button is going to be once the window is at its new place
+                x, y = box["x"] + 30, box["y"] + 18 - (by if high == page else 0)  # where the button is going to be once the window is at its new place
                 await self.keyboard_to(f"Allow {one}")
                 await self.page.keyboard.press("Enter")
                 await self.seen(first, "Allowed by you")
@@ -2102,8 +2103,8 @@ class Redesign(UiCase):
                 if other:
                     await other.close()
                 await self.start_over()
-                await self.page.evaluate("""() => { window.at_ = { x: 0, y: 0, foot: 960 };
-                    Object.defineProperties(window, { screenX: { get: () => at_.x }, screenY: { get: () => at_.y }, outerHeight: { get: () => at_.foot } }) }""")
+                await self.page.evaluate("""page => { window.at_ = { x: 0, y: 0, foot: page + 200 };
+                    Object.defineProperties(window, { screenX: { get: () => at_.x }, screenY: { get: () => at_.y }, outerHeight: { get: () => at_.foot } }) }""", page)
 
     async def test_r3_nothing_moves_under_a_press(self):
         """In a narrow window the lower edge of the request is below the window, or the human has zoomed in with two fingers. The press gives the request the keyboard, and that must not scroll it away from under the mouse."""
