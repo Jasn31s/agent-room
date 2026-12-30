@@ -254,12 +254,12 @@ class Files(Case):
         (self.user / ".claude").mkdir()
         (self.user / ".claude" / ".credentials.json").write_text("{}")
         (self.user / "notes").write_text("x")
-        room = self.hub.create_room("user", str(self.user))
+        with mock.patch.dict(os.environ, HOME="/"):  # both are from before a home folder was no project
+            room, above = self.hub.create_room("user", str(self.user)), self.hub.create_room("above", str(hub_home.parent))
         self.assertEqual((await self.tab.do("read_file", room_id=room, path="notes"))["text"], "x")
         for path in (".claude", ".CLAUDE"):
             await self.refused("not opened here", "list_folder", room_id=room, path=path)
         await self.refused("not opened here", "read_file", room_id=room, path=".claude/.credentials.json")
-        above = self.hub.create_room("above", str(hub_home.parent))
         await self.refused("not opened here", "read_file", room_id=above, path=f"{hub_home.name}/agent-room.db")
         await self.refused("not opened here", "list_folder", room_id=self.plain)  # a room on the home itself
         self.assertIn(("a.txt", "file"), await self.look())
