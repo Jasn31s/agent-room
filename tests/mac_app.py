@@ -2,8 +2,9 @@
 
     uv run --locked --group ui python -m unittest -v tests.mac_app
 
-The window's tests need what the app is made of, once: `app/pack.sh`, and in app/ `npm ci` and `npx install-electron`. On Linux they also
-need a screen (`xvfb-run`). They run the app as it is in this folder. tests.mac_app_packed looks at the finished one, on a Mac.
+The window's tests need what the app is made of: in app/ once `npm ci` and `npx install-electron`, and `app/pack.sh` again after each change
+of the hub or the demo, because the window runs the copy that it makes. On Linux they also need a screen (`xvfb-run`).
+tests.mac_app_packed looks at the finished app, on a Mac.
 """
 import asyncio
 import os

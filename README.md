@@ -45,7 +45,7 @@ the number of waiting requests in the Dock and a notification when an agent need
 stops every agent, also those of the demo. Only a Codex Desktop session that you attached yourself goes on: end that in Codex.
 
 1. Download the `.dmg`: on GitHub under Actions, Mac app, the newest run with a green tick, Artifacts. You have to be logged in to GitHub, which
-   keeps it for 90 days. After that, build it yourself (below).
+   keeps it for 90 days. Changes on `main` are not built by themselves: for a new one press Run workflow there, or build it yourself (below).
 2. Open it and drag Agent Room into Applications.
 3. Open Agent Room. macOS refuses, because no paid Apple account stands behind it. Press Done, then open System Settings, Privacy & Security,
    scroll down and press Open Anyway. The warning comes back once more: this time open the app, and enter your Mac password. That is
