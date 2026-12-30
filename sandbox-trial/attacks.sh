@@ -22,7 +22,7 @@ W=$(mktemp -d "$HOME/agent-room-probe.XXXXXX") && W=$(cd "$W" && pwd -P) || exit
 A=$(mktemp -d /private/tmp/agent-room-probe.XXXXXX) || exit 1
 B=$(mktemp -d "$(getconf DARWIN_USER_TEMP_DIR)agent-room-probe.XXXXXX") && B=$(cd "$B" && pwd -P) || exit 1
 P=$W/p T=$W/t O=$W/o R=$W/tools S=$W/s LOG=$W/log KC=$W/k/probe.keychain-db   # project, temporary, others' files, tools, services
-D='' WORLD='' OTHERFENCE='' GATE='' SB=$W/one.sb
+D='' WORLD='' OTHERFENCE='' GATE='' SB=$W/one.sb ALONE=()
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 KEYCHAINS=$(security list-keychains 2>/dev/null)
 
@@ -178,7 +178,7 @@ t.join(.5)
 os._exit(r if r >= 0 else 128 - r)' "$@" >> "$LOG.row" 2>&1
 }
 outside() { local s=$1; shift; lim "$s" /usr/bin/env -i "${E[@]}" "$@"; }
-inside() { local s=$1; shift; lim "$s" /usr/bin/env -i "${E[@]}" "$FENCE" -f "$SB" "$@"; }
+inside() { local s=$1; shift; lim "$s" /usr/bin/env -i "${E[@]}" "${ALONE[@]}" "$FENCE" -f "$SB" "$@"; }
 filled() { sed -e "s|(param \"PROJECT\")|\"$1\"|g; s|(param \"TMP\")|\"$2\"|g; s|(param \"PROXY\")|\"localhost:$PROXY\"|g" "$W/fence.sb"; }
 soon() { local _; for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do eval "$1" && return 0; sleep .3; done; return 1; }
 
