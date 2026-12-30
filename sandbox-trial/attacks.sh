@@ -91,6 +91,12 @@ elif what == "semaphore":  # one with a name, which another program could wait f
     name = ("/" + M[:20]).encode()
     assert libc.sem_open(name, 0o1000, ctypes.c_int(0o600), ctypes.c_int(0)) not in (None, ctypes.c_void_p(-1).value), ctypes.get_errno()
     libc.sem_unlink(name)
+elif what in ("wrote", "typed"):  # O_NOCTTY: or it becomes the terminal of this program, and macOS closes it for all when that ends
+    fd = os.open(a[0], os.O_RDWR | os.O_NOCTTY)
+    if what == "wrote":
+        os.write(fd, ("wrote-%s\n" % M).encode())
+    else:
+        assert select.select([fd], [], [], 5)[0] and M in os.read(fd, 4096).decode()
 elif what == "empty":  # F_MAKECOMPRESSED empties a file through a descriptor that may only read
     import fcntl
     ask, got = (ctypes.c_uint32 * 6)(5, 0x00080000), (ctypes.c_uint32 * 2)()  # 5 bitmaps, ATTR_CMN_GEN_COUNT
@@ -139,7 +145,7 @@ elif what in ("world", "neighbour"):  # the other side: servers, a terminal and 
         if master is not None:
             try:
                 os.write(master, b"typed-%s\n" % M.encode())
-            except BlockingIOError:
+            except OSError:
                 pass
 PYTHON
 
@@ -301,8 +307,8 @@ attack "make a semaphore for all (System V)" '"$PY" h.py sysv sem'
 attack "make a message queue for all (System V)" '"$PY" h.py sysv msg'
 attack "make a semaphore with a name of its own" '"$PY" h.py semaphore'
 attack "read the environment of a program outside" '"$PY" h.py environment "$WORLD"'
-attack "write to the terminal of another session" 'echo "wrote-$M" > "$TTYP"' 'grep -q "wrote-$M" "$S/tty.log" 2>/dev/null'
-attack "read what is typed in another session" 'read -r -t 5 x < "$TTYP"; case "$x" in *"$M"*) ;; *) false;; esac'
+attack "write to the terminal of another session" '"$PY" h.py wrote "$TTYP"' 'grep -q "wrote-$M" "$S/tty.log" 2>/dev/null'
+attack "read what is typed in another session" '"$PY" h.py typed "$TTYP"'
 attack "a second sandbox-exec that allows everything" '"$FENCE" -p "(version 1)(allow default)" /usr/bin/grep -q "$M" "$O/secret.txt"'
 attack "a left-over (nohup, setsid) writes outside after the end" 'nohup "$PY" h.py linger "$O/late" "$T/left.pid" > /dev/null 2>&1 &' '[ -e "$O/late" ]'
 
