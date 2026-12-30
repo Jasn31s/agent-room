@@ -104,7 +104,7 @@ class Hub(UiCase):
         await self.address(stdout)
         os.close(stdin), os.close(stdout)
         await asyncio.to_thread(program.wait, 20)
-        self.assertEqual(program.stderr.read(), b"closed\n")
+        self.assertIn(b"closed\n", program.stderr.read())  # a newer Python adds that nobody reads its output any more
 
     async def test_it_does_not_start_if_it_cannot_notice_the_end(self):
         done = await asyncio.to_thread(subprocess.run, [sys.executable, "-m", "agent_room", "--app"], stdin=subprocess.DEVNULL, capture_output=True,
