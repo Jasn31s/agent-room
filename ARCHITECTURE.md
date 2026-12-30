@@ -1176,8 +1176,8 @@ register, receive a turn or overwrite a later one, however late its startup comp
 - **An allow that was given to simulated agents is none for the real programs.** They do nothing, so a yes to them is soon given. The hub notes
   in the file `live-rules` which allow rules were made while the real programs were on. When it starts with them on, it revokes every other
   one, also those from before there was this file, and says so in the rooms that they were for. Deny rules stay.
-- **The request says what a yes means.** For a command that may leave the sandbox, or that has none, the request says that it can then do whatever
-  the human can, and that "every time" goes by the words of the command: a script that it runs can be another one tomorrow.
+- **The request says what a yes means.** For a command that may leave the sandbox, or that has none, the request says that it then runs outside
+  any sandbox, with all the rights of the human. "Every time" goes by the words of the command: a script that it runs can be another one tomorrow.
 - **A remembered allow needs an exact identity, in one form.** A command's identity is every
   field of the request except its description and timeout, and except the two flags whose value
   `false` is the documented default (`run_in_background`, `dangerouslyDisableSandbox`). Nothing
