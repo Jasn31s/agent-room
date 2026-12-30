@@ -185,6 +185,38 @@ class Turbo(ServerCase):
         self.hub = Hub(self.dir, self.factory)  # nor does it come back when they are off again
         self.assertNotIn("turbo", str(self.hub.choices))
 
+    async def always(self, agent_id):
+        waiting = asyncio.create_task(self.hub.request_permission(agent_id, "Bash", {"command": "make"}))
+        await until(lambda: self.hub.pending)
+        self.hub.decide(*self.hub.pending, True, "agent")
+        self.assertTrue((await waiting)[0])
+
+    async def test_a_yes_to_simulated_agents_is_none_for_the_real_programs(self):
+        a = await self.one("a", mode="strict")
+        other = self.hub.create_room("other", self.dir)
+        rules = lambda: self.q("SELECT subject, decision FROM permission_rules WHERE scope_id IS NOT NULL OR scope='global' ORDER BY id")  # noqa: E731
+        await self.always(a)
+        self.hub.add_rule("room", self.room, "Bash", "make test", "allow")
+        self.hub.add_rule("global", None, "Bash", "rm x", "deny")
+        await self.hub.close()
+        self.hub = Hub(self.dir, self.factory)  # they are still off
+        self.assertEqual(len(rules()), 3)
+        await self.hub.close()
+        self.hub = Hub(self.dir, self.factory, live=True)
+        self.assertEqual([r[1] for r in rules()], ["deny"])
+        self.assertEqual([r[0] for r in self.q("SELECT room_id FROM messages WHERE body LIKE '%every time%'")], [self.room])
+        await self.hub.start_agent(a)
+        await self.always(a)
+        self.hub.add_rule("global", None, "Bash", "make all", "allow")
+        await self.hub.close()
+        self.hub = Hub(self.dir, self.factory, live=True)
+        self.assertEqual([r[1] for r in rules()], ["deny", "allow", "allow"])  # those were given to the real ones
+        await self.hub.close()
+        (self.hub.home / "live-rules").write_text("4\nx")  # damaged: then everything is asked again
+        self.hub = Hub(self.dir, self.factory, live=True)
+        self.assertEqual([r[1] for r in rules()], ["deny"])
+        self.assertEqual({r[0] for r in self.q("SELECT room_id FROM messages WHERE body LIKE '%every time%'")}, {self.room, other})
+
     async def test_a_damaged_file_makes_nobody_turbo_and_a_lead_passes_it_on(self):
         lead = await self.one("lead", lead=True, model="opus")
         await self.fakes["lead"].call("add_agents", name="part")

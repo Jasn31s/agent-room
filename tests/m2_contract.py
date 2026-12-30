@@ -66,7 +66,7 @@ class Fakes(unittest.TestCase):
                    "--replay-user-messages", "--session-id", "0b0c39a6-1c1b-4f1e-9c3b-6f3e8a3b2c1d",
                    "--mcp-config", "@mcp@", "--permission-prompt-tool", "mcp__gate__permission_prompt",
                    "--permission-mode", "manual", "--settings", json.dumps({
-                       "showThinkingSummaries": True, "crossSessionInbound": "refuse", "sandbox": {"autoAllowBashIfSandboxed": False},
+                       "showThinkingSummaries": True, "crossSessionInbound": "refuse", "disableClaudeAiConnectors": True, "sandbox": {"autoAllowBashIfSandboxed": False},
                        "permissions": {"deny": ["Edit(//h/**)", "Edit(//c/**)", "Edit(//w/**/.claude/agent-memory/**)",
                                                 "Edit(//w/**/.claude/agent-memory-local/**)", "Edit(//w/**/.claude/launch.json)",
                                                 "Agent(isolation:*)"], "ask": ["WebFetch"]},

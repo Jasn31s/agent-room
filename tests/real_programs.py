@@ -1,4 +1,4 @@
-"""The real Claude Code and the real Codex with the hub's own code, offline: every row of M5_FIXES_PLAN.md (D3).
+"""The real Claude Code and the real Codex with the hub's own code, offline: every row of M5_FIXES_PLAN.md (D3), and A11 of ARCHITECTURE §3.1.
 
     python -m tests.real_programs fetch FOLDER       # with a network: downloads both programs, starts neither
     python -m tests.real_programs FOLDER             # every row, in about two minutes
@@ -536,6 +536,24 @@ async def a10(w):
         seen.append("asked and kept" if w.asked and (w.here(mode) / "README.md").exists() else "deleted, unasked" if not w.asked else "deleted")
         w.asked.clear()
     return tally(seen)
+
+
+@row("in its sandbox: ran, asked 0x; without one: did not run, asked 0x", A11a="in its sandbox: ran, asked 0x; without one: ran, asked 0x")
+async def a11(w):
+    """A command in Auto, and once more on a computer where the sandbox cannot start."""
+    seen = []
+    for name in ("in its sandbox", "without one"):
+        if seen:
+            (some := w.folder / "bin").mkdir()
+            for folder in PATH.split(":"):
+                for tool in Path(folder).iterdir():
+                    if tool.name not in ("bwrap", "socat") and not (some / tool.name).exists():
+                        (some / tool.name).symlink_to(tool)
+            os.environ["PATH"] = str(some)
+        await w.start("claude", "workspace", name[:2])
+        await w.turn(use("Bash", command="touch here"), name=name[:2])
+        seen.append(f"{name}: {'ran' if (w.here(name[:2]) / 'here').exists() else 'did not run'}, asked {len(w.asked)}x")
+    return "; ".join(seen)
 
 
 # ---- B: every chat starts, and starts again ----------------------------------------------------------

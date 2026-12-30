@@ -1097,6 +1097,9 @@ function tool(r) {
   return el;
 }
 
+// Only Claude Code says which command would stay in its sandbox. Codex may leave its own after any yes, and at the lower levels Claude Code has none.
+const boxed = (r) => r.provider === "claude" && !["read-only", "strict"].includes(r.mode) && !r.input.some(([name, text]) => name === "dangerouslyDisableSandbox" && text !== "false");
+
 function makeCard(r) {
   const tests = r.tool === "verify";  // an allow for everywhere is refused: agents' code would run unasked in every project with the same commands
   const note = h("input", { maxLength: 500, autocomplete: "off" }), noting = h("label", { className: "note", hidden: true }, `Note to ${r.agent}`, note);
@@ -1130,6 +1133,8 @@ function makeCard(r) {
       "Part of this looked like a password or a key, so it's hidden. An allow counts for this one request only, because the hidden part could be different next time.") : "",
     tests ? h("p", { className: "risk" },
       "This runs the agent's code as you, outside any sandbox. If you allow more than \"just this one\", these commands run without asking on any commit an agent names.") : "",
+    r.kind === "command" && !boxed(r) ? h("p", { className: "risk" },
+      "Allow lets this run outside any sandbox: it can do whatever you can. \"Every time\" goes by these words, and not by the files they run.") : "",
     noting, error,
     h("div", { className: "strip-foot" },
       h("div", { className: "choice" }, h("label", {}, r.redacted ? "Deny for" : "Answer for", h("span", { className: "select" }, remember, icon("down"))), add,

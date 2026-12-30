@@ -275,11 +275,13 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | `--setting-sources user` | The project's `.claude/` and `.mcp.json` start hooks, a key helper and tool servers before any message, and allow commands. With it the project's skills, commands and helpers are gone too, its prohibitions, and tool servers that the user added for that one project (`claude mcp add` without `--scope user`). `CLAUDE.md` is not loaded either: the briefing says to read it. |
 | `--tools`: `Bash`, `Read`, `Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`, `Task`, `TaskStop`, `Skill`, `ToolSearch`; in `read-only` without the three that edit | Tools that write to the user's other chats, set timers, leave the worktree or the mode, or ask a question that nobody sees; and whatever a later version adds. |
 | `crossSessionInbound: "refuse"` | The user's other chats write to the agent. |
+| `disableClaudeAiConnectors` | With a login at claude.ai the agent is offered the user's connectors: mail, files and so on. |
 | deny `Agent(isolation:*)`; a `WorktreeCreate` hook that always fails | A helper gets a worktree and a branch in the project, because Claude asks for it or because the user's own definition of that helper does. |
 | ask `WebFetch` | A built-in list of documentation sites is opened unasked, with anything in the address. |
 | deny `Edit(//<folder>/**)` for Agent Room's home and the account folder | Notes for later chats are written there, unasked, in every mode. A rule is a pattern, so `[`, `]`, `*`, `!` and a space in a folder's name get a backslash, and a backslash becomes four. A `?` stays: with a backslash the rule would match nothing. An accent is one letter there (NFC), as Claude Code names its folder. |
 | deny `Edit(//<worktree>/**/.claude/…)` for `agent-memory/`, `agent-memory-local/` and `launch.json` | These too are written unasked in every mode, in the project and in each folder below it: notes of a helper for later chats, and a list of programs for Claude's desktop app to start. In `workspace` a command can still write them, like any file in the agent's folder. |
 | `sandbox.filesystem`: `denyWrite` with the project's git folder by its real path, and `disabled: false`, in `workspace` | The sandbox leaves that folder open: a command moves any branch. In a folder without git it makes a git folder that names a program, which other agents then start. And `disabled: true` in the user's own settings opens the whole disk. |
+| `sandbox.failIfUnavailable`, in `workspace` | If the sandbox cannot start, commands run without it. |
 | `sandbox.autoAllowBashIfSandboxed: false`, in the other modes | A sandbox that the user has switched on in their own settings takes the questions away. |
 | `env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"` | What ends in the background starts turns that nobody asked for, and the loop guard does not count them (§4). |
 
@@ -1171,6 +1173,11 @@ register, receive a turn or overwrite a later one, however late its startup comp
   `shortcut: exact match only; upgrade to provider-native pattern grants (Claude updatedPermissions, Codex execpolicy amendments) if prompts become the bottleneck.`
   Prefix or glob matching on shell commands is unsafe without a real shell parser
   (`npm test; rm -rf ~` starts with `npm test`).
+- **An allow that was given to simulated agents is none for the real programs.** They do nothing, so a yes to them is soon given. The hub notes
+  in the file `live-rules` which allow rules were made while the real programs were on. When it starts with them on, it revokes every other
+  one, also those from before there was this file, and says so in the rooms that they were for. Deny rules stay.
+- **The request says what a yes means.** For a command that may leave the sandbox, or that has none, the request says that it can then do whatever
+  the human can, and that "every time" goes by the words of the command: a script that it runs can be another one tomorrow.
 - **A remembered allow needs an exact identity, in one form.** A command's identity is every
   field of the request except its description and timeout, and except the two flags whose value
   `false` is the documented default (`run_in_background`, `dangerouslyDisableSandbox`). Nothing

@@ -927,6 +927,13 @@ class Fixes(M2Case):
                 self.assertTrue((self.here(agent_id) / "README.md").exists())
                 self.assertEqual(self.settings(agent_id)["sandbox"], {"autoAllowBashIfSandboxed": False})
 
+    async def test_a11_no_sandbox_no_command_and_no_connectors(self):
+        for mode in MODES:
+            agent_id = self.chat("claude", mode)
+            await self.begins(agent_id)
+            self.assertEqual((self.settings(agent_id)["sandbox"].get("failIfUnavailable"), self.settings(agent_id).get("disableClaudeAiConnectors")),
+                             (True if mode == "workspace" else None, True))
+
     # ---- C: a chat that runs keeps running, and ends when it should --------------------------------
 
     async def test_c1_claude_may_take_its_time(self):

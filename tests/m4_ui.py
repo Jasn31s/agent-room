@@ -27,6 +27,7 @@ NAP = f"sleep 61.{os.getpid()}"  # a command that takes a minute, and can be tol
 TOLD = ("turn", 0, 3), ("turn", 8, None)  # a turn in which the simulated Codex takes in a message, and says nothing. Without a script for it, it exits
 ALLOW_MEANS = ("This runs the agent's code as you, outside any sandbox. If you allow more than \"just this one\", these commands run "
                "without asking on any commit an agent names.")
+BARE_MEANS = 'Allow lets this run outside any sandbox: it can do whatever you can. "Every time" goes by these words, and not by the files they run.'
 
 
 class Tests(UiCase):
@@ -459,7 +460,7 @@ class Tests(UiCase):
         await self.press(await self.open_tests(), "Done")
         rules = lambda: [tuple(row) for row in self.q("SELECT scope, scope_id, tool, decision FROM permission_rules")]
         _, rid, other = await self.request(ann, command="make")
-        await expect(other.locator(".risk")).to_have_count(0)  # it is about this one tool
+        self.assertEqual(await other.locator(".risk").all_text_contents(), [BARE_MEANS])
         self.assertEqual((await other.locator("option").all_text_contents())[-1], "every time, everywhere")
         await other.get_by_label("Answer for").select_option(label="every time, everywhere")
         await expect(other.get_by_role("button", name="Allow")).to_be_enabled()

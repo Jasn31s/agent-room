@@ -50,6 +50,7 @@ def settings(mode, closed, here, git):
     `here`: the folder that it works in. `git`: the project's git folder, which its sandbox leaves open."""
     closed = [unicodedata.normalize("NFC", str(folder)) for folder in closed]  # an accent is one letter in what Claude calls its own folder
     s = {"showThinkingSummaries": True, "crossSessionInbound": "refuse",  # nothing from the user's other chats
+         "disableClaudeAiConnectors": True,  # nor their mail and files, which come with a login at claude.ai
          "permissions": {"deny": [*(f"Edit(/{_literal(folder)}/**)" for folder in closed),
                                   *(f"Edit(/{_literal(here)}/**/.claude/{name})" for name in UNASKED), "Agent(isolation:*)"],  # no worktree for a helper,
                          "ask": ["WebFetch"]},  # else a list of documentation sites is open
@@ -57,7 +58,8 @@ def settings(mode, closed, here, git):
          "sandbox": {"autoAllowBashIfSandboxed": False},  # else the user's own sandbox takes the questions away
          "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}  # what ends in the background starts turns that nobody asked for
     if mode == "workspace":
-        s["sandbox"] = {"enabled": True, "autoAllowBashIfSandboxed": True, "filesystem": {"disabled": False, "denyWrite": [git]}}
+        s["sandbox"] = {"enabled": True, "failIfUnavailable": True,  # else commands run without it when it cannot start
+                        "autoAllowBashIfSandboxed": True, "filesystem": {"disabled": False, "denyWrite": [git]}}
     return s
 
 

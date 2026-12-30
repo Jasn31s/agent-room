@@ -533,6 +533,8 @@ class Hub:
             self._attached = {row[0]: row[1] for row in self.db.execute(f"SELECT attach_token_hash, id FROM agents WHERE {IN_FORCE}")}
             self._settle_runs()
             git.tidy(self.home)
+            if live:
+                self._drop_rehearsed()
             for agent_id in [n for n, choice in self.choices.items() if live and choice.get(TURBO)]:  # it is not only out of force: it does not come back by itself
                 self._keep_choice(agent_id, {k: v for k, v in self.choices[agent_id].items() if k != TURBO})
                 if a := self.db.execute("SELECT room_id, name FROM agents WHERE id=?", (agent_id,)).fetchone():
@@ -800,6 +802,29 @@ class Hub:
         if not (_plain(test_command) and _plain(setup_command)):
             raise HubError("a command must be text, and must not contain a credential")
         self._write("UPDATE rooms SET test_command=?, setup_command=? WHERE id=?", (test_command, setup_command, room_id))
+
+    def _drop_rehearsed(self):
+        """What the human has allowed "every time" counts for the real programs only if they were on then: simulated agents do nothing,
+        so a yes to them is soon given. Whatever is not known to have been given to the real ones is asked again."""
+        try:
+            real = {int(n) for n in (self.home / "live-rules").read_text().split()}
+        except (OSError, ValueError):
+            real = set()
+        with self._tx():
+            old = [r for r in self.db.execute("SELECT id, scope, scope_id FROM permission_rules WHERE decision='allow' "
+                                              "AND NOT (scope='agent' AND scope_id IS NULL)").fetchall() if r["id"] not in real]
+            told = {row[0] for r in old for row in self.db.execute(
+                {"global": "SELECT id FROM rooms WHERE ? IS NULL", "room": "SELECT id FROM rooms WHERE id=?", "agent": "SELECT room_id FROM agents WHERE id=?"}[r["scope"]],
+                (r["scope_id"],))}
+            for r in old:
+                self.revoke_rule(r["id"])
+            for room_id in sorted(told):
+                self._system(room_id, 'The real programs are on. What you had allowed "every time" to simulated agents, or in an older version, is asked again.')
+
+    def _keep_rule(self, rule_id):
+        if self.live:
+            with open(self.home / "live-rules", "a") as file:
+                file.write(f"{rule_id}\n")
 
     def _kept_choices(self):
         """What is in the file `choices`, less what is not well formed: such an agent runs as if nothing had been chosen, and leads nobody."""
@@ -2151,6 +2176,8 @@ class Hub:
             raise
         del self.pending[rid]
         fut.set_result((allow, reason))  # only after the commit
+        if rule_id and allow:
+            self._best_effort(f"that rule {rule_id} is for the real programs", self._keep_rule, rule_id)  # if not, it is asked again after the next start
         if stale:
             raise HubError(f"request {rid} can no longer be allowed and was denied: {stale}")
         return rule_id
@@ -2182,8 +2209,11 @@ class Hub:
             safe_tool, safe_subject = tool, _rule_subject(tool, subject)
             if decision == "allow" and REDACTED in safe_subject:
                 raise HubError("an allow rule must name one exact action; this one contains a credential or a redaction")
-        return self._write("INSERT INTO permission_rules(scope, scope_id, tool, subject, decision) VALUES (?,?,?,?,?)",
-                           (scope, scope_id, safe_tool, safe_subject, decision)).lastrowid
+        rule_id = self._write("INSERT INTO permission_rules(scope, scope_id, tool, subject, decision) VALUES (?,?,?,?,?)",
+                              (scope, scope_id, safe_tool, safe_subject, decision)).lastrowid
+        if decision == "allow":
+            self._best_effort(f"that rule {rule_id} is for the real programs", self._keep_rule, rule_id)
+        return rule_id
 
     def revoke_rule(self, rule_id):
         """Human action: put a remembered rule out of force. It is rescoped to an agent that cannot exist, so it

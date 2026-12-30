@@ -727,7 +727,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
             if allowed:
                 yes.add(subject)"""),
     ("A15ar", "hub", ASK, ASK.replace("= await", '= (True, "workspace") if a["permission_mode"] == "workspace" else await')),
-    ("A15as", "hub", 'return self._write("INSERT INTO permission_rules', """if tool == "verify" and decision == "deny":
+    ("A15as", "hub", 'rule_id = self._write("INSERT INTO permission_rules', """if tool == "verify" and decision == "deny":
             for run in self._runs.values():
                 if run.begun and run.launch and run.stopped is None:
                     run.stopped = ("denied", "remembered rule")
