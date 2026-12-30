@@ -43,7 +43,8 @@ uv run --locked python -m tests.m3_demo
 **As a Mac app,** without a terminal, on a Mac with Apple silicon. It is the same hub and page in a window of its own, on `~/.agent-room`, with
 the number of waiting requests on its icon in the Dock, and a notification when an agent needs you and the window is not in front. The real programs
 are off in it until you turn them on (below). Closing the window, or quitting, stops every agent, also those of the demo. A Codex Desktop session that you attached yourself
-goes on: end that in Codex.
+goes on: end that in Codex. So does a container or a daemon that a room's setup or tests have started. The address of the room is a new one at each
+start: to let that session in again, press New token and put the new lines into Codex's config in place of the old ones.
 
 1. Download the `.dmg`: on GitHub under Actions, Mac app, the newest run with a green tick, Artifacts. You have to be logged in to GitHub, which
    keeps it for 90 days. Changes on `main` are not built by themselves: for a new one press Run workflow there, or build it yourself (below).
@@ -52,6 +53,7 @@ goes on: end that in Codex.
    scroll down and press Open Anyway. The warning comes back once more: this time open the app, and enter your Mac password. That is
    needed once for each new version.
 4. Allow the notifications when it asks. If you missed that: System Settings, Notifications, Agent Room.
+   Nobody has seen one on a Mac yet, because the Macs that test the app don't even ask: try it with the demo room.
 
 At the foot of the sidebar you choose one of three looks: Default, Developer, or Vibe coder. Developer also has your project's files, an editor
 and terminals: they are yours, no agent can use them, and nobody asks before a command that you type there runs. If a file changes on disk while

@@ -367,7 +367,7 @@ class Incompatible(IsolatedAsyncioTestCase):
         for name in ("a b", "what?", "frag#ment", "100%20", "ünï", os.fsdecode(b"bytes-\xe9"), "trailing/"):
             with self.subTest(home=name):
                 hub = Hub("/" + str(self.tmp / name), FakeAdapter)  # `//tmp/...` names the same directory
-                room = hub.create_room("demo", "/p")
+                room = hub.create_room("demo", "/")
                 await hub.close()
                 hub = Hub(self.tmp / name, FakeAdapter)
                 self.assertEqual(hub.db.execute("SELECT id FROM rooms").fetchall()[0][0], room)

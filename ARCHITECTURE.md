@@ -103,8 +103,8 @@ Two channels connect the hub and each agent, and that pair is what makes communi
 | agent → hub | MCP tool calls to the room server | messages, reasoning summaries, verification requests, (Claude) permission prompts |
 | agent → hub | the CLI's event stream, read by the adapter | text, tool activity, provider reasoning summaries, usage, state |
 
-**Stack (recommended; see decision D1 in §13).** Python ≥ 3.12 run with `uv`. One runtime
-dependency, the official `mcp` SDK (2.x, where the server class is `MCPServer`; pin `>=2.3,<3`),
+**Stack (recommended; see decision D1 in §13).** Python ≥ 3.12 run with `uv`. Two runtime
+dependencies: `jsonschema`, which checks what Antigravity sends (§3.3), and the official `mcp` SDK (2.x, where the server class is `MCPServer`; pin `>=2.3,<3`),
 which brings Starlette and uvicorn, so the same server hosts MCP, the API and the UI. SQLite is
 the standard-library `sqlite3`. Subprocesses are `asyncio`. The UI is one static HTML page with
 plain JavaScript and an SSE stream. No build step.

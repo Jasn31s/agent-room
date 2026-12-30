@@ -398,7 +398,7 @@ def _own(home: Path) -> int:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
-        raise HubError(f"another Agent Room hub already owns {home}") from None
+        raise HubError(f"another Agent Room hub already owns {home}. It is still running, or still stopping its agents: quit it or wait a little, then try again") from None
     return fd
 
 
@@ -781,6 +781,8 @@ class Hub:
         # hub may be started in another folder, where a relative path means another project.
         repository = os.path.lexists(os.path.join(os.path.expanduser(project_path), ".git"))
         path = os.path.abspath(os.path.expanduser(project_path))
+        if not os.path.isdir(path):  # a room keeps its path for good
+            raise HubError(f"there is no folder {path}")
         return self._write(
             "INSERT INTO rooms(name, project_path, auto_turn_budget, auto_turns_left, repository) VALUES (?,?,?,?,?)",
             (name, path, auto_turn_budget, auto_turn_budget, repository)).lastrowid

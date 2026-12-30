@@ -14,7 +14,7 @@ const SLOW = 25_000;  // milliseconds: more than one try of the hub's to stop ev
 const LIVE = process.argv.includes("--live");  // restart() puts it there. The hub refuses it in an account that administers the Mac
 let next = null;            // whether the app opens again when it has quit, and if so, with the real AIs or without
 const hubs = new Set();     // the ones that have not exited. The app waits for them, but no longer than SLOW
-const boxes = [];           // what they had to say. It is shown when no other one is left: a box holds up everything, also the end of the demo's agents
+const boxes = [];           // what they had to say. It is shown when no other one is ending: a box holds up everything, also the end of the demo's agents
 const waiting = new Map();  // window -> how many requests wait for the human in it
 
 // Chrome refuses the first two for a browser that is in use, because whoever sets them can use its logins. The last writes them to a file.
@@ -58,7 +58,7 @@ function open(program) {
   });
   function done() {
     hubs.delete(hub);
-    if (hubs.size && !waiting.size) return;  // the app is closing: a box now would hold up the others' end
+    if (hubs.size && (program === "agent_room" || !waiting.size)) return;  // the app is closing: a box now would hold up the others' end
     for (const box of boxes.splice(0)) dialog.showErrorBox(...box);
     if (hubs.size) return;
     if (next !== null) app.relaunch({ args: [...process.argv.slice(1).filter((arg) => arg !== "--live"), ...(next ? ["--live"] : [])] });
@@ -71,8 +71,7 @@ function open(program) {
     shown?.close();
     hub.stdin.end();  // the hub stops every agent and exits. A crash of the app does the same
     const slow = () => {
-      dialog.showErrorBox(`${name} has not finished yet`, "An agent has not stopped, or something could not be saved or deleted, for example because the disk is full. "
-        + "It keeps trying without a window.");
+      dialog.showErrorBox(`${name} has not finished yet`, "It is still waiting for an agent to stop, or for the disk, which may be full or slow. It goes on without a window.");
       done();
     };
     late = setTimeout(() => { late = setTimeout(slow, 1000); }, SLOW);  // in two steps: while a box is open nothing is heard, not even that the hub has finished

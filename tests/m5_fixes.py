@@ -1388,6 +1388,28 @@ class Fixes(M2Case):
                 go.touch()
                 await self.comes(late.exists, True)  # and so it was
 
+    async def test_c8_a_stop_during_an_interrupt_names_it_too(self):
+        real, late = os.kill, self.outside / "late"
+
+        def kill(number, sig):
+            if sig in (signal.SIGSTOP, signal.SIGKILL):
+                raise PermissionError(1, "not yours")
+            real(number, sig)
+
+        away = self.away(late, "(__import__('time').sleep(1), 1)")
+        agent_id = await self.with_commands("codex", "Interrupt", f"cd {self.outside}; {away} >/dev/null 2>&1")
+        await until(Path(f"{late}-begun").exists)
+        await asyncio.sleep(1.5)  # its parent is gone, and nothing shows any more whose it is
+        with mock.patch("os.kill", kill), mock.patch.object(Child, "ENDS", 1.5):
+            first = asyncio.create_task(self.press(agent_id, "Interrupt"))
+            await asyncio.sleep(0.7)
+            said = await self.press(agent_id, "Stop")
+            await first
+        self.assertRegex(said or "", r"may still be running on this computer: .*\(process [0-9]+\)\.$")
+        self.assertEqual(self.warnings()[-1:], [said])
+        (self.outside / "go").touch()
+        await self.comes(late.exists, True)
+
     async def test_c8_the_hub_cannot_look(self):
         """Not at all, or not while the program lived that could have shown what it had started."""
         look = session.processes

@@ -297,6 +297,22 @@ class Window(unittest.IsolatedAsyncioTestCase):
         await until(lambda: said.read_text().endswith("asked\n"))
         await until(lambda: hubs() == {its}, 5)  # although the box is open
 
+    async def test_the_death_of_the_hub_ends_the_demo_before_a_box_waits(self):
+        said, box = Path(self.user.parent, "said"), Path(self.user.parent, "box.js")
+        box.write_text(f"""const {{ dialog, Menu }} = require("electron"), {{ appendFileSync }} = require("node:fs");
+            dialog.showErrorBox = (title) => {{ appendFileSync({json.dumps(str(said))}, title + "\\n"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000); }};
+            process.on("SIGUSR2", () => Menu.getApplicationMenu().items[1].submenu.items[0].click());""")
+        app, page = await self.begin("-r", str(box))
+        hubs = lambda: {n for n, p in processes().items() if p.parent == app.pid and p.name.startswith("python")}  # noqa: E731
+        ours, = hubs()
+        app.send_signal(signal.SIGUSR2)
+        await until(lambda: len(page.context.pages) > 1 and len(hubs()) == 2, 20)
+        await asyncio.sleep(2)
+        os.kill(ours, signal.SIGKILL)
+        await until(said.exists)
+        self.assertEqual((said.read_text(), hubs()), ("Agent Room has stopped\n", set()))
+        self.assertEqual(await asyncio.to_thread(app.wait, 20), 0)
+
     async def test_the_menu_sets_the_real_ais_up_and_turns_them_on(self):
         """The human presses the buttons named in `presses`. In doctor's place is a program that says what it would say, and which notes its own arguments."""
         said, box, fake = (Path(self.user.parent, name) for name in ("said", "box.js", "fake.py"))

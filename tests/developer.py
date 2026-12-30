@@ -517,7 +517,9 @@ class Terminals(Case):
             t = await self.tab.do("open_terminal", room_id=self.room, rows=24, cols=80)
             await until(lambda: self.hub.terminals[t].code)
         await until(lambda: "/no/shell" in self.tab.printed.get(t, "") or "No such file" in self.tab.printed.get(t, ""))
-        room = self.hub.create_room("gone", str(self.outside / "gone"))
+        (gone := self.outside / "gone").mkdir()
+        room = self.hub.create_room("gone", str(gone))
+        gone.rmdir()
         t = await self.tab.do("open_terminal", room_id=room, rows=24, cols=80)
         await until(lambda: "could not start the shell" in self.tab.printed.get(t, ""))
 

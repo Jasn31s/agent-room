@@ -136,6 +136,19 @@ class Processes(IsolatedAsyncioTestCase):
         self.assertTrue(gone(pid))
         self.assertEqual(child.proc.returncode, -9)
 
+    async def test_a_child_that_is_killed_while_its_stdout_stays_open(self):
+        """Something that it has started holds it open. In some versions of Python wait() goes on until that is gone, too."""
+        child = Child([sys.executable, "-c", "import signal, subprocess, time; signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+                       "subprocess.Popen(['sleep', '15'], start_new_session=True); print('{}', flush=True); time.sleep(20)"], {"PATH": os.defpath}, self.dir,
+                      mock.AsyncMock(), mock.AsyncMock())
+        self.children.append(child)
+        await child.start()
+        while not child.on_message.await_count:
+            await asyncio.sleep(0.01)
+        with mock.patch.object(Child, "TERM_TIMEOUT", 0.3):
+            await asyncio.wait_for(child.stop(), 8)
+        self.assertEqual(child.proc.returncode, -9)
+
     async def test_a_cancelled_stop_can_be_retried(self):
         child = self.child("--ignore-term")
         await child.start()
