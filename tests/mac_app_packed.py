@@ -96,7 +96,7 @@ def start(home, **env):
     subprocess.run(["open", "-n", "-a", APP, "--stderr", said, *(word for name, value in env.items() for word in ("--env", f"{name}={value}"))], check=True)
     until("the window opens", lambda: len(hubs()) == 1 and json.loads(ax("windows", check=False) or "[]"))
     ax("wake")
-    until("an agent wakes up", lambda: ax("press", "AXButton", "Antigravity", check=False) and time.sleep(2) or len(hubs()) == 2)
+    until("an agent wakes up", lambda: ax("press", "AXCheckBox", "Antigravity", check=False) and time.sleep(2) or len(hubs()) == 2)
     return said
 
 
@@ -120,10 +120,34 @@ def program():
     return next(pid for pid, args in ours().items() if args.startswith(str(PROGRAM)))
 
 
+def downloaded():
+    """An experiment: the app with the mark that a browser puts on a download, and then with the owner's yes on the app alone."""
+    import uuid
+    mark = lambda flags: f"{flags};{int(time.time()):x};Safari;{uuid.uuid4()}"
+    subprocess.run(["xattr", "-r", "-w", "com.apple.quarantine", mark("0181"), APP], check=True)
+    for name in ("quarantined", "approved"):
+        if name == "approved":
+            subprocess.run(["xattr", "-w", "com.apple.quarantine", mark("01c1"), APP], check=True)
+        with tempfile.TemporaryDirectory() as folder:
+            done = subprocess.run(["open", "-n", "-a", APP, "--stderr", f"{folder}/said", "--env", f"AGENT_ROOM_HOME={folder}/hub"], capture_output=True, text=True)
+            time.sleep(12)
+            picture(name)
+            print(name, done, ours(), sep="\n")
+            for pid in ours():
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            subprocess.run(["killall", "CoreServicesUIAgent"])
+            time.sleep(2)
+
+
 def main(dmg):
     install(dmg)
     for command in (["sw_vers"], ["spctl", "--status"], ["spctl", "-a", "-vv", APP]):
         print(command, subprocess.run(command, capture_output=True, text=True))
+    downloaded()
+    install(dmg)
     for name, end in ENDS.items():
         with tempfile.TemporaryDirectory() as folder:
             said = start(Path(folder) / "hub")

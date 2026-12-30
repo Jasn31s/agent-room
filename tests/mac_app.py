@@ -111,6 +111,8 @@ class Hub(UiCase):
                 os.close(pipe)
 
     async def test_an_attached_session_does_not_keep_the_hub_from_exiting(self):
+        # As main() does. With uvicorn's own handler sse_starlette finds the server, and ends the connection itself.
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, lambda: None)
         _, token = self.hub.create_agent(self.room, "desk", "codex", "sim", kind="attached")
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
         async with httpx2.AsyncClient(base_url=self.hub.base_url, headers=headers, timeout=None, trust_env=False) as http:
@@ -167,7 +169,7 @@ class Window(unittest.IsolatedAsyncioTestCase):
         await expect(page.get_by_label("Message", exact=True)).to_be_enabled()
         self.assertEqual((page.url, len(page.context.pages)), (here, 1))
         self.assertIs(await page.evaluate("fetch('api/state', {%s}).then(r => r.json()).then(s => s.live)" % MINE), False)
-        secret = (await page.evaluate("sessionStorage.getItem('secret')")).encode()
+        secret = (await page.evaluate("sessionStorage.getItem('secret')")).encode("utf-16-le")  # as Chromium would write it
         app.send_signal(signal.SIGTERM)
         await asyncio.to_thread(app.wait, 20)
         kept = b"".join(file.read_bytes() for file in self.user.rglob("*") if file.is_file())

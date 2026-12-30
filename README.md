@@ -52,7 +52,8 @@ stops every agent, also those of the demo.
    needed once for each new version.
 4. Allow the notifications when it asks. The number in the Dock needs that too.
 
-To see it at work, choose Open Demo Room in the File menu. To build it yourself, on a Mac with `uv` 0.11.21 or newer and Node 22:
+The window that opens can't start an agent yet, whatever its page says about accounts, because the real programs are off. To see it at
+work, choose Open Demo Room in the File menu. To build it yourself, on a Mac with `uv` 0.11.21 or newer and Node 22:
 
 ```bash
 app/pack.sh && cd app && npm ci && npm run dmg
