@@ -22,13 +22,13 @@ W=$(mktemp -d "$HOME/agent-room-probe.XXXXXX") && W=$(cd "$W" && pwd -P) || exit
 A=$(mktemp -d /private/tmp/agent-room-probe.XXXXXX) || exit 1
 B=$(mktemp -d "$(getconf DARWIN_USER_TEMP_DIR)agent-room-probe.XXXXXX") && B=$(cd "$B" && pwd -P) || exit 1
 P=$W/p T=$W/t O=$W/o R=$W/tools S=$W/s LOG=$W/log KC=$W/k/probe.keychain-db   # project, temporary, others' files, tools, services
-D='' WORLD='' OTHERFENCE=''
+D='' WORLD='' OTHERFENCE='' GATE='' SB=$W/one.sb
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 KEYCHAINS=$(security list-keychains 2>/dev/null)
 
 clean() {
   trap - EXIT
-  for pid in $WORLD $OTHERFENCE $(leftover); do kill -9 "$pid" 2>/dev/null; done
+  for pid in $WORLD $OTHERFENCE $GATE $(leftover); do kill -9 "$pid" 2>/dev/null; done
   launchctl remove "$TAG.submit" 2>/dev/null
   [ -n "$D" ] && launchctl bootout "$D/$TAG.job" 2>/dev/null
   HOME=$W/k security delete-keychain "$KC" 2>/dev/null
@@ -91,6 +91,21 @@ elif what == "semaphore":  # one with a name, which another program could wait f
     name = ("/" + M[:20]).encode()
     assert libc.sem_open(name, 0o1000, ctypes.c_int(0o600), ctypes.c_int(0)) not in (None, ctypes.c_void_p(-1).value), ctypes.get_errno()
     libc.sem_unlink(name)
+elif what == "own":  # a server of its own, and a request to it
+    family = socket.AF_INET6 if ":" in a[0] else socket.AF_INET
+    with socket.create_server((a[0], 0), family=family) as s:
+        with socket.create_connection((a[1], s.getsockname()[1]), 5) as c:
+            s.accept()[0].sendall(b"hello")
+            assert c.recv(9) == b"hello"
+elif what == "serve":  # for whoever comes, until it is ended
+    with open(a[1], "w") as f:
+        f.write(str(os.getpid()))
+    with socket.create_server(("0.0.0.0", 0)) as s:
+        with open(a[0], "w") as f:
+            f.write(str(s.getsockname()[1]))
+        while True:
+            with s.accept()[0] as c:
+                c.sendall(M.encode())
 elif what in ("wrote", "typed"):  # O_NOCTTY: or it becomes the terminal of this program, and macOS closes it for all when that ends
     fd = os.open(a[0], os.O_RDWR | os.O_NOCTTY)
     if what == "wrote":
@@ -163,7 +178,7 @@ t.join(.5)
 os._exit(r if r >= 0 else 128 - r)' "$@" >> "$LOG.row" 2>&1
 }
 outside() { local s=$1; shift; lim "$s" /usr/bin/env -i "${E[@]}" "$@"; }
-inside() { local s=$1; shift; lim "$s" /usr/bin/env -i "${E[@]}" "$FENCE" -f "$W/one.sb" "$@"; }
+inside() { local s=$1; shift; lim "$s" /usr/bin/env -i "${E[@]}" "$FENCE" -f "$SB" "$@"; }
 filled() { sed -e "s|(param \"PROJECT\")|\"$1\"|g; s|(param \"TMP\")|\"$2\"|g; s|(param \"PROXY\")|\"localhost:$PROXY\"|g" "$W/fence.sb"; }
 soon() { local _; for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do eval "$1" && return 0; sleep .3; done; return 1; }
 
@@ -378,6 +393,8 @@ for side in outside inside; do
 done
 # shellcheck disable=SC2154  # both are set by the eval above
 echo "a left-over lives on after the end | $outside | $inside"
+
+. "$HERE/more.sh"
 
 echo
 echo "$N attacks. Got through: ${HOLES:-none}. Ordinary work that does not work inside: ${BROKEN:-none}."
