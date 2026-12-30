@@ -40,6 +40,22 @@ simulated CLIs can start, and they follow a script. To see the page at work, run
 uv run --locked python -m tests.m3_demo
 ```
 
+**As a Mac app,** without a terminal, on a Mac with Apple silicon. It is the same hub, home and page in a window of its own, with
+the number of waiting requests in the Dock and a notification when an agent needs you. The real programs are off in it. Closing the window, or quitting,
+stops every agent.
+
+1. Download the `.dmg`: on GitHub under Actions, Mac app, the newest run, Artifacts. You have to be logged in to GitHub.
+2. Open it and drag Agent Room into Applications.
+3. Open Agent Room. macOS refuses, because no paid Apple account stands behind it. Press Done, then open System Settings, Privacy & Security,
+   scroll down and press Open Anyway. That is needed once for each new version.
+4. Allow the notifications when it asks. The number in the Dock needs that too.
+
+To see it at work, choose Open Demo Room in the File menu. To build it yourself, on a Mac with `uv` and Node 22:
+
+```bash
+app/pack.sh && cd app && npm ci && npm run dmg
+```
+
 **With the real Claude Code and Codex,** on a Mac with Apple silicon, in a standard account of its own (M5_PLAN.md, section 4).
 First ask `doctor` what is missing. It prints the commands that install both programs and log them in, and it uses nothing of your plan:
 
@@ -179,6 +195,10 @@ uv run --locked --group ui python -m unittest -v tests.m5_live
 ```
 
 ```bash
+uv run --locked --group ui python -m unittest -v tests.mac_app
+```
+
+```bash
 uv run --locked python -m tests.superseded
 ```
 
@@ -215,7 +235,7 @@ kept exactly as they were written. The third, fifth and seventh cover what the t
 changed beyond those. The eighth covers F1 of the functional verification (M1_FOLLOWUP.md). The
 four M2 suites cover the live-connection gate, the CLI process and JSON-RPC client, each adapter
 against its simulated CLI, and the hub end to end with simulated Claude and Codex (M2_IMPLEMENTATION.md).
-`tests.m3_ui`, `tests.m4_ui` and `tests.m5_live` drive the page in a headless Chromium. They are the only suites that need the `ui` group, and
+`tests.m3_ui`, `tests.m4_ui`, `tests.m5_live` and `tests.mac_app` drive the page in a headless Chromium. They are the only suites that need the `ui` group, and
 Playwright's browser once: `uv run --locked --group ui playwright install chromium`.
 `tests.m4_verify` and `tests.m4_ui` need `git`, and use only repositories that they make in temporary folders.
 
@@ -224,6 +244,8 @@ V1 now refuses such a database, so those ten cannot pass: `tests.reverification_
 and `tests.audit_m1_round2` reports 8, by design. `tests.superseded` names each of the ten with the
 test that replaces it, runs the three independent suites, and exits 0 only if exactly those ten do
 not pass.
+
+`tests.mac_app` tests the hub as the Mac app starts it. The app's window it tests only where the app's parts are: its first lines say how to get them.
 
 `tests.m5_fixes` has a test for each row of M5_FIXES_PLAN.md. `tests.m5_live` tests `doctor` and `--live`, with simulated programs in the
 place of the real ones.

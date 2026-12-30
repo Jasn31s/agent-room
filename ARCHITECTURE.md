@@ -45,7 +45,7 @@ permission is approved by the human in one place.
 **Non-goals for V1** (each is a deliberate cut, not an oversight)
 
 - No cloud component, no remote access, no multi-user. Binds to `127.0.0.1` only.
-- No native app shell (Electron/Tauri). The UI is a web page served by the hub.
+- No native UI. It is a web page served by the hub, and the Mac app (§11) is a window around it.
 - No handling of credentials. The hub never reads, stores, copies or proxies a token.
 - No account rotation of any kind. A rate-limited agent waits; it is never moved to another account.
 
@@ -1195,6 +1195,12 @@ only the one-time token leads to one. A program that can read the browser's own 
 both; that stays outside what this can prevent (threat model, below). The page
 cannot be framed, loads nothing from outside the hub, and sets agent text as text, never as markup.
 
+The Mac app (§11) signs its window in the same way and is given nothing more. It is the program that started the hub, so it reads the
+address from a pipe that nobody else has. Its window keeps the cookie and the secret in memory, and refuses what Electron would
+allow a page beyond what a browser does: other addresses, new windows and permissions. The page has no way to the app, and the app has
+none to answer a request: a click on a notification only shows the window. A notification says that an agent waits, and not for what, because it can be read
+on a locked screen.
+
 **Threat model, stated plainly.** All agents run as the same macOS user as the hub. Supervision
 is a control on what agents are *permitted* to do, backed by each vendor's own permission engine
 and sandbox. It is not an OS-level boundary between agents. An agent that is granted an
@@ -1285,7 +1291,7 @@ hub-run result.
 Fake CLIs are selected through the profile's `binary_path`, the same field production uses, so
 tiers 1 and 2 exercise production code only.
 
-**What runs today.** Eighteen suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
+**What runs today.** Nineteen suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
 and one test that starts the real Claude Code and Codex, offline and with made-up logins:
 
 | Command (after `uv run --locked python -m`) | What it is |
@@ -1308,6 +1314,8 @@ and one test that starts the real Claude Code and Codex, offline and with made-u
 | `unittest tests.m4_ui` | M4: the verifier's controls and results on the page, in a headless Chromium |
 | `unittest tests.m5_fixes` | the M5 fixes: a test for each row of their plan |
 | `unittest tests.m5_live` | M5: `doctor` and the switch for the real programs, with simulated ones in their place |
+| `unittest tests.mac_app` | the Mac app: the hub as the app starts it, and the app's window |
+| `tests.mac_app_packed` | the finished app from its `.dmg`, used through macOS's accessibility. On a Mac only; the workflow `mac-app.yml` runs it on one of GitHub's |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |
 | `tests.remediation_mutations` | one mutation per correction and per M2 rule, against the thirteen M1 and M2 suites |
@@ -1345,6 +1353,19 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
 - Start: `uv run --locked python -m agent_room` in a terminal. It prints the UI's one-time URL and does
   not open it, which would put the token on a command line. Stopping the hub (Ctrl-C)
   stops the agents; the human starts them again, and each resumes its provider session.
+- **The Mac app** (`app/`) is that without a terminal: an Electron window (`main.js`) around the same hub, home and page, with Python and the
+  hub packed inside (`pack.sh`). It is for Apple silicon.
+  - It starts the hub with `--app`, never with `--live`: only simulated agents can start in it. (An attached session, §3.4, is not
+    started by the hub, so it can join, and the app cannot stop it.)
+  - **The app and its agents end together.** With `--app` the end of the hub's input is an order to quit. The app ends it when the window is closed
+    and when the human quits or logs out, and waits until the hub has exited. macOS ends it if the app crashes or is killed. The hub
+    tries again every five seconds as long as an agent has not stopped, also when the app has gone. If the hub itself is
+    killed, the app ends what is left in the hub's session.
+  - The Dock shows how many requests wait, and a notification comes with a new one if the window is not in front. Both go by the page's title.
+  - File, Open Demo Room starts a second hub, on a temporary home, in a window of its own.
+  - It has only an ad-hoc signature, because there is no paid Apple account: macOS has to be told once that this copy may be opened. Nothing may
+    be written into the app, or the signature breaks and macOS calls it damaged. So `pack.sh` compiles all of the Python.
+  - What an app gets as `PATH` is only the system's folders. A room's test command has to name other programs, such as Homebrew's, by their whole path.
 - Footprint: the hub is one small Python process. Each agent is one CLI process plus whatever it
   spawns (shells, language servers, test runs). A default cap of 6 concurrently running agents
   keeps test runs from fighting each other; 48 GB is not the constraint, CPU contention between
@@ -1390,7 +1411,7 @@ M1 is the first code. Nothing before M5 needs the Mac or a login.
 |---|---|---|
 | D1 | Runtime: Python or TypeScript. | **Decided:** Python. |
 | D2 | "Independent testing": hub-run verification (§10.1), a credential-free test suite (§10.2), or both. | **Decided:** both. |
-| D3 | UI: local web page, or a native shell. | **Decided:** a minimal local web page. |
+| D3 | UI: local web page, or a native shell. | **Decided:** a minimal local web page. Since 30 December 2026 also a Mac app, which is a window around that page (§11). |
 | D4 | Each vendor's terms for driving its CLI from a local tool under a subscription login (§6). | The account holder confirms. An API-key login in a profile works identically if a vendor requires one. |
 
 **Risks**
