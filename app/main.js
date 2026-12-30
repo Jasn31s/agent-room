@@ -54,9 +54,9 @@ function open(program) {
   });
   function done() {
     hubs.delete(hub);
-    if (hubs.size) return;
-    for (const box of boxes) dialog.showErrorBox(...box);
-    app.exit(0);
+    if (hubs.size && !waiting.size) return;  // the app is closing: a box now would hold up the others' end
+    for (const box of boxes.splice(0)) dialog.showErrorBox(...box);
+    if (!hubs.size) app.exit(0);
   }
 
   win.on("closed", () => {
@@ -64,11 +64,12 @@ function open(program) {
     count();
     shown?.close();
     hub.stdin.end();  // the hub stops every agent and exits. A crash of the app does the same
-    late = setTimeout(() => {
+    const slow = () => {
       dialog.showErrorBox(`${name} has not finished yet`, "An agent has not stopped, or something could not be saved or deleted, for example because the disk is full. "
         + "It keeps trying without a window.");
       done();
-    }, SLOW);
+    };
+    late = setTimeout(() => { late = setTimeout(slow, 1000); }, SLOW);  // in two steps: while a box is open nothing is heard, not even that the hub has finished
   });
   // The page says no when the human closes it with text in the editor that is not saved. Then it is the human who decides.
   win.webContents.on("will-prevent-unload", (event) => { if (lose(win)) event.preventDefault(); });  // that is: close it all the same
@@ -136,5 +137,5 @@ app.whenReady().then(() => {
   ]));
   Notification.removeAll();  // what a crash has left. And macOS asks now whether it may show any, and not at the first request
   const main = open("agent_room");
-  main.on("closed", () => app.quit());  // also if the demo is open: nothing would bring this window back
+  main.on("closed", () => setTimeout(() => app.quit(), 100));  // also if the demo is open: nothing would bring this window back. First its hub hears of the end
 });

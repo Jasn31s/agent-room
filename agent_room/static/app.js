@@ -899,9 +899,16 @@ function offer() {  // the next one, if the one in view has gone
   settle();
 }
 
+function askFirst(event) {
+  event.preventDefault();
+  gone = true;  // a box comes, and the second click on its button must not count for what lies under it
+  if (mouse) mouse.on = undefined;
+}
+
 function entitle() {  // the Mac app goes by it: the number is in the Dock, and it asks before a file that is not saved is lost
   const n = state.requests.filter((r) => r.waiting).length;
   document.title = `${n ? `(${n}) ` : ""}${unsaved ? "● " : ""}Agent Room`;
+  onbeforeunload = unsaved ? askFirst : null;  // only then: a page that hangs could not be closed with it
 }
 
 function renderCards(waiting) {

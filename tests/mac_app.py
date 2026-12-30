@@ -263,6 +263,36 @@ class Window(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await asyncio.to_thread(app.wait, 20), 0)
         self.assertEqual(said.read_text().splitlines()[1:], ["A file in the editor has changes that are not saved.", "Agent Room has stopped"])
 
+    async def test_the_demo_ends_alone_and_holds_up_no_other_end(self):
+        """In the place of a question is a box that nobody answers for six seconds. SIGUSR2 is the click in the menu."""
+        said, box = Path(self.user.parent, "said"), Path(self.user.parent, "box.js")
+        box.write_text(f"""const {{ dialog, Menu }} = require("electron"), note = (text) => require("node:fs").appendFileSync({json.dumps(str(said))}, text + "\\n");
+            dialog.showErrorBox = (title) => note(title);
+            dialog.showMessageBoxSync = () => {{ note("asked"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000); return 1; }};
+            process.on("SIGUSR2", () => Menu.getApplicationMenu().items[1].submenu.items[0].click());""")
+        app, page = await self.begin("-r", str(box))
+        hubs = lambda: {n for n, p in processes().items() if p.parent == app.pid and p.name.startswith("python")}  # noqa: E731
+        ours, = hubs()
+
+        async def demo():
+            app.send_signal(signal.SIGUSR2)
+            pages = lambda: [p for p in page.context.pages if "/ui/" in p.url and p != page]  # noqa: E731
+            await until(lambda: pages(), 20)
+            await expect(pages()[0].get_by_label("Message", exact=True)).to_be_enabled()
+            return pages()[0], *(hubs() - {ours})
+
+        _, its = await demo()
+        os.kill(its, signal.SIGKILL)
+        await until(said.exists)
+        self.assertEqual(said.read_text(), "The demo room has stopped\n")  # at once, and not when the app is closed
+        await expect(page.get_by_label("Message", exact=True)).to_be_enabled()
+        other, its = await demo()
+        await other.evaluate("unsaved = true; entitle()")
+        await expect(other).to_have_title(re.compile("●"))
+        await (await page.context.new_cdp_session(page)).send("Page.close")
+        await until(lambda: said.read_text().endswith("asked\n"))
+        await until(lambda: hubs() == {its}, 5)  # although the box is open
+
     async def test_if_the_app_is_killed_every_agent_ends_all_the_same(self):
         async def kill(app, page):
             app.kill()

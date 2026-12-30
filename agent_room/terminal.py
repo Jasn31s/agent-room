@@ -48,9 +48,9 @@ class Terminal:
         self.modes = {}  # number -> h or l: what was switched in the part that is not kept
         self.unsent, self.decoder = b"", codecs.getincrementaldecoder("utf-8")("replace")
         self.master, self.slave = os.openpty()  # both are held, so that nothing is lost while no program has it open
-        os.set_blocking(self.master, False)
         os.fchmod(self.slave, 0)  # nobody can open it by its name: there an agent could read what the human types, and reading is not asked for.
         # shortcut: a program that tries all the time can be faster than this line; the kernel would have to make the pty closed
+        os.set_blocking(self.master, False)
         self.resize(rows, cols)
 
     async def run(self, folder):

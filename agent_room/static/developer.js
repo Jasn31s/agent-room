@@ -259,8 +259,6 @@ function drop(file) {
   bring([...files.values()].findLast((f) => f.where.room_id === state.room)?.id);
 }
 
-addEventListener("beforeunload", (event) => { if (unsaved) event.preventDefault(); });
-
 let soon = false;
 function lookAgain() {  // at the disk: agents and terminals change it, and the hub does not hear of that. shortcut: seen after the next message, state or output, within two seconds
   if (soon) return;
