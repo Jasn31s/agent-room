@@ -124,6 +124,7 @@ profiles/<provider>/     vendor-owned config dirs (see §6); the hub never reads
 run/<agent-id>/          per-launch MCP config file; contains no secret
 git/<project>/           the hub's view of a project: its commits and branches, under a config no agent can write (§10.1)
 verify/                  the one run of the verifier that is going on, in a new folder; deleted before and after each (§10.1)
+boxes/<agent-id>/        HOME, TMPDIR and the sandbox's rules of an agent with Turbo while the real programs are on (§10.4)
 new/                     where a new worktree is filled before it is moved to its place; emptied at each start of the hub (§11)
 ```
 
@@ -751,7 +752,8 @@ events(id, agent_id, type, payload_json, created_at)   -- sanitized adapter even
 ```
 
 **Two things are in files beside the database,** because its schema is fixed: `look`, the page's look, and `choices`, what the human chose for an
-agent when it was added (`model`, `effort`, `lead`, `turbo`), by the agent's number. The adapters pass a model and a level on as `--model` and `--effort`, or
+agent when it was added (`model`, `effort`, `lead`, `turbo`), by the agent's number. `box` beside it is the hub's own: this agent works in the
+sandbox, in a copy that was made from that commit (§10.4). The adapters pass a model and a level on as `--model` and `--effort`, or
 in `thread/start`; without them the program decides, and with it how hard it thinks. What is damaged in either file counts as not chosen.
 
 **A row is referred to by its number.** SQLite would take the text `'1'` for agent 1 where the
@@ -958,7 +960,7 @@ cannot be confirmed is not one. The call itself is then judged by the broker's
 policy (§9), whoever makes it. An agent is told why a call was refused in the hub's own words; an
 unexpected failure is reported to it only as `internal error`.
 
-**Tools.** Five. None waits for the human or for a run (`request_verification` waits for a look at the repository):
+**Tools.** Six. None waits for the human or for a run (`request_verification` waits for a look at the repository), and only `run` takes its time:
 
 | Tool | Arguments | Effect |
 |---|---|---|
@@ -967,8 +969,9 @@ unexpected failure is reported to it only as `internal error`.
 | `share_reasoning` | `claim`, `why`, `evidence?`, `assumptions?`, `ask?` | Stores a structured `reasoning` record, source `self` (§5). |
 | `request_verification` | `ref?` | Asks the hub to test a commit (§10.1): the one the agent's worktree is on, or a branch or commit it names. Returns the run's id and commit; the result arrives as a `test` message. Spawned agents only. |
 | `add_agents` | `name`, `count?` | For a lead only, which is an agent that the human ticked as one: adds up to 10 agents to its room. They get the lead's provider, account, model, thinking level and permission mode, are no leads themselves, and start by themselves. A lead adds none that would bring the room above 12 running agents. |
+| `run` | `command`, `packages?` | For an agent in the sandbox only: runs a command in its copy (§10.4). Returns the end of what it printed. Every program is told to wait long enough for it. |
 
-No room tool blocks. Tool-call time limits differ widely (Codex 60 seconds by default,
+No other room tool blocks. Tool-call time limits differ widely (Codex 60 seconds by default,
 Antigravity 180, Claude Code five minutes without a word), and Claude Code can move a slow MCP call to the
 background in a headless run and lose its result. So anything slow is answered later by a message.
 
@@ -1035,20 +1038,20 @@ nothing; its row stays, because recorded decisions name it (`rule:<id>`). At the
 prompt per command. It is safe to offer only because each agent has its own worktree (§11).
 
 **Turbo** is `workspace`, and the hub answers what is left to ask. No CLI is started with weaker settings, so all of this section still holds, and
-every answer is on record as `turbo` and has its line in the conversation. **Only simulated agents can have it**, until there is a sandbox that holds
-such an agent in (V2_PLAN.md, the two fences). A hub that was started with `--live` refuses it, whoever asks, and when it starts, each agent that has it
-goes back to `workspace` for good, with a line in its room. The human chooses it for an agent, when they add it or later on the
-page (`choices`, §7). No agent can: a lead that has it passes it on, and no other. What it does not answer:
+every answer is on record as `turbo` and has its line in the conversation. That is so **for simulated agents only**. A hub that was started with `--live`
+gives it only to an agent that works in the sandbox (§10.4), and there the sandbox decides and not the words of a command. It refuses it, whoever
+asks, where there is no sandbox or it does not hold. When such a hub starts, each agent that has Turbo without the sandbox goes back to `workspace`
+for good, with a line in its room; and one that has worked in either place can't change to the other. The human chooses Turbo for an agent, when they add
+it or later on the page (`choices`, §7). No agent can: a lead that has it passes it on, and no other. What it does not answer for a simulated agent:
 
 - What the hub denies to every agent, and what a rule of the human's denies, is denied.
 - The human is still asked for every tool of a connected service (MCP), for a request with a credential in it, and for a command whose words
   stand for money, publishing, another machine, an administrator's rights, a login, or deleting (`RESERVED`, `PRIVATE`); and for a file that
   holds logins, that macOS or the shell runs by itself, or that belongs to the whole Mac.
 
-A yes takes a command out of the sandbox, with all of the human's rights, and those words are only words: a script, or a program that the agent
-wrote, gets past them. An agent can also be talked into something by what it reads. Turbo is therefore for a project and a macOS account in
-which the human can bear to lose something, its text on the page says that one can slip through, and the real programs cannot have it yet. The agent is also told to leave these
-things to the human, which is a request and not a control.
+Such a yes takes a command out of a provider's sandbox, with all of the human's rights, and those words are only words: a script, or a program that the agent
+wrote, gets past them. An agent can also be talked into something by what it reads. That is why the real programs do not get this kind. The agent is
+also told to leave these things to the human, which is a request and not a control.
 
 **Verifying native enforcement, failing closed.** The broker only sees what a CLI chooses to ask.
 So before an agent is allowed to take a turn, the hub checks that the CLI is enforcing what the
@@ -1275,7 +1278,8 @@ is typed, not what is printed. A shell starts only when the human opens one.
 is a control on what agents are *permitted* to do, backed by each vendor's own permission engine
 and sandbox. It is not an OS-level boundary between agents. An agent that is granted an
 arbitrary shell command can do anything the user can, including reading another agent's files.
-The defences are: the human sees every such command before it runs, unless they chose Turbo for the agent; each vendor's OS sandbox
+An agent with Turbo is the exception while the real programs are on: what it runs is held by the hub's own sandbox (§10.3).
+The defences for the others are: the human sees every such command before it runs; each vendor's OS sandbox
 limits what a command can change in `workspace` mode, but not what it can read; the built-in denies catch the obvious
 attempts on the hub's own state.
 
@@ -1303,12 +1307,13 @@ An agent saying "tests pass" is a claim. A `test_runs` row is a fact the hub pro
   branch. A name that means two different things is refused, and so is one that is counted from another (`main~1`), or that
   starts with `-`, even if a branch has that name.
 - Each run has a new folder in `verify/`, with a name that nobody can guess. So a process that outlived an earlier run does not
-  find these files where its own were. One that goes looking for them on purpose still can, until M5 adds a sandbox.
+  find these files where its own were. On a Mac it could not reach them either (§10.3).
 - The commit is copied, with its history, into a new repository there, without a remote. It is copied and not borrowed
   because git does not check a borrowed object against its name, and an agent can swap those: a failing commit read
   `passed` that way (probed). What an agent could change is not there: tags, replacements and `.git/shallow`. A project
   without its whole history cannot be verified. `shortcut: all of the history, for every run; keep a copy when that is slow.`
-- Setup and tests run in it through `/bin/sh -c`. Each has a session of its own, no stdin, and as its environment `PATH`,
+- Setup and tests run in it through `/bin/sh -c`, on a Mac in the hub's sandbox (§10.3). If that does not hold, nothing runs and the run ends as an
+  `error` that says why. The human, and no agent, can have one run of their own outside it; its result says so. Each has a session of its own, no stdin, and as its environment `PATH`,
   `LANG` and an empty `HOME` and `TMPDIR`. Checkout, setup and tests share 900 seconds. Then every process of the session is
   killed, whatever its process group (`timeout` makes one of its own), the folder deleted, and the ending stored, in that order.
   A hub that dies takes the run with it: a watcher in the session does that killing.
@@ -1384,7 +1389,7 @@ hub-run result.
 Fake CLIs are selected through the profile's `binary_path`, the same field production uses, so
 tiers 1 and 2 exercise production code only.
 
-**What runs today.** Twenty-one suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
+**What runs today.** Twenty-two suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
 and one test that starts the real Claude Code and Codex, offline and with made-up logins:
 
 | Command (after `uv run --locked python -m`, and with `--group ui` if it needs a browser) | What it is |
@@ -1412,6 +1417,8 @@ and one test that starts the real Claude Code and Codex, offline and with made-u
 | `unittest tests.persist` | a task that an agent is kept going on (§10.1), and the choice for it on the page |
 | `unittest tests.projects` | getting a public project from its address (§10.1), and the form that asks for it |
 | `unittest tests.team` | several agents at once, their model and thinking level, a lead that adds agents (§8), and Turbo (§9) |
+| `unittest tests.fence` | the sandbox (§10.3) and an agent that works in it (§10.4). What needs macOS is skipped elsewhere; `mac-app.yml` runs it on GitHub's Macs |
+| `tests/attacks/attacks.sh` | some sixty attacks on the sandbox from inside, each also tried outside to see that it works there. On a Mac only; `sandbox.yml` runs it with macOS 15, 26 and 27 |
 | `tests.mac_app_packed` | the finished app from its `.dmg`, used through macOS's accessibility. On a Mac only; the workflow `mac-app.yml` runs it on two of GitHub's, with macOS 26 and 15 |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |
@@ -1444,6 +1451,63 @@ binary, version and login state of each profile; one turn round-trips; a peer me
 while idle and while running; a command and a file edit each block on approval, and deny really
 stops them; a reasoning summary appears; interrupt and resume work; a deliberately wrong permission
 setting is detected and the agent refused; a Codex Desktop session attaches and exchanges messages.
+
+### 10.3 The sandbox: what holds a command in
+
+What runs in it is code that an agent wrote or chose, and nobody has looked at it. The hub starts such a command through macOS's `sandbox-exec`, with
+rules that deny everything they do not name (`fence.sb`, `fence.py`). In them a program
+
+- changes the folders that were made for this command, and no other. It reads those, the system and the tools on this Mac (Homebrew, Xcode's command
+  line tools, `~/.nvm` and the like). It can't read the rest of the home folder, the other place where macOS shows the same disk
+  (`/System/Volumes/Data`), or the hub's home. The rules name real paths, and a link that an earlier command left in the place of a folder is not followed;
+- has one of three networks. **Tests** and an agent's commands can start servers and reach them, but no server that listened on this Mac already when
+  the command began, no internet and no names. **Setup** and an agent's installs reach one port, the gate: a proxy that the
+  hub opens for this command, which connects to port 443 of the package stores in `STORES` and to nothing else. What only reads has none. A run that the human or an agent without Turbo asked for may use the servers on this Mac, a database for example, but not the hub;
+- can't see, signal or debug the programs outside, can't use the keychain, and can't ask macOS to start something. For the last the launcher gives up its
+  way to all of macOS's services before it starts the command, because launchd starts its jobs outside every sandbox.
+
+It gets the environment that a run has always had: `PATH`, `LANG`, an own `HOME` and `TMPDIR`, and a user name.
+
+**macOS leaves some denies out.** With `(remote ip "localhost:*")` allowed and `(remote ip "localhost:P")` denied, macOS 15, 26 and 27 let a
+program connect to nine out of ten ports P, depending on the number. Tried on GitHub's Macs, the form in `servers()` (allowed as `tcp` and `udp`,
+denied as `ip`) closed each of 210 ports. Nobody at Apple promises that. So before each command the hub starts `KNOCK` behind the very same rules: it
+tries each port that has to be closed, and if macOS doesn't refuse one, the command is not run.
+
+**The hub attacks it at every start** (`fence.holds`), in the background: from inside it tries to read, write and link the human's files, to go online,
+to reach the hub, to look into and signal another process and to reach launchd. Only "not permitted" counts as held. Until that has been so,
+no run starts and Turbo is off, and the page says why.
+
+What it is not:
+
+- `sandbox-exec` has been called deprecated by Apple for years, and works in macOS 27. If Apple takes it away, the start check fails, and runs and Turbo stop.
+- A flaw in macOS itself gets past it. A second computer would hold better.
+- The gate sees the name of a store and not what is sent there. The age of a package is asked of the package tools by their settings, and a command
+  can set them otherwise. So a tricked agent that installs packages can send out what it can read: the project.
+- No rule lets a server run and keeps other computers from it. While a command runs, others in the same network can reach a server that it opens.
+- A server that the human starts after a command has begun can be reached by that command.
+- A process that leaves its session (`setsid`) outlives the run. It is still held, but by the rules of a folder that is gone.
+- Files of other agents and of the hub below a folder that is on the hub's `PATH` can be read.
+
+### 10.4 An agent with Turbo and a real program
+
+Its program (Claude Code or Codex) runs as every other does, with the human's login, because it has to reach its maker. What it can do itself is taken from
+it: Claude Code starts with `--tools ""` and `--strict-mcp-config`, Codex with each of its own tools switched off, without web search and without the
+MCP servers of the human's. Both start in an empty folder and not in the project. At the start the hub compares what the program reports with that. Whatever
+it asks the broker for is denied. It has the six room tools, and `run` is the one that does the work.
+
+- **Its copy** (`verify.make_copy`) is a repository of its own, in `~/.agent-room-worktrees/<room>/<agent>/`. It has the history of the commit that the project
+  has checked out, on the branch `room/<room>/<agent>`, and nothing else of the project: no other branch, no remote, no settings, no
+  uncommitted work. Later commits of the project don't reach it.
+- **`run`** (`Hub.run_command`) starts `/bin/sh -c` in the copy, behind the wall, one command at a time, for at most 10 minutes. It may change the copy, and `HOME`
+  and `TMPDIR` in `boxes/`, which stay from one command to the next. It can read the other agents' folders in the room, so that agents can fetch from
+  each other. With `packages` it gets setup's network and not that of the tests. The broker answers it with `turbo`, or with a deny of the human's. An interrupt or a stop ends it.
+- **What comes back** (`Hub.bring_back`) is commits, and only when the human asks. Git reads the copy behind the wall too, since the agent decides
+  what that repository's config says, and hands over a pack. The hub's git checks each object in it, and then the project gets the pack and a branch. An existing branch only moves
+  forward, and one that is checked out does not move. Files that are not committed do not come back.
+- **Tests** of its commits go the same way, without a branch: the project's object store gets the commit under no name, and the run is an
+  ordinary one (§10.1). Turbo answers that request too.
+
+**What it does not hold:** what the agent wrote, once it is outside. The human merges it, runs it, or pushes it to where something runs it.
 
 ## 11. Running on the Mac
 

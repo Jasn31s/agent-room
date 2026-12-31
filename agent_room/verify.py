@@ -9,7 +9,8 @@ Agents can also swap any folder of the project's .git, and any folder beside the
 So git only reads there. What is made there is made through open folders, which no link can redirect, and everything
 that is filled or emptied stands in the home until then, where no agent can write.
 
-Three things are deleted here and nothing else: a run's folder, what an unfinished start made, and an unfinished clone.
+Four things are deleted here and nothing else: a run's folder, what an unfinished start made or a copy handed over, an unfinished clone, and a
+link that a command in the sandbox has put in the place of its own HOME or TMPDIR.
 """
 import asyncio
 import errno
@@ -618,7 +619,7 @@ async def take(home, project, copy, name, base):
     try:
         tmp.mkdir()
         env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8", "HOME": str(tmp), "TMPDIR": str(tmp), "NAME": name, "BASE": base}
-        with pack.open("wb") as out:
+        with pack.open("xb") as out:
             code, tail = await walled(PACK, env, copy, WRITE, (), (tmp,), new / "rules", home, (copy,), out)
         if code == 3:
             return None
@@ -723,9 +724,9 @@ async def walled(line, env, cwd, limit, closed, write, rules, home, read=(), out
     return code, tail
 
 
-async def run(home, project, sha, setup, tests, limit, port=None):
-    """Check one commit out into a new folder of its own, run the room's commands on it and delete the folder again. With `port`, the hub's, the
-    commands are behind the wall (§10.3). Raises NoFence if that does not start: then nothing has run."""
+async def run(home, project, sha, setup, tests, limit, closed=None):
+    """Check one commit out into a new folder of its own, run the room's commands on it and delete the folder again. With `closed`, the ports that
+    tests must not reach, the commands are behind the wall (§10.3). Raises NoFence if that does not start: then nothing has run."""
     loop, top = asyncio.get_running_loop(), Path(home) / "verify"
     where = top / secrets.token_hex(8)  # a process that outlived its run knows where that one was, and not this one
     began, tails, step, code = loop.time(), [], "checkout", None
@@ -754,8 +755,8 @@ async def run(home, project, sha, setup, tests, limit, port=None):
                "HOME": str(where / "home"), "TMPDIR": str(where / "tmp")}
         for step, line in (("setup", setup), ("tests", tests)):
             if line.strip():
-                if port:
-                    code, tail = await walled(line, env, repo, left(), None if step == "setup" else (port,),
+                if closed:
+                    code, tail = await walled(line, env, repo, left(), None if step == "setup" else closed,
                                               (repo, where / "home", where / "tmp"), where / "rules", home)
                 else:
                     code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())

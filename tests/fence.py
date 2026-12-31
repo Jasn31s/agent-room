@@ -342,8 +342,10 @@ class Boxed(Runs):
         await self.hub.run_command(agent, "echo two > b.txt; git add .; git commit -qm two; echo three > b.txt")
         run = await self.ends(await self.hub.verify(self.room, None, agent), 60)  # Turbo allows its own
         self.assertEqual((run["state"], run["output_tail"]), ("passed", "two\n"))
+        self.assertIn('"localhost:5432"', self.texts[-1])  # they reach no more than its commands do
         run = await self.ends(await self.hub.verify(self.room, "refs/heads/room/code/t"), 60)  # as the human picks it on the page
         self.assertEqual((run["state"], run["output_tail"]), ("passed", "two\n"))
+        self.assertNotIn('"localhost:5432"', self.texts[-1])
         self.assertNotIn("room/", self.refs())  # nothing has come back
 
     async def test_stopping_and_interrupting_end_its_command(self):
