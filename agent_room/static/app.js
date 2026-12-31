@@ -180,10 +180,12 @@ function button(label, run, props = {}) {
   const el = h("button", { type: "button", ...props }, label);
   el.onclick = async (event) => {
     if (el.busy) return;
+    const here = document.activeElement === el;
     el.busy = el.disabled = true;
     try { await run(el, event); } finally {
       el.busy = false;
       el.disabled = Boolean(el.off);
+      if (here && document.activeElement === document.body) el.focus({ preventScroll: true });  // the browser took it away with `disabled`
     }
   };
   return el;
@@ -204,7 +206,7 @@ const MODE = {  // in a few words, and in full
   "workspace": ["edits files in this project", "Edits files and runs commands in this project without asking. Asks before it changes your files outside the project, and before a command goes online. Can read your files outside the project without asking."],
   "turbo": ["decides by itself", "Works without asking you, also online and outside this project, with your rights on this Mac. Still asks before it spends money, publishes, deletes, or uses a login, your connected services or an administrator's rights. Agent Room knows these by their words, so one can slip through. With the real AIs on, Turbo works in a sandbox instead."],
 };
-const BOXED = "Works without asking you, in a sandbox: on its own copy of the project, without the internet, your other files or your logins. It can install packages from npm and PyPI that are at least three days old. What it commits comes into your project only when you bring it back.";
+const BOXED = "Works without asking you, in a sandbox: on its own copy of the project, without the internet, your other files or your logins. It can install packages from npm and PyPI, and asks for versions that are at least three days old. What it commits comes into your project only when you bring it back.";
 const MODELS = {  // what the dialog offers besides the program's own choice. shortcut: written down here; ask the programs when a list goes out of date
   claude: { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" },
   codex: { "gpt-6.3-astra": "GPT-6.3-Astra", "gpt-6.2-sol": "GPT-6.2-Sol", "gpt-6.2-astra": "GPT-6.2-Astra", "gpt-6.1-sol": "GPT-6.1-Sol", "gpt-6.1-terra": "GPT-6.1 Terra" },
@@ -344,7 +346,7 @@ function makeAgent(a) {
   const buttons = a.kind === "attached"
     ? { issue: on("issue_attach_token", "New token", showToken), revoke: on("revoke_attach_token", "Revoke token") }
     : { start: on("start_agent", "Start"), interrupt: on("interrupt_agent", "Interrupt"), stop: on("stop_agent", "Stop"),
-        bring: on("bring_back", "Bring its work back"),
+        bring: on("bring_back", "Bring its work back", ({ branch }) => put($("news"), `The work of ${a.name} is on the branch ${branch} now.`)),
         confirm: on("confirm_stopped", "Confirm it exited") };
   const row = h("button", { type: "button", className: "row", onclick: () => { opened = opened === a.id ? null : a.id; renderAgents(); } },
     face(a.seat), h("span", {}, h("span", { className: "top" }, h("span", {}, a.name), h("span", { className: "state" })), h("span", { className: "second" }, h("span", { className: "on" }, PROVIDER[a.provider]), " ", h("span", { className: "doing" }))));
@@ -366,13 +368,15 @@ function updateAgent(el, a) {
   put(el.querySelector(".doing"), doing.replace("by the human", "by you"));
   put(el.querySelector(".workplace"), workplace(a));
   const access = el.querySelector(".access select");
-  if (access && access.dataset.now !== a.mode) {
-    access.value = access.dataset.now = a.mode;
-    put(el.querySelector(".can"), "box" in a ? BOXED : MODE[a.mode][1]);
+  const settled = a.branch && ("box" in a || state.live);  // with the real AIs on, one with a copy of its own keeps Turbo, and one without never gets it
+  if (access) {
+    if (access.dataset.now !== a.mode) access.value = access.dataset.now = a.mode;
+    put(el.querySelector(".can"), ("box" in a ? BOXED : MODE[a.mode][1])
+      + (settled ? ` It has worked already, so it can't change ${"box" in a ? "from" : "to"} Turbo any more: add a new agent for that.` : ""));
   }
-  for (const option of access?.options ?? []) {  // with the real AIs on, one with a copy of its own keeps Turbo, and one without never gets it
+  for (const option of access?.options ?? []) {
     const turbo = option.value === "turbo";
-    enable(option, !(turbo && state.no_turbo) && !(a.branch && ("box" in a || state.live) && turbo !== ("box" in a)));
+    enable(option, !(turbo && state.no_turbo) && !(settled && turbo !== ("box" in a)));
   }
   el.classList.toggle("open", open);
   el.querySelector(".row").ariaExpanded = String(open);
@@ -547,13 +551,14 @@ let begun = null;  // the run that the human has just started: it comes into vie
 
 // How a run stands or has ended: in words, in what color, and why. It is told by the run alone: what the tested code printed may say anything.
 function verdict({ state: is, reason, exit_code: code }) {
+  const [step, out = ""] = reason?.split(/(?=, outside the sandbox$)/) ?? [];  // the hub says there if it was
   return {
     waiting: ["Tests wait for you", "wait"],
     queued: ["Tests queued", "work"],
     running: ["Tests running", "work"],
-    passed: ["Tests passed", "ok", reason],  // the hub says there if it was outside the sandbox
-    failed: reason === "setup" ? ["Setup failed", "bad", `exit status ${code}, so the tests did not run`] : ["Tests failed", "bad", `exit status ${code}`],
-    "timed out": ["Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[reason]],
+    passed: ["Tests passed", "ok", reason],
+    failed: step === "setup" ? ["Setup failed", "bad", `exit status ${code}, so the tests did not run${out}`] : ["Tests failed", "bad", `exit status ${code}${out}`],
+    "timed out": ["Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[step] + out],
     error: ["Tests could not run", "bad", reason],
     denied: ["Tests not allowed", "off", reason === "denied by the human" ? "denied by you" : reason === "remembered rule" ? "denied by a remembered rule" : reason],
     cancelled: ["Tests cancelled by you", "off"],
@@ -578,6 +583,8 @@ function updateRun(el, r) {
   el.lastChild.replaceChildren(fields([["commit", r.commit_sha], ...ran(r), ...took, ...r.output_tail === null ? [] : [["output", r.output_tail]]], "output"));
 }
 
+const HELD = "It can't read or change your other files. Setup can only reach npm and PyPI. "
+  + "Tests can't go online, but they can reach other programs on this Mac that listen for connections, like a database.";
 const ran = (r) => [["setup", r.setup_command], ["tests", r.test_command]].filter(([, command]) => command.trim());
 
 function renderTests() {
@@ -588,10 +595,6 @@ function renderTests() {
   if (!ready || $("verify").hidden) $("commands").open = !ready;  // it asks for a test command until there is one
   $("verify").hidden = !ready;
   if (!r) return;
-  $("outside").hidden = !state.sandbox;
-  if (state.sandbox) put($("how-runs"), test.elements.outside.checked ? "Agent Room copies that commit into its own folder and runs this there, as you."
-    : "Agent Room copies that commit into its own folder and runs this there, in a sandbox. It can't read or change your other files. Setup can only reach npm and PyPI. "
-      + "Tests can't go online, but they can reach other programs on this Mac that listen for connections, like a database. While they run a web server, others in your network can reach it.");
   put($("testing"), state.runs.some((run) => ["queued", "running"].includes(run.state)) ? "Running" : "");
 
   if (commands.dataset.room !== String(r.id)) {  // what was typed and picked was for another room
@@ -600,6 +603,9 @@ function renderTests() {
     picked = false;
   }
   commands.dataset.room = r.id;
+  $("outside").hidden = !state.sandbox;
+  if (state.sandbox) put($("how-runs"), test.elements.outside.checked ? "Agent Room copies that commit into its own folder and runs this there, as you."
+    : `Agent Room copies that commit into its own folder and runs this there, in a sandbox. ${HELD} While they run a web server, others in your network can reach it.`);
   for (const name of ["setup_command", "test_command"]) commands.elements[name].defaultValue = r[name];  // it shows, unless something has been typed
   put($("commands").querySelector("summary > span"), ready ? "Change the commands" : "Which command runs the tests?");
   const pair = JSON.stringify({ setup_command: r.setup_command, test_command: r.test_command });
@@ -796,7 +802,9 @@ function renderSend() {
   $("text").placeholder = !state.agents.length ? "Add an agent first" : !to.length ? "Pick who this is for"
     : `Message ${to.length > 1 && to.length === state.agents.length ? "everyone" : list(to)}`;
   $("send").disabled = !to.length || !$("text").value.trim();
-  put($("keys"), $("text").value.startsWith("/") ? "/persistent goes on until it's done, /name uses your skill of that name" : "Enter sends, ⌘ Enter queues");
+  const boxed = state.agents.some((a) => "box" in a && to.includes(a.name));
+  put($("keys"), !$("text").value.startsWith("/") ? "Enter sends, ⌘ Enter queues"
+    : `/persistent goes on until it's done, ${boxed ? "but with Turbo your own skills don't work" : "/name uses your skill of that name"}`);
 }
 
 $("resume").onclick = () => act("resume_room", { room_id: state.room }, $("composer").querySelector(".error"));
@@ -1157,7 +1165,7 @@ function makeCard(r) {
     r.redacted ? h("p", { className: "redacted" },
       "Part of this looked like a password or a key, so it's hidden. An allow counts for this one request only, because the hidden part could be different next time.") : "",
     tests ? h("p", { className: "risk" },
-      `${state.sandbox ? "This runs the agent's code in Agent Room's sandbox. It can't read or change your other files. Setup can only reach npm and PyPI."
+      `${state.sandbox ? `This runs the agent's code in Agent Room's sandbox. ${HELD}`
         : "This runs the agent's code as you, outside any sandbox."} If you allow more than "just this one", these commands run without asking on any commit an agent names.`) : "",
     noting, error,
     h("div", { className: "strip-foot" },

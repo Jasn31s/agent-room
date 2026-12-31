@@ -940,6 +940,8 @@ class Hub:
         if not why and self.live and provider not in ("claude", "codex"):
             why = "with the real AIs on, only Claude Code and Codex can have Turbo"
         if why:
+            if self.live and fence.MAC:
+                self.try_wall()  # the human wants it, and this Mac may only have been too busy
             raise HubError(why)
 
     @property
@@ -965,7 +967,7 @@ class Hub:
         if mode == TURBO:
             self._may_turbo(a["room_id"], a["provider"])
         own = self._own(mode)
-        if own != a["permission_mode"] and (agent_id in self.launches or not a["exit_confirmed"]):
+        if (own != a["permission_mode"] or self.live and TURBO in (mode, self._mode_of(a))) and (agent_id in self.launches or not a["exit_confirmed"]):
             raise HubError(f"stop {a['name']} first: its program works with the access that it was started with")
         choice = {k: v for k, v in self.choices.get(agent_id, {}).items() if k not in (TURBO, "box")} | (
             {} if mode != TURBO else {TURBO: True, "box": ""} if self.live else {TURBO: True})
@@ -1143,6 +1145,10 @@ class Hub:
         """The commit that an agent's own folder is on. For one in the sandbox also any other that `name` is there."""
         project = self._project(a["room_id"])[0]
         if self._boxed(a):
+            try:  # git does there what the agent wrote
+                await self._walled()
+            except fence.NoFence as e:
+                raise git.GitError(str(e)) from None
             return await git.take(self.home, project, a["worktree_path"], name, self.choices[a["id"]]["box"])
         return await git.head(self.home, project, a["branch"])
 
@@ -1693,11 +1699,13 @@ class Hub:
             raise HubError("the command was ended, because the agent was stopped or interrupted") from None
         except fence.NoFence as e:
             raise HubError(e) from None
+        except OSError as e:
+            raise HubError(f"the command could not be started: {e}") from None
 
     async def _in_box(self, a, launch, command, packages):
         """One command at a time: what one of them leaves running ends with it."""
         async with launch.turn:
-            box, port = self.home / "boxes" / str(a["id"]), await self._walled()
+            box, port = Path(os.path.realpath(self.home)) / "boxes" / str(a["id"]), await self._walled()
             own = box / "home", box / "tmp"
             git.own_folders(*own)
             env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8", "HOME": str(own[0]), "TMPDIR": str(own[1])}
@@ -1751,6 +1759,8 @@ class Hub:
         box = a if a and self._boxed(a) else next((o for o in self._boxes(room_id) if ref in (b := self.branch(o), f"refs/heads/{b}")), None) if not a else None
         try:  # in the project's repository, never in the agent's worktree
             sha = await (self._head(box, ref if a and not own else "HEAD") if box else self._head(a) if own else git.commit(self.home, project, ref))
+            if box and not a and (there := await git.commit(self.home, project, ref)) and not await git.follows(self.home, project, there, sha):
+                raise git.GitError(f"{ref} names two commits: {there} in your project, and {sha} in the agent's copy. Enter the one that you mean")
         except (git.GitError, OSError) as e:
             raise HubError(str(e) if isinstance(e, git.GitError) else f"git could not read this room's project ({type(e).__name__})") from None
         self._open()
@@ -1795,10 +1805,9 @@ class Hub:
                     return "denied", stale
             run.begun = True
             self._write("UPDATE test_runs SET state='running', started_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (run_id,))
-            closed = [await self._walled()] if fence.MAC and not run.outside else None
-            if closed and a and self._boxed(a):  # nobody has looked at these tests, and its other commands reach none of the human's servers either
-                closed = await fence.listening(*closed)
-            return await git.run(self.home, project, call["commit"], call["setup_command"], call["test_command"], VERIFY_TIMEOUT, closed)
+            port = await self._walled() if fence.MAC and not run.outside else None
+            alone = bool(a) and self._boxed(a)  # nobody has looked at its tests, and its other commands reach none of the human's servers either
+            return await git.run(self.home, project, call["commit"], call["setup_command"], call["test_command"], VERIFY_TIMEOUT, port, alone)
 
     def _withdraw(self, launch, why):
         """What a launch waits for ends with it, or with its interrupt: also a run that has not begun.
@@ -1817,7 +1826,7 @@ class Hub:
         failure = None if task.cancelled() else task.exception()
         result = None if task.cancelled() or failure else task.result()
         if isinstance(result, git.Ended):
-            ending = result.state, result.step if result.state != "passed" else "outside the sandbox" if run.outside else None
+            ending = result.state, ", ".join(filter(None, (result.step if result.state != "passed" else "", "outside the sandbox" if run.outside else ""))) or None
         elif run.stopped and (run.stopped == CANCELLED or not self.closing):
             result, ending = None, run.stopped
         elif self.closing or task.cancelled():

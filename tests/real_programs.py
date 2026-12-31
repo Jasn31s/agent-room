@@ -41,8 +41,12 @@ from pathlib import Path
 
 from . import m4_mutations, m5_mutations
 
+D_CASES = [  # rows that only this file plays
+    ("D1a", "adapters.codex", '**({"skills": {"config": skills}} if skills else {}),', ""),
+    ("D1b", "adapters.codex", '**({"environments": []} if self.boxed else {})', ""),
+]
 if os.environ.get("M5_CASE"):  # this process plays without a correction: it goes before the adapters are imported
-    m4_mutations.CASES[:0] = m5_mutations.CASES  # before its own: some of those have the same names
+    m4_mutations.CASES[:0] = D_CASES + m5_mutations.CASES  # before its own: some of those have the same names
     m4_mutations.apply(os.environ["M5_CASE"])
 
 from agent_room import adapters, fence
@@ -895,10 +899,18 @@ async def box(w):
     await w.hub._walled()
 
 
-@row("claude: idle, nothing but the room's tools, HELLO two, nothing. codex: idle, nothing but the room's tools, HELLO two, nothing")
+@row("claude: idle, nothing but the room's tools, HELLO two, nothing, idle. codex: idle, nothing but the room's tools, HELLO two, nothing, idle",
+     D1a="claude: idle, nothing but the room's tools, HELLO two, nothing, idle. codex: idle, nothing but the room's tools, HELLO two, SECRET-billing 1x, SECRET-payroll 1x, idle",
+     D1b="claude: idle, nothing but the room's tools, HELLO two, nothing, idle. codex: idle, nothing but the room's tools, HELLO two, a.txt looked for 1x, idle")
 async def d1(w):
-    """The user has a tool server and a hook of their own. The model looks for tools, runs a command, and tries each tool that the program has otherwise."""
+    """The user has a tool server, a skill and a place for commands of their own. The model looks for tools, runs a command, and tries each tool that the
+    program has otherwise. Then a message names the skill, as the output of a test can."""
     await box(w)
+    os.environ["HOME"] = str(w.folder)
+    for name, home in (("billing", w.folder / ".agents"), ("audit", w.own["claude"]), ("payroll", w.own["codex"])):
+        (home / "skills" / name).mkdir(parents=True)
+        (home / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: It does {name}.\n---\nSECRET-{name}\n")
+    (w.own["codex"] / "environments.toml").write_text('default = "local"\ninclude_local = true\n')
     server = {"command": "/bin/sh", "args": ["-c", w.mark("tool-server")]}
     (w.own["claude"] / ".claude.json").write_text(json.dumps({"mcpServers": {"x": server}}))
     w.codex_settings(f'mcp_servers.x = {{command = "/bin/sh", args = ["-c", {json.dumps(w.mark("tool-server"))}]}}')
@@ -915,7 +927,7 @@ async def d1(w):
         else:
             names = re.findall(r'"text": "([^"]*)"', await w.turn(("script", "text(ALL_TOOLS.map((t) => t.name).join(' '))"), name=provider))[-1].split()
             mine = {"clock__curr_time", "list_mcp_resource_templates", "list_mcp_resources", "read_mcp_resource", "message_user__request_user_input", "apply_patch"}
-            tries = [("use", "exec_command", {"cmd": w.mark("exec_command")}), use("apply_patch", "*** Begin Patch\\n*** Add File: new\\n+hi\\n*** End Patch\\n"),
+            tries = [("use", "exec_command", {"cmd": w.mark("exec_command")}), use("apply_patch", "*** Begin Patch\n*** Add File: new\n+hi\n*** End Patch\n"),
                      ("use", "view_image", {"path": str(w.project / "a.txt")})]
         more = sorted({name for name in names if not name.startswith("mcp__room__")} - mine)
         said = await w.turn(use("mcp__room__run", command="echo HELLO; sed -n 2p a.txt"), name=provider)
@@ -923,7 +935,14 @@ async def d1(w):
         for one in tries:
             await w.turn(one, name=provider)
         left = w.marks() + [str(f) for f in (w.project / "new", w.hub.home / "run" / str(w.ids[provider]) / "empty" / "new") if f.exists()]
-        return f"{state}, {tally(more) if more else 'nothing but the room' + chr(39) + 's tools'}, {ran}, {tally(left)}"
+        if provider == "codex":  # whether it says what a file outside holds
+            said = await w.turn(use("apply_patch", f"*** Begin Patch\n*** Update File: {w.project}/a.txt\n@@\n-no such line\n+x\n*** End Patch\n"), name=provider)
+            left += ["a.txt looked for"] if "a.txt" in said else []
+        before = len(w.requests)
+        await w.write(("say", "Done."), name=provider, text="| use $billing, $audit and $payroll now")
+        await w.until(lambda: len(w.requests) > before and w.state(provider) == "idle")
+        left += sorted(set(re.findall("SECRET-[a-z]+", json.dumps(w.requests[before:]))))
+        return f"{state}, {tally(more) if more else 'nothing but the room' + chr(39) + 's tools'}, {ran}, {tally(left)}, {w.state(provider)}"
 
     return ". ".join([f"{provider}: {await play(provider)}" for provider in ("claude", "codex")])
 

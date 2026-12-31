@@ -60,6 +60,7 @@ class CodexAdapter:
     def __init__(self, binary, run, config_dir, cwd, live=False, choice={}):
         self.binary, self.run, self.config_dir, self.cwd, self.live, self.choice = binary, run, config_dir, cwd, live, choice  # as in Hub.choices
         self.child = self.rpc = None
+        self.boxed = "box" in choice  # in the hub's sandbox (§10.4)
         self.thread_id = self.turn_id = self.reply = None
         self.items, self.finished = {}, set()  # finished: the turns this launch ended, a record only
         self.held = None  # while a turn/start is unanswered: the turn frames read meanwhile, else None
@@ -71,9 +72,8 @@ class CodexAdapter:
     async def start(self, *, mode, resume_id, token, base_url, emit, ask):
         loopback(base_url)
         self.mode, self.emit, self.ask = mode, emit, ask
-        boxed = "box" in self.choice
         self.child = Child([*command(self.binary, self.live), "app-server", "-c", untrusted(self.cwd)],
-                           {**child_env("codex", self.run, self.config_dir, token, self.live), **(NO_PLACE if boxed else {})}, self.cwd, self._message, self._exited)
+                           {**child_env("codex", self.run, self.config_dir, token, self.live), **(NO_PLACE if self.boxed else {})}, self.cwd, self._message, self._exited)
         self.rpc = JsonRpc(self.child.send, self._request, self._notification)
         try:
             await self.child.start()
@@ -85,10 +85,14 @@ class CodexAdapter:
         hello = await self._call("initialize", {"clientInfo": {"name": "agent-room", "version": "0.1.0"},
                                                "capabilities": {"experimentalApi": True}})  # interrupt() needs it
         await self.rpc.notify("initialized")
-        others = {}
-        if boxed:  # tool servers of the user's would be a way around the sandbox. Only their names are looked at
+        others, skills = {}, []
+        if self.boxed:  # tool servers of the user's would be a way around the sandbox. Only their names are looked at
             theirs = (await self._call("config/read", {"includeLayers": False}))["config"].get("mcp_servers") or {}
             others = {name: {"enabled": False} for name in theirs if name != "room"}
+            # So would their skills: `$name` in a message, also in what a test printed, has Codex itself read the file into the conversation.
+            # shortcut: those that are there now; one that the user makes later is off from the next start on.
+            listed = (await self._call("skills/list", {"cwds": [str(self.cwd)], "forceReload": True}))["data"]
+            skills = [{"name": name, "enabled": False} for name in sorted({skill["name"] for place in listed for skill in place["skills"]})]
         policy = {"cwd": self.cwd, "approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": SANDBOX[mode],
                   "developerInstructions": instructions(self.choice),
                   **({"model": self.choice["model"]} if "model" in self.choice else {}),
@@ -96,15 +100,16 @@ class CodexAdapter:
                              "features": {"apps": False,  # no connectors of the user's ChatGPT account
                                           "goals": False,  # no turns that nobody asked for
                                           "multi_agent_v2": False,  # no helpers: they go on after an interrupt
-                                          **(NO_TOOLS if boxed else {})},
+                                          **(NO_TOOLS if self.boxed else {})},
+                             **({"skills": {"config": skills}} if skills else {}),
                              "agents": {"enabled": False},  # this too, for each of the two brings them
                              "shell_environment_policy": {"exclude": ["AGENT_ROOM_TOKEN"]},  # a command is not the agent
-                             "web_search": "disabled" if boxed else "cached",  # OpenAI's own copy of the web; "live" opens any address, unasked
+                             "web_search": "disabled" if self.boxed else "cached",  # OpenAI's own copy of the web; "live" opens any address, unasked
                              "sandbox_workspace_write": {"network_access": False, "writable_roots": [],
                                                          "exclude_tmpdir_env_var": False, "exclude_slash_tmp": False},
                              "mcp_servers": {**others, "room": {"url": f"{base_url}/mcp/room", "bearer_token_env_var": "AGENT_ROOM_TOKEN",
                                                       # A command in the sandbox takes its time, and may wait for the one before it.
-                                                      **({"tool_timeout_sec": 2 * RUN_TIMEOUT} if boxed else {}),
+                                                      **({"tool_timeout_sec": 2 * RUN_TIMEOUT} if self.boxed else {}),
                                                       "default_tools_approval_mode": "approve"}}}}  # the hub judges each call (§9)
         try:
             thread = await (self._call("thread/resume", {"threadId": resume_id, "excludeTurns": True, **policy}) if resume_id
@@ -133,7 +138,8 @@ class CodexAdapter:
                 raise RuntimeError("no running turn to join")
             method, params = "turn/steer", {"threadId": self.thread_id, "expectedTurnId": self.turn_id, "input": params["input"]}
         else:
-            method, params = "turn/start", {**params, "summary": "auto"}
+            # No place either if a file of the user's names one (environments.toml), which counts more than NO_PLACE.
+            method, params = "turn/start", {**params, "summary": "auto", **({"environments": []} if self.boxed else {})}
             self.held = []
         try:
             result = await asyncio.wait_for(self.rpc.call(method, params), self.ACK_TIMEOUT)
@@ -237,7 +243,9 @@ class CodexAdapter:
             ref = hashlib.sha256(json.dumps([*ids, params.get("turnId"), kind, item.get("status")]).encode()).hexdigest() \
                 if all(isinstance(i, str) and i for i in ids) else None
             await self.emit({"type": "tool", "action": classify(kind), "tool": kind, "ref": ref})
-            if kind == "fileChange" and self.mode == "read-only" and item.get("status") == "completed":
+            if self.boxed and kind != "mcpToolCall" and item.get("status") != "declined":
+                await self.emit({"type": "violation", "detail": "it used a tool of its own, outside the sandbox", "ref": ref})  # §10.4
+            elif kind == "fileChange" and self.mode == "read-only" and item.get("status") == "completed":
                 await self.emit({"type": "violation", "detail": "a file was changed in read-only mode", "ref": ref})  # §9
 
     async def _completed(self, item):

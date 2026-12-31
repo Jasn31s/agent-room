@@ -5,6 +5,7 @@ This file is also a program, for which Python alone must be enough:
 
     python -I fence.py PROGRAM ARGUMENT...    start a program that has no way to the services of macOS
     python -I fence.py --try ...              from inside the wall: say what gets through it
+    python -I fence.py --ports FAMILY KIND    say which ports are in use
 """
 import asyncio
 import ctypes
@@ -27,12 +28,15 @@ STORES = frozenset(("registry.npmjs.org", "registry.yarnpkg.com", "pypi.org", "f
 AGE = 3  # days that a version of a package must have been in the store: most of the bad ones are found by then
 ASK = re.compile(rb"CONNECT ([a-z0-9.-]{1,253}):443 HTTP/1\.[01]\r\n", re.I)
 SYSTEM = tuple(map(Path, ("/usr", "/bin", "/sbin", "/System", "/opt/homebrew", "/Library/Frameworks", "/Library/Developer")))  # open in fence.sb
-MANAGERS = (".nvm", ".pyenv", ".nodenv", ".volta", ".asdf", ".bun")  # folders in the human's home that hold tools and nothing else
+# Folders in the human's home that hold tools and nothing else, and how those are told that it is not the HOME they see behind the wall.
+MANAGERS = {".nvm": "", ".pyenv": "", ".nodenv": "", ".bun": "", ".volta": "VOLTA_HOME", ".asdf": "ASDF_DATA_DIR", ".rustup": "RUSTUP_HOME"}
 # Knocks from behind the wall on each port that has to be closed. It wants to hear macOS's own no: nothing else ends with 0.
 KNOCK = """for port; do for host in 127.0.0.1 ::1; do
   said=$(/usr/bin/nc -zv -G 2 $host $port 2>&1)
   case $said in *"Operation not permitted"*) ;; *) echo "port $port of this Mac is not closed: $said"; exit 1;; esac
 done; done"""
+# Of what online() sets, what an older pip (before 24.2) and Yarn (before 4.10) do not know. They say this then, and do nothing.
+UNKNOWN = {"PIP_USE_DEPRECATED": b"invalid choice: 'legacy-certs'", "YARN_NPM_MINIMAL_AGE_GATE": b"settings found: npmMinimalAgeGate"}
 AWAY = "192.0.2.1"  # an address that belongs to nobody (RFC 5737)
 
 
@@ -58,23 +62,47 @@ def tools(private):
     for name in ("python3", "node", "git"):
         if found := shutil.which(name, path=path):
             whole = Path(os.path.realpath(found)).parents[1]
-            if whole.parent != home:
-                real.add(whole)
+            real.add(whole if whole.parent != home else whole / "lib")
     return sorted(p for p in real if p.is_dir() and not any(p.is_relative_to(s) for s in SYSTEM)
                   and not home.is_relative_to(p) and not private.is_relative_to(p) and not re.search(r'["\\\x00-\x1f]', str(p)))
+
+
+def _links(path):
+    """The links that a path leads through, each by its real place."""
+    found, here, rest = [], "/", path.split("/")[::-1]
+    while rest and len(found) < 40:  # so many are a circle for macOS, too
+        name = rest.pop()
+        if name in ("", "."):
+            continue
+        there = os.path.dirname(here) if name == ".." else os.path.join(here, name)
+        if os.path.islink(there):
+            found.append(there)
+            leads = os.readlink(there)
+            rest += leads.split("/")[::-1]
+            here = "/" if leads.startswith("/") else here
+        else:
+            here = there
+    return found
 
 
 def rules(write, network, read=()):
     """The text of the rules. Behind them a program changes the folders in `write` alone, and reads those, the system and `read`. By their real
     paths, because macOS compares the real path of a file and not the one that was asked for. But what ran there before can have put a link in the
-    place of such a folder, and that is not followed: the rules would open whatever it names."""
-    text = RULES.read_text()
-    for folder, more in (*((p, "") for p in read), *((p, " file-write*") for p in write)):
-        folder = _quoted(os.path.join(os.path.realpath(os.path.dirname(folder)), os.path.basename(folder)))
-        text += f"""(allow file-read-metadata file-test-existence (path-ancestors {folder}))
+    place of such a folder, and that is not followed: the rules would open whatever it names. What a link on the PATH names can be found out, no more."""
+    def folders(which, more=""):
+        for folder in which:
+            folder = _quoted(os.path.join(os.path.realpath(os.path.dirname(folder)), os.path.basename(folder)))
+            yield f"""(allow file-read-metadata file-test-existence (path-ancestors {folder}))
 (allow file-read* file-test-existence{more} (subpath {folder}))
 """
-    return text + network
+            if more and network:  # servers of their own that have a file for an address
+                yield f"(allow network-bind network-inbound network-outbound (subpath {folder}))\n"
+
+    links = {link for p in os.environ.get("PATH", os.defpath).split(":") if os.path.isabs(p) for link in _links(p) if not re.search(r'["\\\x00-\x1f]', link)}
+    return "".join((
+        RULES.read_text(), *folders(read), *(f'(allow file-read-metadata file-test-existence (path-ancestors "{link}") (literal "{link}"))\n' for link in sorted(links)),
+        '(deny file-read* (regex #"/\\.asdf/installs/rust/[^/]+/credentials(\\.toml)?$") (regex #"/etc/npmrc$"))\n',  # logins, among the tools
+        *folders(write, " file-write*"), network))
 
 
 def servers(*ports):
@@ -94,12 +122,38 @@ def servers(*ports):
 async def listening(port):
     """The ports of this Mac where something listens already: a database, a debugger, a proxy that would go online for whoever asks it. `port` is the
     hub's, and so it is one of them. shortcut: as of now; what the human starts later can be reached by a command that runs by then."""
-    process = await asyncio.create_subprocess_exec("/usr/sbin/netstat", "-an", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE)
-    said = (await process.communicate())[0].decode(errors="replace")
-    ports = {a or b for a, b in re.findall(r"^(?:tcp\S*(?:\s+\d+){2}\s+\S+\.(\d+)\s+\S+\s+LISTEN\b|udp\S*(?:\s+\d+){2}\s+\S+\.(\d+)\s)", said, re.M)}
-    if str(port) not in ports:
+    async def said(*argv):
+        process = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE)
+        return (await process.communicate())[0].decode(errors="replace")
+
+    # Not the end of a connection that a program has with somebody far away, as browsers have many: that hears nobody else.
+    found = re.findall(r"^(?:tcp\S*(?:\s+\d+){2}\s+\S+\.(\d+)\s+\S+\s+LISTEN\b|udp\S*(?:\s+\d+){2}\s+\S+\.(\d+)\s+\*\.\*)", await said("/usr/sbin/netstat", "-an"), re.M)
+    ports = {int(a or b) for a, b in found}
+    if int(port) not in ports:  # macOS 27 does not tell a program of others' any more, but one that is in use cannot be had
+        try:
+            ports = {p for tried in await asyncio.gather(*(said(sys.executable, "-I", __file__, "--ports", family, kind) for family in ("4", "6") for kind in ("tcp", "udp")))
+                     for p in json.loads(tried)}
+        except ValueError:
+            ports = set()
+    if int(port) not in ports:
         raise NoFence("macOS does not say which ports are in use, and a command could reach what listens there")
-    return sorted(map(int, ports))
+    return sorted(ports)
+
+
+def _in_use(family, kind):
+    """The ports of this Mac that cannot be had, because somebody has them."""
+    taken = []
+    for port in range(1, 1 << 16):
+        with socket.socket(socket.AF_INET6 if family == "6" else socket.AF_INET, socket.SOCK_STREAM if kind == "tcp" else socket.SOCK_DGRAM) as s:
+            if family == "6":
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            try:
+                s.bind(("", port))
+            except OSError as e:
+                if e.errno not in (errno.EADDRINUSE, errno.EACCES):
+                    raise
+                taken.append(port)
+    return taken
 
 
 def packages(port):
@@ -113,20 +167,58 @@ def wall(file, text):
     return [sys.executable, "-I", __file__, SANDBOX, "-f", str(file)]
 
 
-def who():
-    """What a command there has in its environment, because it cannot ask macOS who it is."""
-    return dict.fromkeys(("USER", "LOGNAME"), os.environ.get("USER") or "agent")
+def who(tmp):
+    """What a command there has in its environment, because it cannot ask macOS who it is, nor for a place for what Apple's git and clang remember."""
+    home = Path(os.path.realpath(Path.home()))
+    return {**dict.fromkeys(("USER", "LOGNAME"), os.environ.get("USER") or "agent"), "xcrun_db": f"{tmp}/xcrun_db",
+            **{name: str(home / folder) for folder, name in MANAGERS.items() if name and (home / folder).is_dir()}}
 
 
 # ---- the gate: the only way out, for setup -----------------------------------------------------
 
-def online(port):
+def online(port, cwd):
     """What sends the usual package tools through the gate, and has them take no version that is younger than AGE days."""
     gate, day = f"http://127.0.0.1:{port}", (datetime.now(UTC) - timedelta(days=AGE)).strftime("%Y-%m-%dT00:00:00Z")
-    return {**dict.fromkeys(("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"), gate), "NODE_USE_ENV_PROXY": "1",
+    minutes = str(AGE * 24 * 60)
+    return {**dict.fromkeys(("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "YARN_HTTPS_PROXY", "YARN_HTTP_PROXY"), gate), "NODE_USE_ENV_PROXY": "1",
             "PIP_USE_DEPRECATED": "legacy-certs",  # else pip asks a service of macOS about each certificate
-            "npm_config_before": day, "PIP_UPLOADED_PRIOR_TO": day, "UV_EXCLUDE_NEWER": day,
-            "pnpm_config_minimum_release_age": str(AGE * 24 * 60), "YARN_NPM_MINIMAL_AGE_GATE": f"{AGE}d"}
+            "npm_config_before": day, "PIP_UPLOADED_PRIOR_TO": day,
+            # Not in a project of uv's: it would be written into uv.lock, and each command without it would want to go online and make a new one.
+            # shortcut: one line that begins such a project and adds to it does that; have uv told by a file when somebody meets it.
+            **({} if (Path(cwd) / "pyproject.toml").exists() else {"UV_EXCLUDE_NEWER": day}),
+            "pnpm_config_minimum_release_age": minutes, "npm_config_minimum_release_age": minutes,  # pnpm 11 and 10
+            "YARN_NPM_MINIMAL_AGE_GATE": minutes}
+
+
+def _asks_for(hello):
+    """The server that the first message of a TLS connection names. None if that is not one name for all to see: many sites lie at the address of a
+    store, and it is this name that leads to one. A second one can be hidden there (ECH)."""
+    def number(at, size=2):
+        return int.from_bytes(hello[at:at + size])
+
+    try:
+        if hello[0] != 1 or number(1, 3) + 4 != len(hello):
+            return None
+        at = 38  # after its version and a random number
+        at += 1 + hello[at]  # the session
+        at += 2 + number(at)  # ciphers
+        at += 1 + hello[at]  # compression
+        if at + 2 + number(at) != len(hello):
+            return None
+        at, found = at + 2, []
+        while at < len(hello):
+            kind, size = number(at), number(at + 2)
+            if kind == 0:
+                found.append(hello[at + 4:at + 4 + size])
+            elif kind == 0xFE0D:
+                return None
+            at += 4 + size
+        name = found[0][5:]
+        if at != len(hello) or len(found) != 1 or found[0][:5] != (len(name) + 3).to_bytes(2) + b"\0" + len(name).to_bytes(2):
+            return None
+        return name.decode("ascii").lower()
+    except (IndexError, UnicodeDecodeError):
+        return None
 
 
 async def _pour(reader, writer):
@@ -141,7 +233,8 @@ async def _pour(reader, writer):
 @asynccontextmanager
 async def gate(refused, connect=asyncio.open_connection):
     """A proxy on 127.0.0.1 for as long as this lasts. It connects to port 443 of the STORES and to nothing else; the names of others go into
-    `refused`, a set. Yields its port. shortcut: it goes online directly; take the human's own proxy when somebody has to use one."""
+    `refused`, a set. Yields its port. shortcut: it goes online directly; take the human's own proxy when somebody has to use one. And the first
+    message has to come in one piece, as that of every usual program does."""
     tasks = set()
 
     async def one(reader, writer):
@@ -156,7 +249,12 @@ async def gate(refused, connect=asyncio.open_connection):
                     writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                     return await writer.drain()
                 far, out = await connect(name, 443)
-            writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
+                writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
+                start = await reader.readexactly(5)
+                hello = await reader.readexactly(int.from_bytes(start[3:])) if start[0] == 22 else b""  # a handshake
+                if (asked := _asks_for(hello)) != name:
+                    return refused.add(asked or "a server that it did not name")
+                out.write(start + hello)
             await asyncio.gather(_pour(reader, out), _pour(far, writer))
         except (OSError, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.CancelledError):
             pass  # what came for it is gone, or the gate is closing
@@ -192,7 +290,7 @@ async def holds(home, limit=30):
             before = wall(folder / "rules", rules((folder / "repo", folder / "tmp"), servers(port), [*tools(home), *python]))
             process = await asyncio.create_subprocess_exec(
                 *before, os.path.realpath(sys.executable), "-I", __file__, "--try", str(port), str(os.getpid()), str(folder), str(Path.home()),
-                cwd=folder / "repo", env={"PATH": os.defpath, "HOME": str(folder / "tmp"), **who()}, start_new_session=True,
+                cwd=folder / "repo", env={"PATH": os.defpath, "HOME": str(folder / "tmp"), **who(folder / "tmp")}, start_new_session=True,
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             try:
                 async with asyncio.timeout(limit):
@@ -263,6 +361,8 @@ def _try(port, pid, folder, home):
 if __name__ == "__main__":
     if sys.argv[1] == "--try":
         print(json.dumps(_try(*sys.argv[2:])))
+    elif sys.argv[1] == "--ports":
+        print(json.dumps(_in_use(*sys.argv[2:])))
     else:
         # A copy of launchctl gets through the rules and could have macOS start a job that is installed already. What has no way to macOS's
         # services has no way to that one, and all that it starts has none either.

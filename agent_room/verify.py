@@ -34,7 +34,9 @@ from .sanitize import scrub
 
 log = logging.getLogger("agent_room")
 
-GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false")
+# Without Git LFS: it has none of the project's large files in the hub's folders, and would go online for them, to the address that a commit names.
+GIT = ("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.splitIndex=false",
+       "-c", "filter.lfs.process=", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.clean=", "-c", "filter.lfs.required=false")
 LOOK = 4  # seconds for a git call that takes none: an agent can put a named pipe where git expects a file
 WRITE = 300  # seconds for writing the files of a new worktree
 CLONE = 1800  # seconds for getting a project
@@ -59,8 +61,9 @@ RAW, EDGE = 1 << 16, 1 << 14  # bytes held while it runs, and how much of their 
 # the old bash of a Mac stops there if it cannot start one more process.
 # It is a grandchild: a test program that waits for all its children would wait for the watcher too. And it ignores the hang-up
 # that a terminal sends when the hub that held it has gone (terminal.py): the watcher shares the group of the shell.
+# It is not behind the wall, so it leaves the folder first: with a PATH like ".:/bin" an agent's file `cat` would run there.
 KILLER = shlex.join((sys.executable, "-I", session.__file__))
-WATCHED = f'exec 3<&0; ( (trap "" HUP; exec >/dev/null 2>&1; cat <&3; trap "kill -KILL 0" EXIT; {KILLER} $$) & ); exec 3<&- </dev/null; exec "$@"'
+WATCHED = f'exec 3<&0; ( (cd /; trap "" HUP; exec >/dev/null 2>&1; cat <&3; trap "kill -KILL 0" EXIT; {KILLER} $$) & ); exec 3<&- </dev/null; exec "$@"'
 
 
 class GitError(Exception):
@@ -305,6 +308,12 @@ async def commit(home, project, name):
     return found.pop() if found else None
 
 
+async def follows(home, project, old, new):
+    """Whether the history of a commit holds another one, or is that one."""
+    view = _view(home, project)
+    return await _git(f"--git-dir={view}", "merge-base", "--is-ancestor", old, new, cwd=view, check=False) is not None
+
+
 async def head(home, project, branch):
     """The commit that an agent's worktree is on, whatever the agent has checked out there."""
     _has_history(project)
@@ -522,6 +531,13 @@ def _move(home, path, tree, back=False):
         os.close(folder)
 
 
+async def _free(view, branch):
+    """Raise if a branch of the project is in the way of a new one."""
+    for other in (await _git(f"--git-dir={view}", "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/room", cwd=view)).splitlines():
+        if f"{other}/".startswith(f"{branch}/") or f"{branch}/".startswith(f"{other}/"):  # a branch cannot be a folder of others
+            raise GitError(f"the branch {other} already exists, and Agent Room does not reuse it: rename or delete it first")
+
+
 async def make_worktree(home, project, path, branch, record):
     """Make an agent's worktree on a new branch, from the commit the project has checked out, then call `record()`.
 
@@ -536,9 +552,7 @@ async def make_worktree(home, project, path, branch, record):
     for there in (path, shared / "worktrees" / entry):
         if os.path.lexists(there):
             raise GitError(f"{there} already exists, and Agent Room does not reuse it: move or remove it first")
-    for other in (await _git(f"--git-dir={view}", "for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/room", cwd=view)).splitlines():
-        if f"{other}/".startswith(f"{branch}/") or f"{branch}/".startswith(f"{other}/"):  # a branch cannot be a folder of others
-            raise GitError(f"the branch {other} already exists, and Agent Room does not reuse it: rename or delete it first")
+    await _free(view, branch)
     os.close(_open(home, "new", make=True))
     new, undo = Path(tempfile.mkdtemp(dir=Path(home) / "new")), []
     tree, index = new / "tree", new / "index"
@@ -586,6 +600,7 @@ async def make_copy(home, project, path, branch, record):
         raise GitError("the project has checked out no commit that Agent Room can read")
     if os.path.lexists(path):
         raise GitError(f"{path} already exists, and Agent Room does not reuse it: move or remove it first")
+    await _free(view, branch)  # else its work could not be brought back
     os.close(_open(home, "new", make=True))
     new = Path(tempfile.mkdtemp(dir=Path(home) / "new"))
     tree = new / "tree"
@@ -615,7 +630,7 @@ async def take(home, project, copy, name, base):
     view, (_, shared) = _view(home, project), _git_dirs(project)
     os.close(_open(home, "new", make=True))
     new = Path(tempfile.mkdtemp(dir=Path(home) / "new"))
-    tmp, pack = new / "tmp", new / "it.pack"
+    tmp, pack = Path(os.path.realpath(new)) / "tmp", new / "it.pack"
     try:
         tmp.mkdir()
         env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8", "HOME": str(tmp), "TMPDIR": str(tmp), "NAME": name, "BASE": base}
@@ -631,8 +646,8 @@ async def take(home, project, copy, name, base):
             folder = _open(shared, "objects", "pack", make=True)
             try:
                 for end in ("pack", "idx"):  # in this order, because git looks for the second. shortcut: read whole; copy in parts for huge ones
-                    with suppress(FileExistsError):
-                        _create(folder, f"pack-{said}.{end}", (new / f"it.{end}").read_bytes())
+                    _create(folder, half := f"tmp_pack_{secrets.token_hex(8)}", (new / f"it.{end}").read_bytes())
+                    os.rename(half, f"pack-{said}.{end}", src_dir_fd=folder, dst_dir_fd=folder)  # never half a pack under a name that git reads
             finally:
                 os.close(folder)
             if not await _commit(view, sha):
@@ -651,10 +666,11 @@ async def set_branch(home, project, branch, sha):
     view, (own, shared) = _view(home, project), _git_dirs(project)
     old = await _commit(view, f"refs/heads/{branch}")
     if old is None:
+        await _free(view, branch)
         return _make_branch(shared, branch, sha)
     if old == sha:
         return None
-    if await _git(f"--git-dir={view}", "merge-base", "--is-ancestor", old, sha, cwd=view, check=False) is None:
+    if not await follows(home, project, old, sha):
         raise GitError(f"the branch {branch} has commits that this agent's copy no longer has: rename or delete that branch first")
     for place in (own, shared, *(shared / "worktrees").glob("*")):
         if (place / "HEAD").exists() and _checked_out(place) == f"refs/heads/{branch}":
@@ -699,9 +715,9 @@ def _shown(tails, where):
 
 
 def own_folders(*folders):
-    """What a command behind the wall needs beside its work. One that an earlier command made a link instead is a folder again: nothing would work there."""
+    """What a command behind the wall needs beside its work. One that an earlier command made a link or a file instead is a folder again."""
     for folder in folders:
-        if folder.is_symlink():
+        if folder.is_symlink() or folder.exists() and not folder.is_dir():
             folder.unlink()
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
 
@@ -710,24 +726,36 @@ async def walled(line, env, cwd, limit, closed, write, rules, home, read=(), out
     """_execute() a line behind the wall (§10.3), where it changes the folders in `write` alone, and reads those, `read` and this Mac's tools.
     It reaches the servers on this Mac but those on the ports in `closed`, with None the package stores, and with () nothing. `rules` is where the
     wall's rules are kept. Raises NoFence if the wall does not start, or leaves one of those ports open."""
-    refused = set()
+    refused, loop = set(), asyncio.get_running_loop()
+    ends = loop.time() + limit
+
+    def left():
+        return max(ends - loop.time(), 0)
+
     async with fence.gate(refused) if closed is None else nullcontext() as gate:  # it closes with the line: another one could reach it
         network = fence.packages(gate) if closed is None else fence.servers(*closed) if closed else ""
         wall = fence.wall(rules, fence.rules(write, network, (*fence.tools(home), *read)))
-        env = {**env, **fence.who(), **(fence.online(gate) if closed is None else {})}
-        code, tail = await _execute([*wall, "/bin/sh", "-c", fence.KNOCK, "sh", *map(str, closed or ())], env, cwd, limit)
+        env = {**env, **fence.who(env["TMPDIR"]), **(fence.online(gate, cwd) if closed is None else {})}
+        code, tail = await _execute([*wall, "/bin/sh", "-c", fence.KNOCK, "sh", *map(str, closed or ())], env, cwd, left())
+        if code is None:  # nobody knows yet whether they are closed
+            return code, tail
         if code:  # else its exit status would be taken for that of the line
             raise fence.NoFence(f"the sandbox does not start: {scrub(tail.kept.decode(errors='replace')).strip()[-200:]}")
-        code, tail = await _execute([*wall, "/bin/sh", "-c", line], env, cwd, limit, out=out)
-    if code and refused:
+        code, tail = await _execute([*wall, "/bin/sh", "-c", line], env, cwd, left(), out=out)
+        for name, words in fence.UNKNOWN.items():
+            if name in env and words in tail.kept:  # shortcut: all of the line again, because no setting is for new versions only
+                del env[name]
+                code, tail = await _execute([*wall, "/bin/sh", "-c", line], env, cwd, left(), out=out)
+    if refused:  # whatever the exit status: with `npm install | tail` it is that of tail
         tail.data_received(f"\nAgent Room: this may only reach npm and PyPI, and it wanted {', '.join(sorted(refused))}\n".encode())
     return code, tail
 
 
-async def run(home, project, sha, setup, tests, limit, closed=None):
-    """Check one commit out into a new folder of its own, run the room's commands on it and delete the folder again. With `closed`, the ports that
-    tests must not reach, the commands are behind the wall (§10.3). Raises NoFence if that does not start: then nothing has run."""
-    loop, top = asyncio.get_running_loop(), Path(home) / "verify"
+async def run(home, project, sha, setup, tests, limit, port=None, alone=False):
+    """Check one commit out into a new folder of its own, run the room's commands on it and delete the folder again. With `port`, the hub's, the
+    commands are behind the wall (§10.3), and tests reach the other servers on this Mac, unless they are to be `alone`. Raises NoFence if the wall
+    does not start: then nothing has run."""
+    loop, top = asyncio.get_running_loop(), Path(os.path.realpath(home)) / "verify"
     where = top / secrets.token_hex(8)  # a process that outlived its run knows where that one was, and not this one
     began, tails, step, code = loop.time(), [], "checkout", None
 
@@ -748,15 +776,18 @@ async def run(home, project, sha, setup, tests, limit, closed=None):
             # depend on the commit alone. shortcut: all of the history, each time; keep a copy when that is slow.
             await _git("init", "--quiet", str(repo), cwd=where, limit=left())
             await _git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(_view(home, project)), sha, cwd=repo, limit=left())
-            await _git("checkout", "--quiet", "--detach", sha, cwd=repo, limit=left())
+            # A filter of the user's own does what it is told in files that the commit can bring. Not where the commit is to stay in.
+            theirs = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"} if port else {}
+            await _git("checkout", "--quiet", "--detach", sha, cwd=repo, limit=left(), **theirs)
         except TimeoutError:
             return ended("timed out")
         env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8",
                "HOME": str(where / "home"), "TMPDIR": str(where / "tmp")}
         for step, line in (("setup", setup), ("tests", tests)):
             if line.strip():
-                if closed:
-                    code, tail = await walled(line, env, repo, left(), None if step == "setup" else closed,
+                if port:  # what listens now: setup may have taken long
+                    closed = None if step == "setup" else await fence.listening(port) if alone else [port]
+                    code, tail = await walled(line, env, repo, left(), closed,
                                               (repo, where / "home", where / "tmp"), where / "rules", home)
                 else:
                     code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())

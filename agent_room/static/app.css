@@ -284,7 +284,7 @@ dialog form > .tick { flex-direction: row; align-items: center; margin-top: -8px
 .pair label { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 6px; }
 .pair .few { flex: 0 0 92px; }
 #brain .tick { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
-.tick input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.tick input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 :is(#modes, #what) { margin: 0 -8px; }
 :is(#modes, #what) legend { padding-left: 8px; }
 :is(#modes, #what) label { position: relative; display: grid; grid-template-columns: 1fr 16px; align-items: center; column-gap: 12px; margin-top: 2px; padding: 9px 12px 9px 8px; border-radius: var(--r-row); }
