@@ -1319,7 +1319,7 @@ An agent saying "tests pass" is a claim. A `test_runs` row is a fact the hub pro
   what the commit tells it, outside.
 - Setup and tests run in it through `/bin/sh -c`, on a Mac in the hub's sandbox (§10.3). If that does not hold, nothing runs and the run ends as an
   `error` that says why. The human, and no agent, can have one run of their own outside it; its result says so. Each has a session of its own, no stdin, and as its environment `PATH`,
-  `LANG` and an empty `HOME` and `TMPDIR`. Checkout, setup and tests share 900 seconds. Then every process of the session is
+  `LANG` and an own `HOME` and `TMPDIR`, empty but for what §10.3 names. Checkout, setup and tests share 900 seconds. Then every process of the session is
   killed, whatever its process group (`timeout` makes one of its own), the folder deleted, and the ending stored, in that order.
   A hub that dies takes the run with it: a watcher in the session does that killing.
 - The ending is stored together with one `test` message, addressed to the agent that asked. The hub's verdict is its first
@@ -1478,10 +1478,12 @@ rules that deny everything they do not name (`fence.sb`, `fence.py`). In them a 
 It gets the environment that a run has always had: `PATH`, `LANG`, an own `HOME` and `TMPDIR`, a user name and a copy of what Apple's `xcrun`
 has found out for the human (else Apple's git looks for Xcode again, for seconds); and where the tools of the human's home
 are that would look for themselves in `HOME`. With the gate also what sends the package tools there. Of that an old pip or Yarn does not know everything
-and stops: the hub sees its words and starts the whole line once more without it.
+and stops: the hub sees its words and starts the whole line once more without it. Whether the project is one of uv's is looked up behind the wall
+too, because what lies there is up to the agent.
 
-**Which ports are in use** `netstat` says, but on macOS 27 it does not tell a program about the others. There `nettop` does (`fence.listening`). The hub
-knows that it listens itself: a list without its own port is not believed, and without a list no command of a Turbo agent runs.
+**Which ports are in use** `nettop` says (`fence.listening`), at each command of a Turbo agent. The hub knows that it listens itself: a list without its own
+port is not believed, and without a list no command runs but one with `packages`, which reaches none of them. It is not `netstat`, because on macOS 27
+that names no port of another program, and because it prints the names of socket files: an agent could write itself a list with the hub's port alone.
 
 **macOS leaves some denies out.** With `(remote ip "localhost:*")` allowed and `(remote ip "localhost:P")` denied, macOS 15, 26 and 27 let a
 program connect to nine out of ten ports P, depending on the number. Tried on GitHub's Macs, the form in `servers()` (allowed as `tcp` and `udp`,
@@ -1501,7 +1503,8 @@ What it is not:
 - No rule lets a server run and keeps other computers from it. While a command runs, others in the same network can reach a server that it opens.
 - A server that the human starts after a command has begun can be reached by that command.
 - A process that leaves its session (`setsid`) outlives the run. It is still held, but by the rules of a folder that is gone.
-- A command can find out whether a file with a given name exists anywhere, but not read it or list a folder: macOS says "no such file" for a missing one.
+- A command can find out whether a file with a given name exists in the human's folders, but not read it or list a folder: macOS says "no such file" for
+  a missing one.
 - Files of other agents and of the hub below a folder that is on the hub's `PATH` can be read.
 
 ### 10.4 An agent with Turbo and a real program

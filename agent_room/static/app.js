@@ -204,8 +204,8 @@ const MODE = {  // in a few words, and in full
   "workspace": ["edits files in this project", "Edits files and runs commands in this project without asking. Asks before it changes your files outside the project, and before a command goes online. Can read your files outside the project without asking."],
   "turbo": ["decides by itself", "Works without asking you, also online and outside this project, with your rights on this Mac. Still asks before it spends money, publishes, deletes, or uses a login, your connected services or an administrator's rights. Agent Room knows these by their words, so one can slip through. With the real AIs on, Turbo works in a sandbox instead."],
 };
-// Whether Turbo can't even be asked for. If the sandbox did not hold, it can: the hub refuses, and tries it again.
-const noTurbo = () => Boolean(state.no_turbo) && !state.no_turbo.startsWith("the sandbox does not hold");
+// Whether Turbo can't even be asked for. While the sandbox is tried, or if it did not hold, it can: the hub refuses, and tries it again.
+const noTurbo = () => Boolean(state.no_turbo?.startsWith("with the real AIs on"));
 const BOXED = "Works without asking you, in a sandbox: on its own copy of the project, without the internet, your other files or your logins. It can install packages from npm and PyPI, and asks for versions that are at least three days old. What it commits comes into your project only when you bring it back.";
 const MODELS = {  // what the dialog offers besides the program's own choice. shortcut: written down here; ask the programs when a list goes out of date
   claude: { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" },
@@ -243,7 +243,7 @@ function render(next) {
     const turbo = $("modes").querySelector("[value=turbo]"), why = state.no_turbo;
     turbo.disabled = noTurbo();
     if (turbo.disabled && turbo.checked) turbo.form.elements.mode.value = "workspace";
-    put(turbo.parentElement.querySelector("span"), why ? `Not now: ${why}.${turbo.disabled ? "" : " Choose it all the same to have the sandbox tried again."}` : BOXED);
+    put(turbo.parentElement.querySelector("span"), why ? `Not now: ${why}.` : BOXED);
   }
   renderLook();
   renderCards(state.requests.filter((r) => r.waiting));

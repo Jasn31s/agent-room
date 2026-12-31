@@ -34,9 +34,10 @@ KNOCK = """for port; do for host in 127.0.0.1 ::1; do
   said=$(/usr/bin/nc -zv -G 2 $host $port 2>&1)
   case $said in *"Operation not permitted"*) ;; *) echo "port $port of this Mac is not closed: $said"; exit 1;; esac
 done; done"""
-# How macOS tells which ports hear whoever asks. Not the end of a connection that a program has with somebody far away, as browsers have many.
-PORTS = ((r"^(?:tcp\S*(?:\s+\d+){2}\s+\S+\.(\d+)\s+\S+\s+LISTEN\b|udp\S*(?:\s+\d+){2}\s+\S+\.(\d+)\s+\*\.\*)", "/usr/sbin/netstat", "-an"),
-         (r"(?:tcp|udp)[46] \S*[:.](\d+)<->\*[:.]\*,()", "/usr/bin/nettop", "-L", "1", "-n", "-x"))  # on macOS 27 the first names no other program's
+PORTS = "/usr/bin/nettop", "-L", "1", "-n", "-x"  # what tells which ports are in use
+# uv in a project of its own is not told the age: it would be written into uv.lock, and each command without it would want to go online and make a new
+# one. shortcut: one line that begins such a project and adds to it does that, and so does one that lies deeper; have uv told by a file then.
+OWN = 'for uv_project in pyproject.toml */pyproject.toml */*/pyproject.toml; do [ -e "$uv_project" ] && unset UV_EXCLUDE_NEWER && break; done\n'
 # Of what online() sets, what an older pip (before 24.2) and Yarn (before 4.10) do not know. They say this then, and do nothing.
 UNKNOWN = {"PIP_USE_DEPRECATED": b"invalid choice: 'legacy-certs'", "YARN_NPM_MINIMAL_AGE_GATE": b"settings found: npmMinimalAgeGate"}
 AWAY = "192.0.2.1"  # an address that belongs to nobody (RFC 5737)
@@ -124,12 +125,14 @@ def servers(*ports):
 async def listening(port):
     """The ports of this Mac where something listens already: a database, a debugger, a proxy that would go online for whoever asks it. `port` is the
     hub's, and so it is one of them. shortcut: as of now; what the human starts later can be reached by a command that runs by then."""
-    for pattern, *argv in PORTS:
-        process = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, cwd="/")
-        ports = {int(a or b) for a, b in re.findall(pattern, (await process.communicate())[0].decode(errors="replace"), re.M)}
-        if int(port) in ports:
-            return sorted(ports)
-    raise NoFence("macOS does not say which ports are in use, and a command could reach what listens there")
+    process = await asyncio.create_subprocess_exec(*PORTS, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, cwd="/")
+    said = (await process.communicate())[0].decode(errors="replace")
+    # Not the end of a connection that a program has with somebody far away, as browsers have many. An agent can add to this list with the name of a
+    # program, and leave nothing out. (With netstat it could: that names no port of others on macOS 27, and prints the names of sockets.)
+    ports = {n for found in re.findall(r"(?:tcp|udp)[46] \S*[:.](\d+)<->\*[:.]\*,", said) if 0 < (n := int(found)) < 1 << 16}
+    if process.returncode or int(port) not in ports:
+        raise NoFence("macOS does not say which ports are in use, and a command could reach what listens there")
+    return sorted(ports)
 
 
 def packages(port):
@@ -152,16 +155,13 @@ def who(tmp):
 
 # ---- the gate: the only way out, for setup -----------------------------------------------------
 
-def online(port, cwd):
+def online(port):
     """What sends the usual package tools through the gate, and has them take no version that is younger than AGE days."""
     gate, day = f"http://127.0.0.1:{port}", (datetime.now(UTC) - timedelta(days=AGE)).strftime("%Y-%m-%dT00:00:00Z")
     minutes = str(AGE * 24 * 60)
     return {**dict.fromkeys(("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "YARN_HTTPS_PROXY", "YARN_HTTP_PROXY"), gate), "NODE_USE_ENV_PROXY": "1",
             "PIP_USE_DEPRECATED": "legacy-certs",  # else pip asks a service of macOS about each certificate
-            "npm_config_before": day, "PIP_UPLOADED_PRIOR_TO": day,
-            # Not in a project of uv's: it would be written into uv.lock, and each command without it would want to go online and make a new one.
-            # shortcut: one line that begins such a project and adds to it does that, and so does one that lies deeper; have uv told by a file then.
-            **({} if any(next(Path(cwd).glob(deep + "pyproject.toml"), None) for deep in ("", "*/", "*/*/")) else {"UV_EXCLUDE_NEWER": day}),
+            "npm_config_before": day, "PIP_UPLOADED_PRIOR_TO": day, "UV_EXCLUDE_NEWER": day,  # see OWN
             "pnpm_config_minimum_release_age": minutes, "npm_config_minimum_release_age": minutes,  # pnpm 11 and 10
             "YARN_NPM_MINIMAL_AGE_GATE": minutes}
 

@@ -89,8 +89,8 @@ What the sandbox does not do:
 - The AI's maker sees the code that the AI reads, as always.
 - What the agent wrote can do harm once you run it yourself, or push it to where something runs it. Look at it first, or run it under Tests.
 - To install packages a command may reach npm and PyPI, and nothing else. npm, pip, uv, pnpm and Yarn are asked there to take no version that is younger
-  than three days. Old versions of them don't know how, and uv isn't asked in a project of its own, because it would write that into the project. An agent
-  that a text has tricked can tell them otherwise, and could send your code out that way: Agent Room sees which store a program talks to, and not what it
+  than three days. Old versions of them don't know how, and uv isn't asked where a `pyproject.toml` lies in the project or up to two folders down, because it
+  would write that into the project. An agent that a text has tricked can tell them otherwise, and could send your code out that way: Agent Room sees which store a program talks to, and not what it
   says there.
 - A command can start a server, and until it ends other devices in your network can reach that server.
 - Docker, Xcode, the iPhone simulator, browsers, web search and your own skills don't work in it.

@@ -941,7 +941,9 @@ class Hub:
             why = "with the real AIs on, only Claude Code and Codex can have Turbo"
         if why:
             if self.live and fence.MAC:
+                again = self.wall_tried and self._wall
                 self.try_wall()  # the human wants it, and this Mac may only have been too busy
+                why += ". It is being tried again: ask once more in a few seconds" if again and self._wall is not again else ""
             raise HubError(why)
 
     @property

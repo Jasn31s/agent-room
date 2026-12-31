@@ -30,7 +30,7 @@ CASES = [
     ("old tool", "verify", "if n in env and words in tail.kept), None)", "if False), None)"),
     ("piped", "verify", "    if refused:  # whatever", "    if code and refused:  # whatever"),
     ("said", "hub", '"outside the sandbox" if run.outside else ""', '"outside the sandbox" if run.outside and result.state == "passed" else ""'),
-    ("uv", "fence", 'if any(next(Path(cwd).glob(deep + "pyproject.toml"), None) for deep in ("", "*/", "*/*/")) else', "if False else"),
+    ("uv", "verify", '(fence.OWN if closed is None else "")', '""'),
     ("homes", "fence", "for folder, name in MANAGERS.items() if name and (home / folder).is_dir()", "for folder, name in {}.items()"),
     ("links", "fence", "for link in sorted(links)),", "for link in ()),"),
     ("logins", "fence", '(regex #"/etc/npmrc$")', ""),
@@ -47,11 +47,13 @@ CASES = [
     ("no commit there", "hub", "if box and not a and sha and", "if box and not a and"),
     ("two names", "fence", "or len(found) != 1 ", ""),
     ("first port", "fence", 'KNOCK = """for port; do', 'KNOCK = """for port in $1; do'),
-    ("ages", "fence", '"npm_config_before": day, "PIP_UPLOADED_PRIOR_TO": day,', ""),
+    ("ages", "fence", '"npm_config_before": day, "PIP_UPLOADED_PRIOR_TO": day, ', ""),
     ("rules", "verify", 'where / "rules", home)', 'repo / "rules", home)'),
     ("environment", "verify", "env = {**env, **fence.who(", "env = {**os.environ, **env, **fence.who("),
-    ("macOS 27", "fence", '         (r"(?:tcp|udp)[46]', '         (r"(?:nothing)'),
-    ("uv deeper", "fence", '("", "*/", "*/*/")', '("",)'),
+    ("half a list", "fence", "if process.returncode or int(port) not in ports:", "if int(port) not in ports:"),
+    ("no list", "fence", "if process.returncode or int(port) not in ports:", "if process.returncode:"),
+    ("no port", "fence", "if 0 < (n := int(found)) < 1 << 16", "if (n := int(found))"),
+    ("uv deeper", "fence", "*/pyproject.toml */*/pyproject.toml;", ";"),
     ("remembered", "verify", '_remembered(Path(env["TMPDIR"]))', "pass"),
     ("remembered through a link", "verify", "folder = _open(tmp.parent, tmp.name)", "folder = _open(tmp)"),
     # an agent in the sandbox
@@ -102,7 +104,10 @@ def run(case):
         file, tmp = Path(there, "agent_room", f"{short}.py"), Path(there, "tmp")
         file.write_text(file.read_text().replace(old, new))
         tmp.mkdir()
-        done = subprocess.run([sys.executable, "-m", "unittest", "tests.fence"], cwd=there, env={**os.environ, "TMPDIR": str(tmp)}, capture_output=True, text=True)
+        try:
+            done = subprocess.run([sys.executable, "-m", "unittest", "tests.fence"], cwd=there, env={**os.environ, "TMPDIR": str(tmp)}, capture_output=True, text=True, timeout=200)
+        except subprocess.TimeoutExpired:  # an agent asks, and nobody answers
+            return label, ["no end"]
     failed = [line.split()[1] for line in done.stderr.splitlines() if line.startswith(("FAIL: ", "ERROR: "))]
     return label, failed if done.returncode and "Ran " in done.stderr else [done.stderr[-300:]] if done.returncode else []
 

@@ -140,17 +140,16 @@ class Tests(UiCase):
         form = await self.open("Add an agent")
         turbo = form.get_by_role("radio", name="Turbo")
         await self.seen(form, "Not now: Agent Room is still trying out its sandbox.")
-        await expect(turbo).to_be_disabled()
+        await self.fill(form, Name="t")
+        await turbo.check()
         with mock.patch.object(fence, "holds", mock.AsyncMock(return_value="it does not start on this Mac (TimeoutError)")):
             self.hub.try_wall()
             await self.hub._wall
-        await self.seen(form, "it does not start on this Mac (TimeoutError). Choose it all the same to have the sandbox tried again.")
-        await self.fill(form, Name="t")
-        await turbo.check()
+        await self.seen(form, "Not now: the sandbox does not hold on this Mac: it does not start on this Mac (TimeoutError).")
         await self.press(form, "Add agent")
-        await self.seen(form, "the sandbox does not hold on this Mac")
+        await self.seen(form, "(TimeoutError). It is being tried again: ask once more in a few seconds")
         await self.seen(form, "on its own copy of the project, without the internet, your other files or your logins")
-        await turbo.check()
+        await expect(turbo).to_be_checked()  # or the next try would add one that works outside
         await self.press(form, "Add agent")
         await self.seen(self.agent_box("t"), "Idle")
         await self.open_row("t")

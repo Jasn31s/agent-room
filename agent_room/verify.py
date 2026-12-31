@@ -747,12 +747,13 @@ async def walled(line, env, cwd, limit, closed, write, rules, home, read=(), out
         network = fence.packages(gate) if closed is None else fence.servers(*closed) if closed else ""
         wall = fence.wall(rules, fence.rules(write, network, (*fence.tools(home), *read)))
         _remembered(Path(env["TMPDIR"]))
-        env = {**env, **fence.who(env["TMPDIR"]), **(fence.online(gate, cwd) if closed is None else {})}
+        env = {**env, **fence.who(env["TMPDIR"]), **(fence.online(gate) if closed is None else {})}
         code, tail = await _execute([*wall, "/bin/sh", "-c", fence.KNOCK, "sh", *map(str, closed or ())], env, cwd, left())
         if code is None:  # nobody knows yet whether they are closed
             return code, tail
         if code:  # else its exit status would be taken for that of the line
             raise fence.NoFence(f"the sandbox does not start: {scrub(tail.kept.decode(errors='replace')).strip()[-200:]}")
+        line = (fence.OWN if closed is None else "") + line  # behind the wall too: what lies there is up to the agent
         code, tail = await _execute([*wall, "/bin/sh", "-c", line], env, cwd, left(), out=out)
         while code is not None and (name := next((n for n, words in fence.UNKNOWN.items() if n in env and words in tail.kept), None)):
             del env[name]  # shortcut: all of the line again, because no setting is for new versions only

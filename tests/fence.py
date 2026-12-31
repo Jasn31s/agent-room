@@ -91,18 +91,7 @@ class Rules(unittest.IsolatedAsyncioTestCase):
 
 
     async def test_which_ports_are_in_use(self):
-        before = """Active Internet connections (including servers)
-Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)
-tcp4       0      0  192.168.1.2.49160      140.82.112.22.443      ESTABLISHED
-tcp4       0      0  127.0.0.1.8765         *.*                    LISTEN
-tcp46      0      0  *.3000                 *.*                    LISTEN
-tcp6       0      0  ::1.5432               *.*                    LISTEN
-tcp4       0      0  127.0.0.1.8000         127.0.0.1.49161        TIME_WAIT
-udp4       0      0  *.5353                 *.*
-udp6       0      0  fe80::1%lo0.123        *.*
-udp4       0      0  192.168.1.2.51000      1.2.3.4.443
-"""
-        macos27 = """time,,interface,state,bytes_in,bytes_out,
+        said = """time,,interface,state,bytes_in,bytes_out,
 04:15:50.677469,postgres.1,,,0,0,
 04:15:50.676862,tcp4 127.0.0.1:8765<->*:*,,Listen,,,
 04:15:50.676862,tcp4 *:3000<->*:*,,Listen,,,
@@ -111,19 +100,17 @@ udp4       0      0  192.168.1.2.51000      1.2.3.4.443
 04:15:50.674689,udp6 fe80::1%lo0.123<->*.*,lo0,,0,3593,
 04:15:50.676440,tcp4 192.168.64.5:62591<->17.253.5.152:443,en0,Established,7634,2559,
 04:15:50.676440,udp4 192.168.64.5:51000<->17.253.5.152:443,en0,,7634,2559,
+04:15:50.676440,udp6 *.*<->*.*,,,,
+04:15:50.677469,x
+tcp4 *:99999<->*:*,.7,,,0,0,
 """
-        with tempfile.TemporaryDirectory() as home:
-            for number, texts in enumerate(((before, ""), ("Active Multipath Internet connections\n", macos27), ("", ""))):
-                programs = []
-                for (pattern, *_), text in zip(fence.PORTS, texts, strict=True):
-                    said = Path(home, f"{number}{len(programs)}")
-                    said.write_text(text)
-                    programs.append((pattern, "/bin/cat", str(said)))
-                with mock.patch.object(fence, "PORTS", programs):
-                    if any(texts):
-                        self.assertEqual(await fence.listening("8765"), [123, 3000, 5353, 5432, 8765])
-                    with self.assertRaisesRegex(fence.NoFence, "does not say which ports"):  # not the hub's, so it does not name them all
-                        await fence.listening("8766")
+        for text, more, port, ports in ((said, "", 8765, [123, 3000, 5353, 5432, 8765]), (said, "", 8766, None), (said, "; exit 1", 8765, None), ("", "", 8765, None)):
+            with mock.patch.object(fence, "PORTS", ("/bin/sh", "-c", f'printf %s "$1"{more}', "sh", text)):
+                if ports:
+                    self.assertEqual(await fence.listening(str(port)), ports)  # a number that is no port would end each rule file with an error
+                else:  # without the hub's own it does not name them all
+                    with self.assertRaisesRegex(fence.NoFence, "does not say which ports"):
+                        await fence.listening(str(port))
 
     def test_each_port_is_knocked_at(self):
         with tempfile.TemporaryDirectory() as home:
@@ -330,6 +317,23 @@ class StandIn(Runs):
             self.commit(f"git rm -rq --ignore-unmatch a; mkdir -p {folder}; touch {folder}/pyproject.toml")
             self.assertEqual((await self.ran(told))["output_tail"], "[]\n")
 
+    async def test_the_hub_goes_on_whatever_a_commit_looks_like(self):
+        """Many links to a folder with many folders in it: to look through that takes minutes, so the hub does not do it itself."""
+        self.wall("/usr/bin/env")
+        self.commit("mkdir d; for n in $(seq 700); do ln -s d k$n; ln -s d l$n; mkdir d/$n; touch d/$n/x; done")
+        longest, last = 0, asyncio.get_running_loop().time()
+
+        async def beat():
+            nonlocal longest, last
+            while True:
+                await asyncio.sleep(0.01)
+                now = asyncio.get_running_loop().time()
+                longest, last = max(longest, now - last), now
+        beats = asyncio.create_task(beat())
+        self.assertEqual((await self.ran("echo done"))["output_tail"], "done\n")
+        beats.cancel()
+        self.assertLess(longest, 0.4)
+
     async def test_apples_tools_know_what_they_have_found_out_for_the_human(self):
         self.wall("/usr/bin/env")
         (self.user / "xcrun_db").write_text("known")
@@ -480,10 +484,13 @@ class Boxed(Runs):
         """Claude Code and Codex run git where they are, and in its copy git does what the agent has written."""
         for provider in ("claude", "codex"):
             agent = await self.boxed(provider, provider=provider)
-            with mock.patch.object(adapters, "real", lambda provider, path: "/bin/true"):
-                adapter = adapters.adapter_for(self.hub, self.hub.agent(agent))
-            self.assertEqual((str(adapter.cwd), type(adapter.cwd)), (f"{os.path.realpath(self.hub.home)}/run/{agent}/empty", adapters.Exact))
-            self.assertEqual(os.listdir(adapter.cwd), [])
+            place = self.place(agent)
+            self.assertEqual((str(place), type(place)), (f"{os.path.realpath(self.hub.home)}/run/{agent}/empty", adapters.Exact))
+            self.assertEqual(os.listdir(place), [])
+
+    def place(self, agent):
+        with mock.patch.object(adapters, "real", lambda provider, path: "/bin/true"):
+            return adapters.adapter_for(self.hub, self.hub.agent(agent)).cwd
 
     async def test_codex_is_stopped_if_it_has_a_tool_of_its_own_after_all(self):
         """Its settings switch each of them off, and it does not say which it has."""
@@ -603,6 +610,7 @@ class Boxed(Runs):
         agent = await self.boxed()
         there = f"{os.path.realpath(self.outside)}/real/boxes/{agent}"
         self.assertEqual(await self.hub.run_command(agent, "echo $HOME $TMPDIR"), f"{there}/home {there}/tmp\n")
+        self.assertEqual(str(self.place(agent)), f"{os.path.realpath(self.outside)}/real/run/{agent}/empty")
 
     async def test_a_copy_that_lies_gives_the_project_nothing(self):
         agent = await self.boxed()
