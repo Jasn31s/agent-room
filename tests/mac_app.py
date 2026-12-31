@@ -7,6 +7,7 @@ of the hub or the demo, because the window runs the copy that it makes. On Linux
 tests.mac_app_packed looks at the finished app, on a Mac.
 """
 import asyncio
+import json
 import os
 import re
 import signal
@@ -14,11 +15,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import suppress
 from pathlib import Path
+from unittest import mock
 
 import httpx2
 from playwright.async_api import async_playwright, expect
 
+from agent_room.__main__ import path
+from agent_room.doctor import administrator
 from agent_room.session import family, processes
 
 from .m3_ui import MINE, UiCase
@@ -32,8 +37,11 @@ ADDRESS = re.compile(rb"http://127\.0\.0\.1:\d+/ui/\S+")
 FAILS_ONCE = """import runpy, sys
 from agent_room import hub
 close = hub.Hub.close
+async def again(self):
+    await close(self)
+    print("closed", file=sys.stderr)
 async def fails(self):
-    hub.Hub.close = close
+    hub.Hub.close = again
     raise hub.HubError("agent(s) ann did not confirm they stopped")
 hub.Hub.close = fails
 sys.argv = ["agent_room", "--app"]
@@ -96,20 +104,22 @@ class Hub(UiCase):
         await self.address(stdout)
         os.close(stdin), os.close(stdout)
         await asyncio.to_thread(program.wait, 20)
-        self.assertNotIn(b"Traceback", program.stderr.read())
+        self.assertIn(b"closed\n", program.stderr.read())  # a newer Python adds that nobody reads its output any more
 
     async def test_it_does_not_start_if_it_cannot_notice_the_end(self):
         done = await asyncio.to_thread(subprocess.run, [sys.executable, "-m", "agent_room", "--app"], stdin=subprocess.DEVNULL, capture_output=True,
                                        timeout=20, env={**os.environ, "AGENT_ROOM_HOME": str(Path(self.dir) / "its-own")})
         self.assertNotEqual(done.returncode, 0)
 
-    async def test_the_app_and_the_real_programs_exclude_each_other(self):
-        for args in (["--app", "--live"], ["--live", "--app"]):
-            program, *pipes = self.begin("-m", "agent_room", *args)
-            self.assertNotEqual(await asyncio.to_thread(program.wait, 20), 0)
-            self.assertIn(b"Usage", program.stderr.read())
-            for pipe in pipes:
-                os.close(pipe)
+    async def test_programs_are_found_where_the_humans_own_shell_finds_them(self):
+        for shell, wanted in (("echo hello; exec /bin/sh -c 'PATH=/mine:$PATH; eval \"$1\"' sh \"$2\"", "/mine:/usr/bin:/bin"),
+                              ("sleep 8 & exec /bin/sh -c 'PATH=/mine:$PATH; eval \"$1\"' sh \"$2\"", "/mine:/usr/bin:/bin"),
+                              ("exit 1", "/usr/bin:/bin"), ("sleep 60", "/usr/bin:/bin")):
+            file = Path(self.dir) / "shell"
+            file.write_text(f"#!/bin/sh\n{shell}\n")
+            file.chmod(0o755)
+            with self.subTest(shell), mock.patch.dict(os.environ, {"SHELL": str(file), "PATH": "/usr/bin:/bin"}):
+                self.assertEqual(await asyncio.to_thread(path), wanted)
 
     async def test_an_attached_session_does_not_keep_the_hub_from_exiting(self):
         # As main() does. With uvicorn's own handler sse_starlette finds the server, and ends the connection itself.
@@ -138,17 +148,24 @@ class Window(unittest.IsolatedAsyncioTestCase):
         self.playwright = await async_playwright().start()
         self.addAsyncCleanup(self.playwright.stop)
 
-    async def begin(self):
+    async def begin(self, *more):
         """Open the app. Returns its process and its page."""
-        options = [f"--user-data-dir={self.user}", "--remote-debugging-port=0", *(["--no-sandbox"] if os.geteuid() == 0 else [])]
+        options = [*more, f"--user-data-dir={self.user}", "--remote-debugging-port=0", *(["--no-sandbox"] if os.geteuid() == 0 else [])]
         app = subprocess.Popen([ELECTRON, *options, ROOT / "app"], env={**os.environ, "AGENT_ROOM_HOME": str(self.home)}, stderr=subprocess.PIPE)
         self.addCleanup(app.stderr.close)
-        self.addCleanup(app.wait, 30)
-        self.addCleanup(app.terminate)  # nothing, if it has ended already
+        self.addCleanup(self.end, app)
         while not (found := re.search(rb"DevTools listening on (ws://\S+)", await asyncio.wait_for(asyncio.to_thread(app.stderr.readline), 20))):
             self.assertIsNone(app.poll())
         self.window = found[1].decode()
         return app, await self.shown()
+
+    def end(self, app):
+        """Nothing of the app stays, also if its hub hangs. Then the app would wait for it, and show a box."""
+        now = processes()
+        for n in family({app.pid}, now) if app.pid in now else ():
+            with suppress(ProcessLookupError):
+                os.kill(n, signal.SIGKILL)
+        app.wait(10)
 
     async def shown(self):
         browser = await self.playwright.chromium.connect_over_cdp(self.window)
@@ -186,8 +203,8 @@ class Window(unittest.IsolatedAsyncioTestCase):
         self.assertRegex((await self.shown()).url, "/#7$")
         crashed.cancel()
 
-    async def ends(self, how, status=0):
-        app, page = await self.begin()
+    async def ends(self, how, status=0, *more):
+        app, page = await self.begin(*more)
         await busy(page)
         await expect(page).to_have_title("(1) Agent Room")  # the number in the Dock
         now = processes()
@@ -208,6 +225,193 @@ class Window(unittest.IsolatedAsyncioTestCase):
             app.send_signal(signal.SIGTERM)
 
         self.assertEqual(await self.ends(quit_) & processes().keys(), set())
+
+    async def test_a_hub_that_hangs_ends_too_and_every_agent_with_it(self):
+        said, box = Path(self.user.parent, "said"), Path(self.user.parent, "box.js")
+        box.write_text(f"""const later = setTimeout; global.setTimeout = (run, ms) => later(run, Math.min(ms, 3000));
+            require("electron").dialog.showErrorBox = (title) => require("node:fs").appendFileSync({json.dumps(str(said))}, title + "\\n");""")
+
+        async def hang(app, page):
+            now = processes()
+            for n in family({app.pid}, now):
+                if now[n].parent == app.pid and now[n].name.startswith("python"):
+                    os.kill(n, signal.SIGSTOP)
+            app.send_signal(signal.SIGTERM)
+
+        rest = await self.ends(hang, 0, "-r", str(box))
+        await until(lambda: not rest & processes().keys())
+        self.assertEqual(said.read_text(), "Agent Room has stopped\n")
+
+    async def test_a_hub_that_outlives_even_its_kill_does_not_keep_the_app(self):
+        """As one that waits for a drive that does not answer. Here nothing kills it."""
+        said, box, hub = Path(self.user.parent, "said"), Path(self.user.parent, "box.js"), []
+        box.write_text(f"""const later = setTimeout; global.setTimeout = (run, ms) => later(run, Math.min(ms, 2000));
+            require("node:child_process").execFileSync = () => {{}};
+            require("electron").dialog.showErrorBox = (title) => require("node:fs").appendFileSync({json.dumps(str(said))}, title + "\\n");""")
+
+        async def hang(app, page):
+            hub[:] = [n for n, p in processes().items() if p.parent == app.pid and p.name.startswith("python")]
+            os.kill(hub[0], signal.SIGSTOP)
+            app.send_signal(signal.SIGTERM)
+
+        try:
+            rest = await self.ends(hang, 0, "-r", str(box))
+            self.assertIn(hub[0], processes())
+        finally:
+            os.kill(hub[0], signal.SIGKILL)
+        self.assertEqual(said.read_text(), "Agent Room has not finished yet\n")
+        await until(lambda: not rest & processes().keys())
+
+    async def test_it_asks_before_text_that_is_not_saved_is_lost(self):
+        """In the place of the box is a program that notes the question and presses Cancel twice, and then the other button."""
+        asked, box = Path(self.user.parent, "asked"), Path(self.user.parent, "box.js")
+        box.write_text(f"""const answers = ["Cancel", "Cancel", "Close Without Saving"]; require("electron").dialog.showMessageBoxSync = (win, {{ message, buttons, defaultId, cancelId }}) => {{
+            require("node:fs").appendFileSync({json.dumps(str(asked))}, `${{message}} ${{buttons[defaultId]}} ${{buttons[cancelId]}}\\n`); return buttons.indexOf(answers.shift()); }};""")
+        app, page = await self.begin("-r", str(box))
+        await page.get_by_role("button", name="Developer").click()
+        await expect(page.get_by_role("button", name="hello.sh")).to_be_visible()
+        await page.evaluate("unsaved = true; entitle()")  # as the editor says it
+        await expect(page).to_have_title("● Agent Room")
+        page.on("dialog", lambda dialog: None)  # else Playwright answers for a browser's own box, which there is none of
+        close = await page.context.new_cdp_session(page)
+        await close.send("Page.close")
+        await until(lambda: asked.exists())
+        app.send_signal(signal.SIGTERM)
+        await until(lambda: asked.read_text().count("without saving?") == 2)
+        await asyncio.sleep(1)
+        self.assertIsNone(app.poll())
+        await expect(page.get_by_role("button", name="hello.sh")).to_be_visible()
+        await close.send("Page.close")
+        self.assertEqual(await asyncio.to_thread(app.wait, 20), 0)
+        self.assertEqual(asked.read_text().count("without saving?"), 3)
+
+    async def test_text_that_is_not_saved_outlives_the_hub(self):
+        said, box = Path(self.user.parent, "said"), Path(self.user.parent, "box.js")
+        box.write_text(f"""const {{ dialog }} = require("electron"), note = (text) => require("node:fs").appendFileSync({json.dumps(str(said))}, text + "\\n"), answers = [1, 0];
+            dialog.showMessageBoxSync = (win, {{ detail }}) => {{ note(detail); return answers.shift(); }}; dialog.showErrorBox = (title) => note(title);""")
+        app, page = await self.begin("-r", str(box))
+        await page.get_by_role("button", name="Developer").click()
+        await page.locator("#tree button", has_text="hello.sh").click()
+        await expect(page.locator(".cm-content")).to_be_focused()
+        await page.keyboard.type("x")
+        await expect(page).to_have_title("● Agent Room")
+        page.on("dialog", lambda dialog: None)
+        hub, = [n for n, p in processes().items() if p.parent == app.pid and p.name.startswith("python")]
+        os.kill(hub, signal.SIGKILL)
+        await until(said.exists)
+        self.assertEqual(said.read_text(), "Agent Room has stopped. A file in the editor has changes that are not saved.\n")
+        await asyncio.sleep(1)
+        self.assertIsNone(app.poll())
+        await expect(page.locator(".cm-content")).to_contain_text("x")  # the page is there, and the text can be copied
+        await (await page.context.new_cdp_session(page)).send("Page.close")
+        self.assertEqual(await asyncio.to_thread(app.wait, 20), 0)
+        self.assertEqual(said.read_text().splitlines()[1:], ["A file in the editor has changes that are not saved.", "Agent Room has stopped"])
+
+    async def test_the_demo_ends_alone_and_holds_up_no_other_end(self):
+        """In the place of a question is a box that nobody answers for six seconds. SIGUSR2 is the click in the menu."""
+        said, box = Path(self.user.parent, "said"), Path(self.user.parent, "box.js")
+        box.write_text(f"""const {{ dialog, Menu }} = require("electron"), note = (text) => require("node:fs").appendFileSync({json.dumps(str(said))}, text + "\\n");
+            dialog.showErrorBox = (title) => note(title);
+            dialog.showMessageBoxSync = () => {{ note("asked"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000); return 1; }};
+            process.on("SIGUSR2", () => Menu.getApplicationMenu().items[1].submenu.items[0].click());""")
+        app, page = await self.begin("-r", str(box))
+        hubs = lambda: {n for n, p in processes().items() if p.parent == app.pid and p.name.startswith("python")}  # noqa: E731
+        ours, = hubs()
+
+        async def demo():
+            app.send_signal(signal.SIGUSR2)
+            pages = lambda: [p for p in page.context.pages if "/ui/" in p.url and p != page]  # noqa: E731
+            await until(lambda: pages(), 20)
+            await expect(pages()[0].get_by_label("Message", exact=True)).to_be_enabled()
+            return pages()[0], *(hubs() - {ours})
+
+        _, its = await demo()
+        os.kill(its, signal.SIGKILL)
+        await until(said.exists)
+        self.assertEqual(said.read_text(), "The demo room has stopped\n")  # at once, and not when the app is closed
+        await expect(page.get_by_label("Message", exact=True)).to_be_enabled()
+        other, its = await demo()
+        await other.evaluate("unsaved = true; entitle()")
+        await expect(other).to_have_title(re.compile("●"))
+        await (await page.context.new_cdp_session(page)).send("Page.close")
+        await until(lambda: said.read_text().endswith("asked\n"))
+        await until(lambda: hubs() == {its}, 5)  # although the box is open
+
+    async def test_the_death_of_the_hub_ends_the_demo_before_a_box_waits(self):
+        said, box = Path(self.user.parent, "said"), Path(self.user.parent, "box.js")
+        box.write_text(f"""const {{ dialog, Menu }} = require("electron"), {{ appendFileSync }} = require("node:fs");
+            dialog.showErrorBox = (title) => {{ appendFileSync({json.dumps(str(said))}, title + "\\n"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000); }};
+            process.on("SIGUSR2", () => Menu.getApplicationMenu().items[1].submenu.items[0].click());""")
+        app, page = await self.begin("-r", str(box))
+        hubs = lambda: {n for n, p in processes().items() if p.parent == app.pid and p.name.startswith("python")}  # noqa: E731
+        ours, = hubs()
+        app.send_signal(signal.SIGUSR2)
+        await until(lambda: len(page.context.pages) > 1 and len(hubs()) == 2, 20)
+        await asyncio.sleep(2)
+        os.kill(ours, signal.SIGKILL)
+        await until(said.exists)
+        self.assertEqual((said.read_text(), hubs()), ("Agent Room has stopped\n", set()))
+        self.assertEqual(await asyncio.to_thread(app.wait, 20), 0)
+
+    async def test_the_menu_sets_the_real_ais_up_and_turns_them_on(self):
+        """The human presses the buttons named in `presses`. In doctor's place is a program that says what it would say, and which notes its own arguments."""
+        said, box, fake = (Path(self.user.parent, name) for name in ("said", "box.js", "fake.py"))
+        fake.write_text(f"""import json, pathlib, sys
+here, args = pathlib.Path({str(self.user.parent)!r}), sys.argv[1:]
+with open(here / "said", "a") as said: print("RUNS", *args, file=said)
+if args[0] == "doctor":
+    how = lambda ai: (here / ai).read_text() if (here / ai).exists() else "missing"
+    print(json.dumps({{ai: {{"name": name, "state": how(ai), "said": "It is " + how(ai) + "."}} for ai, name in (("claude", "Claude Code 2.1.358"), ("codex", "Codex 0.180.0"))}}))
+elif args[1:] == ["codex", "plan"]: sys.stdin.read()  # nobody answers in the browser
+elif args == ["install", "codex"] and not (here / "tried").exists(): (here / "tried").touch(); sys.exit("Nothing was installed.")
+else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "paid"}}[args[-1] if args[0] == "sign-in" else args[0]])
+""")
+        presses = ["Claude Code…", "Install", "Claude Code…", "With an API Key", "Codex…", "Install", "OK", "Codex…", "Install", "Codex…", "With My ChatGPT Plan", "Cancel",
+                   "Claude Code…", "With My Claude Plan", "Turn On…", "Turn On"]
+        box.write_text(f"""const {{ dialog, Menu }} = require("electron"), child = require("node:child_process"), {{ spawn }} = child, presses = {json.dumps(presses)};
+            const note = (text) => require("node:fs").appendFileSync({json.dumps(str(said))}, text + "\\n");
+            child.spawn = (program, args, more) => args[3] === "--app" ? (note("HUB " + args.slice(2).join(" ")), spawn(program, args, more)) : spawn(program, ["-I", {json.dumps(str(fake))}, ...args.slice(3)], more);
+            dialog.showErrorBox = (title, text) => note(title + ": " + text);
+            dialog.showMessageBox = (win, {{ message, buttons, signal }}) => new Promise((done) => {{
+              note(message + " | " + buttons.join(" | "));
+              if (signal && !(message.startsWith("Waiting") && presses[0] === "Cancel")) return signal.addEventListener("abort", () => done({{ response: 0 }}));
+              setTimeout(() => done({{ response: buttons.indexOf(presses.shift()) }}), 200); }});
+            process.on("SIGUSR2", () => Menu.getApplicationMenu().items[2].submenu.items[0].click());""")
+        self.addCleanup(subprocess.run, ["pkill", "-f", "--", f"--user-data-dir={self.user}"])  # the one that it opens again
+        app, page = await self.begin("-r", str(box))
+        now = processes()
+        hub = {n for n, p in now.items() if p.parent == app.pid and p.name.startswith("python")}
+        app.send_signal(signal.SIGUSR2)
+        self.assertEqual(await asyncio.to_thread(app.wait, 40), 0)
+        self.assertEqual(hub & processes().keys(), set())
+        await until(lambda: "administers this Mac" in said.read_text() or "HUB agent_room --app --live\n" in said.read_text(), 20)
+        lines = said.read_text().splitlines()
+        self.assertEqual([line for line in lines if line.startswith(("RUNS", "HUB")) and "doctor" not in line], [
+            "HUB agent_room --app", "RUNS install claude", "RUNS sign-in claude key", "RUNS install codex", "RUNS install codex", "RUNS sign-in codex plan",
+            "RUNS sign-in claude plan", "HUB agent_room --app --live"])
+        self.assertIn("Set up Claude Code or Codex | Claude Code… | Codex… | Close", lines)  # nothing to turn on yet
+        self.assertIn("Claude Code and Codex | Turn On… | Claude Code… | Codex… | Close", lines)
+        self.assertIn("Sign in to Codex 0.180.0 | With My ChatGPT Plan | Cancel", lines)
+        if administrator():  # as on GitHub's computers. The app does not decide that
+            await until(lambda: "Agent Room has stopped: This account administers this Mac" in said.read_text(), 20)
+
+    async def test_a_folder_is_chosen_for_a_new_room(self):
+        box = Path(self.user.parent, "box.js")
+        box.write_text(f"""const answers = [[], [{json.dumps(str(self.home) + "/ä #1")}]];
+            require("electron").dialog.showOpenDialog = async (win, {{ properties }}) => ({{ filePaths: properties.includes("openDirectory") ? answers.shift() : ["wrong"] }});""")
+        app, page = await self.begin("-r", str(box))
+        await page.evaluate("window.same = true")
+        await page.get_by_role("button", name="New room").click()
+        where = page.get_by_label("Project directory")
+        await where.fill("/typed")
+        await page.get_by_role("button", name="Choose a folder").click()  # and cancelled
+        await asyncio.sleep(0.5)
+        await expect(where).to_have_value("/typed")
+        await page.get_by_role("button", name="Choose a folder").click()
+        await expect(where).to_have_value(f"{self.home}/ä #1")
+        self.assertTrue(await page.evaluate("window.same"))  # the page was not loaded anew, so its login holds
+        browser = await self.playwright.chromium.connect_over_cdp(self.window)
+        self.assertEqual(len(browser.contexts[0].pages), 1)
 
     async def test_if_the_app_is_killed_every_agent_ends_all_the_same(self):
         async def kill(app, page):

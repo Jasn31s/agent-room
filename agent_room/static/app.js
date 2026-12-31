@@ -51,8 +51,9 @@ function sync(list, items, make, update) {
 
 function time(at) {
   const when = new Date(at);
-  return h("time", { dateTime: at, title: when.toLocaleString() }, when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+  return h("time", { dateTime: at, title: when.toLocaleString() }, clock(when));
 }
+const clock = (when) => when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 function icon(name) {
   const el = document.createElementNS("http://www.w3.org/2000/svg", "svg"), use = document.createElementNS(el.namespaceURI, "use");
@@ -85,7 +86,8 @@ const color = (seat) => seat === null ? "none" : String(seat % 9);
 // ---- talking to the hub ----------------------------------------------------------------
 
 let state = null, room = Number(location.hash.slice(1)) || 0, limit = 200;
-let connected = false, reading = false, again = false;
+let connected = false, reading = false, again = false, unsaved = false;  // the last: a file in the editor
+const developer = () => import("./developer.js");  // the Developer look's files, editor and terminals
 
 // The one-time address gives this tab a secret beside the browser's cookie, and the hub wants both: the browser sends the
 // cookie to any local server that is opened under this path, and the secret to none.
@@ -100,8 +102,13 @@ function call(path, options) {
   return fetch(`api/${path}`, { ...options, headers: { "X-Agent-Room-Secret": sessionStorage.getItem("secret") ?? "" } });
 }
 
+let left = null;  // where the human was writing. A field that is off loses the keyboard, and the browser does not give it back
+
 function offline(why) {
+  if (why && !$("live").disabled) left = document.activeElement.closest("textarea");
   $("live").disabled = Boolean(why);
+  if (!why && document.activeElement === document.body) left?.focus();
+  if (!why) left = null;
   $("offline").hidden = !why;
   put($("offline"), why);
   if (why) for (const el of document.querySelectorAll("#live dialog[open]")) el.close();  // it would cover this; what was typed stays
@@ -116,9 +123,14 @@ async function listen() {  // not an EventSource, which cannot send the secret
     try {
       const answer = await call("changes");
       if (answer.ok) {
-        const stream = answer.body.getReader();
+        const stream = answer.body.pipeThrough(new TextDecoderStream()).getReader();
         connected = true;
-        while (!(await stream.read()).done) refresh();
+        for (let part, rest = ""; !(part = await stream.read()).done;) {
+          const events = (rest + part.value).split("\n\n"), printed = "event: terminal\ndata: ";
+          rest = events.pop();
+          for (const event of events) if (event.startsWith(printed)) developer().then((panes) => panes.print(JSON.parse(event.slice(printed.length))));
+          if (events.some((event) => !event.startsWith(printed))) refresh();
+        }
       }
     } catch { /* cut off, or no answer */ }
     connected = false;
@@ -150,10 +162,10 @@ async function refresh() {
 }
 
 // One action of the human's. Returns the hub's answer, or null after showing why there is none.
-async function act(action, args, error) {
+async function act(action, args, error, signal) {
   put(error, "");
   try {
-    const answer = await call(action, { method: "POST", body: JSON.stringify(args) });
+    const answer = await call(action, { method: "POST", body: JSON.stringify(args), signal });
     const said = await answer.json();
     if (answer.ok) return said;
     put(error, said.error);
@@ -190,7 +202,16 @@ const MODE = {  // in a few words, and in full
   "read-only": ["can't edit files", "Can't edit files, but a command you allow can still change them. Asks before any command that could change something. Reads this project without asking. Codex can also read your files outside it without asking."],
   "strict": ["asks before changes", "Asks before anything that could change something. Reads this project without asking. Codex can also read your files outside it without asking."],
   "workspace": ["edits files in this project", "Edits files and runs commands in this project without asking. Asks before it changes your files outside the project, and before a command goes online. Can read your files outside the project without asking."],
+  "turbo": ["decides by itself", "Works without asking you, also online and outside this project, with your rights on this Mac. Still asks before it spends money, publishes, deletes, or uses a login, your connected services or an administrator's rights. Agent Room knows these by their words, so one can slip through. With the real AIs on, Turbo works in a sandbox instead."],
 };
+// Whether Turbo can't even be asked for. While the sandbox is tried, or if it did not hold, it can: the hub refuses, and tries it again.
+const noTurbo = () => Boolean(state.no_turbo?.startsWith("with the real AIs on"));
+const BOXED = "Works without asking you, in a sandbox: on its own copy of the project, without the internet, your other files or your logins. It can install packages from npm and PyPI, and asks for versions that are at least three days old. What it commits comes into your project only when you bring it back.";
+const MODELS = {  // what the dialog offers besides the program's own choice. shortcut: written down here; ask the programs when a list goes out of date
+  claude: { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" },
+  codex: { "gpt-6.3-astra": "GPT-6.3-Astra", "gpt-6.2-sol": "GPT-6.2-Sol", "gpt-6.2-astra": "GPT-6.2-Astra", "gpt-6.1-sol": "GPT-6.1-Sol", "gpt-6.1-terra": "GPT-6.1 Terra" },
+};
+const THINKING = { low: "low", medium: "medium", high: "high", xhigh: "very high", max: "the highest" };
 const WANTS = {  // what a request is for: on the request, beside the agent, and in the conversation
   command: ["run this", "run a command", "run"],
   file_change: ["change this file", "change a file", "change"],
@@ -208,18 +229,23 @@ const here = () => state.rooms.find((r) => r.id === state.room);
 
 function render(next) {
   const moved = next.room !== state?.room;
-  if (state && moved) drafts.set(state.room, $("text").value);
+  if (state && moved) drafts.set(state.room, [$("text").value, $("until").value]);
   state = next;
   if (moved) {
-    $("text").value = drafts.get(state.room) ?? "";
+    [$("text").value, $("until").value] = drafts.get(state.room) ?? ["", ""];
     following = true;
     was = "";
   }
   room = state.room ?? 0;
   if (state.live) {
-    put($("simulated"), "The real Claude Code and Codex are on. They use your plan.");
+    put($("simulated"), "The real Claude Code and Codex are on. They use the login you gave them. With an API key every call costs money.");
     put($("binary-help"), "Leave this and the settings directory empty to use the program and login that doctor checks.");
+    const turbo = $("modes").querySelector("[value=turbo]"), why = state.no_turbo;
+    turbo.disabled = noTurbo();
+    if (turbo.disabled && turbo.checked) turbo.form.elements.mode.value = "workspace";
+    put(turbo.parentElement.querySelector("span"), why ? `Not now: ${why}.` : BOXED);
   }
+  renderLook();
   renderCards(state.requests.filter((r) => r.waiting));
   renderRooms();
   renderAgents();
@@ -228,9 +254,20 @@ function render(next) {
   renderMessages();
   renderComposer();
   renderRecord();
+  if (state.look === "developer") developer().then((panes) => panes.render());
   offer();  // when everything around the requests has its size
   follow();  // and last, when the conversation has its own
 }
+
+// ---- looks
+
+function renderLook() {
+  for (const el of document.querySelectorAll("[data-look]")) el.ariaPressed = String(el.dataset.look === state.look);
+  const file = `looks/${state.look}.css`;
+  if ($("look").getAttribute("href") !== file) $("look").setAttribute("href", file);
+}
+$("look").onload = () => { view(viewed); };  // everything has moved: a press counts again once the screen shows it
+for (const el of document.querySelectorAll("[data-look]")) el.onclick = () => act("set_look", { name: el.dataset.look }, $("look-error"));
 
 // ---- rooms
 
@@ -275,8 +312,9 @@ function stateOf(a) {
   if (a.kind === "attached") return a.state === "attached" ? ["idle", "Attached", ATTACHED] : ["off", "Cut off", `${a.reason ?? ""} (${ATTACHED})`];
   return {
     starting: ["work", "Starting", "Starting up"],
-    idle: ["idle", "Idle", "Ready"],
-    running: ["work", "Working", "On it"],
+    idle: a.until ? ["work", "Working", state.runs.some((r) => r.agent === a.name && UNFINISHED.includes(r.state)) ? "Its work is being tested" : "Between two turns"]
+      : ["idle", "Idle", "Ready"],
+    running: ["work", "Working", a.until ? `Until it's done, or ${clock(new Date(a.until * 1000))}` : "On it"],
     stopping: ["work", "Stopping", a.reason ?? "Shutting down"],
     refused: ["off", "Refused", a.reason ?? ""],
   }[a.state] ?? ["off", "Stopped", a.reason ?? "Not started yet"];
@@ -284,9 +322,13 @@ function stateOf(a) {
 
 function workplace(a) {
   if (a.kind === "attached") return "Works in the folder that you opened it in.";
+  if ("box" in a) return a.branch ? `Works in the sandbox, on its own copy of the project. "Bring its work back" puts what it has committed on the branch ${a.branch} of your project. Your files stay as they are until you merge that.`
+    : "Gets its own copy of the project when it first starts.";
   if (a.branch) return `Works on a branch of its own, ${a.branch}.`;
   return here().repository ? "Gets a branch of its own when it first starts." : "Shares the project folder with you and with the others here.";
 }
+
+const brain = (a) => [a.model && `Model: ${MODELS[a.provider]?.[a.model] ?? a.model}.`, a.effort && `Thinking: ${THINKING[a.effort]}.`, a.lead && "Can add more agents like itself."].filter(Boolean).join(" ");
 
 let opened = null;  // the one agent whose row is open
 
@@ -304,12 +346,19 @@ function makeAgent(a) {
   const buttons = a.kind === "attached"
     ? { issue: on("issue_attach_token", "New token", showToken), revoke: on("revoke_attach_token", "Revoke token") }
     : { start: on("start_agent", "Start"), interrupt: on("interrupt_agent", "Interrupt"), stop: on("stop_agent", "Stop"),
+        bring: on("bring_back", "Bring its work back", ({ branch, commit }) => {
+          put($("news"), `The work of ${a.name} up to commit ${commit.slice(0, 12)} is on the branch ${branch} now.`);
+          if (document.activeElement === document.body) setTimeout(() => buttons.bring.focus({ preventScroll: true }));  // it was off, and that took the keyboard away
+        }),
         confirm: on("confirm_stopped", "Confirm it exited") };
   const row = h("button", { type: "button", className: "row", onclick: () => { opened = opened === a.id ? null : a.id; renderAgents(); } },
     face(a.seat), h("span", {}, h("span", { className: "top" }, h("span", {}, a.name), h("span", { className: "state" })), h("span", { className: "second" }, h("span", { className: "on" }, PROVIDER[a.provider]), " ", h("span", { className: "doing" }))));
-  const about = `${PROVIDER[a.provider]}, ${a.profile} account.${a.kind === "attached" ? "" : ` ${MODE[a.mode][1]}`}`;
+  const access = a.kind !== "attached" && h("select", { ariaLabel: `Access of ${a.name}` }, ...[...$("modes").querySelectorAll("label")].map((el) => h("option", { value: el.firstElementChild.value }, el.querySelector("b").textContent)));
+  if (access) access.onchange = async () => {
+    if (!await act("set_mode", { agent_id: a.id, mode: access.value }, error)) access.value = access.dataset.now;
+  };
   const el = h("li", { className: `agent ${a.kind}`, ariaLabel: `Agent ${a.name}` }, row,
-    h("div", { className: "more" }, h("p", {}, about), h("p", { className: "workplace" }), h("div", { className: "buttons" }, ...Object.values(buttons))), error);
+    h("div", { className: "more" }, h("p", {}, `${PROVIDER[a.provider]}, ${a.profile} account.`), access ? h("div", {}, h("label", { className: "access" }, "Access", access), h("p", { className: "can" })) : "", brain(a) && h("p", {}, brain(a)), h("p", { className: "workplace" }), h("div", { className: "buttons" }, ...Object.values(buttons))), error);
   el.buttons = buttons;
   return el;
 }
@@ -321,11 +370,23 @@ function updateAgent(el, a) {
   el.querySelector(".state").dataset.mood = mood;
   put(el.querySelector(".doing"), doing.replace("by the human", "by you"));
   put(el.querySelector(".workplace"), workplace(a));
+  const access = el.querySelector(".access select");
+  const settled = a.branch && ("box" in a || state.live);  // with the real AIs on, one with a copy of its own keeps Turbo, and one without never gets it
+  if (access) {
+    if (access.dataset.now !== a.mode) access.value = access.dataset.now = a.mode;
+    put(el.querySelector(".can"), ("box" in a ? BOXED : MODE[a.mode][1])
+      + (settled ? ` It has been started before, so it can't change ${"box" in a ? "from" : "to"} Turbo any more: add a new agent for that.` : ""));
+  }
+  for (const option of access?.options ?? []) {
+    const turbo = option.value === "turbo";
+    enable(option, !(turbo && noTurbo()) && !(settled && turbo !== ("box" in a)));
+  }
   el.classList.toggle("open", open);
   el.querySelector(".row").ariaExpanded = String(open);
   el.querySelector(".more").hidden = !open;
-  const { start, interrupt, stop, confirm, revoke } = el.buttons;
+  const { start, interrupt, stop, bring, confirm, revoke } = el.buttons;
   if (revoke) return enable(revoke, a.has_token);
+  bring.hidden = !("box" in a && a.branch);
   enable(start, !a.launched && !lost && ["stopped", "refused"].includes(a.state));
   enable(interrupt, a.state === "running");
   enable(stop, a.launched);
@@ -376,7 +437,7 @@ function renderForms() {
 }
 
 function renderNewAgent() {  // what the form would make, as it is filled in
-  const { account, kind, mode, name } = agentForm.elements, programs = [...account].filter((el) => el.value);
+  const { account, kind, mode, name, count, model, auto } = agentForm.elements, programs = [...account].filter((el) => el.value);
   if (!account.value && programs.length) (programs.find((el) => el.value.startsWith("codex/")) ?? programs[0]).checked = true;
   agentForm.querySelector(".solid").disabled = !account.value;  // no account is approved yet
   const provider = account.value.split("/")[0] || "codex", called = name.value.trim() || "tester";
@@ -384,7 +445,18 @@ function renderNewAgent() {  // what the form would make, as it is filled in
   if (provider !== "codex") kind.checked = false;
   $("modes").hidden = kind.checked;
   $("attached-help").hidden = !kind.checked;
-  put($("new-line"), kind.checked ? `${called} is a Codex Desktop session that you open.` : `${called} runs on ${PROVIDER[provider]} and ${MODE[mode.value][0]}.`);
+  for (const el of [count.parentElement, $("begin")]) el.hidden = kind.checked;
+  $("brain").hidden = kind.checked || !MODELS[provider];
+  if (model.dataset.provider !== provider) {
+    model.dataset.provider = provider;
+    model.replaceChildren(h("option", { value: "" }, "Default"), ...Object.entries(MODELS[provider] ?? {}).map(([value, text]) => h("option", { value }, text)));
+  }
+  $("effort").hidden = auto.checked;
+  const many = !kind.checked && count.valueAsNumber > 1;
+  agentForm.dataset.action = kind.checked ? "create_agent" : "create_agents";
+  put(agentForm.querySelector(".solid"), many ? "Add agents" : "Add agent");
+  put($("new-line"), kind.checked ? `${called} is a Codex Desktop session that you open.`
+    : many ? `${called}-1, ${called}-2${count.value > 2 ? " and so on" : ""}: all the same, on ${PROVIDER[provider]}. Each ${MODE[mode.value][0]}.` : `${called} runs on ${PROVIDER[provider]} and ${MODE[mode.value][0]}.`);
   if (!$("new-face").firstChild) $("new-face").append(face(0));
   redraw($("new-face").firstChild, state.agents.length, "idle");  // the one it will be
 }
@@ -392,18 +464,26 @@ function renderNewAgent() {  // what the form would make, as it is filled in
 for (const el of $("modes").querySelectorAll("label")) el.querySelector("span").append(MODE[el.querySelector("input").value][1]);
 agentForm.oninput = renderNewAgent;
 
+const onto = (account) => ({ room_id: state.room, provider: account.split("/")[0], profile_name: account.split("/")[1] });
 const GIVEN = {  // what each form gives its action
-  create_agent: ({ account, ...rest }) => ({ kind: "spawned", ...rest, room_id: state.room, provider: account.split("/")[0], profile_name: account.split("/")[1] }),
+  create_agent: ({ account, name, kind }) => ({ name, kind, ...onto(account) }),
+  create_agents: ({ account, name, count, mode, model, effort, auto, lead }) => ({ name, mode, count: Number(count), ...onto(account),
+    ...MODELS[account.split("/")[0]] && { model: model || null, effort: auto ? null : effort, lead: Boolean(lead) } }),
   create_room: ({ name, project_path, auto_turn_budget }) => ({ name, project_path, auto_turn_budget: Number(auto_turn_budget) }),
   add_profile: (given) => given,
   set_commands: (given) => ({ ...given, room_id: Number(commands.dataset.room) }),  // a room just made may not be on the page yet
-  verify: ({ what, ref }) => ({ room_id: state.room, ref: what || ref.trim(), shown: JSON.parse($("what-runs").dataset.shows) }),
+  verify: ({ what, ref, outside }) => ({ room_id: state.room, ref: what || ref.trim(), ...outside && { outside: true }, shown: JSON.parse($("what-runs").dataset.shows) }),
 };
 const THEN = {
   create_agent: ([, token]) => {
     $("new-agent").close();
     renderNewAgent();
     if (token) showToken(token);
+  },
+  create_agents: (ids, { begin }) => {
+    $("new-agent").close();
+    renderNewAgent();
+    if (begin) for (const agent_id of ids) act("start_agent", { agent_id }, h("p"));  // why one did not start is in its row
   },
   create_room: async (room_id, { setup_command, test_command }) => {
     $("new-room").close();
@@ -417,21 +497,53 @@ const THEN = {
     $("commands").open = false;
     $("commands").firstElementChild.focus({ preventScroll: true });  // the button is folded away
   },
-  verify: ({ run }) => { begun = run; renderTests(); },
+  verify: ({ run }) => {
+    begun = run;
+    test.elements.outside.checked = false;  // that is for one run
+    renderTests();
+  },
 };
+const freeze = (form, on) => { for (const el of form.querySelectorAll("label, #choose")) el.inert = on; };
 for (const form of document.querySelectorAll("form[data-action]")) {
   form.onsubmit = async (event) => {
     event.preventDefault();
     if (form.busy) return;
-    form.busy = true;
-    const action = form.dataset.action, given = Object.fromEntries(new FormData(form));
-    const answer = await act(action, GIVEN[action](given), form.querySelector(".error"));
+    const mine = form.busy = new AbortController();
+    const action = form.dataset.action, error = form.querySelector(".error"), given = Object.fromEntries(new FormData(form));
+    if (given.project_path && !given.project_path.startsWith("/")) {  // an address: this can take minutes
+      put(form.querySelector(".solid"), "Getting the project…");
+      freeze(form, true);
+      const got = await act("get_project", { address: given.project_path }, error, mine.signal);
+      if (form.busy !== mine) return put(error, "");  // Cancel was pressed meanwhile. The project stays where it is
+      freeze(form, false);
+      put(form.querySelector(".solid"), "Create room");
+      if (!got) { form.busy = false; return; }
+      given.project_path = form.elements.project_path.value = got.result;
+    }
+    const answer = await act(action, GIVEN[action](given), error);
     form.busy = false;
     if (!answer) return refresh();  // refused: what was typed stays, and the page shows how things are by now
     if (action !== "verify") form.reset();  // that one often tests the same branch again
     THEN[action]?.(answer.result, given);
   };
 }
+
+$("new-room").addEventListener("close", () => {
+  const form = $("new-room").querySelector("form");
+  if (form.busy) form.busy.abort();  // the hub goes on. A browser has only six connections, and Stop needs one
+  form.busy = false;
+  freeze(form, false);
+  put(form.querySelector(".solid"), "Create room");
+});
+
+// In the Mac app a folder can be chosen. The app hears of the wish by this address, opens no window for it, and puts the folder into the page's own.
+$("choose").hidden = !navigator.userAgent.includes("Electron");
+$("choose").onclick = () => open("agent-room:folder");
+onhashchange = () => {
+  if (!location.hash.startsWith("#folder=")) return;
+  $("new-room").querySelector("[name=project_path]").value = decodeURIComponent(location.hash.slice(8));
+  history.replaceState(null, "", `#${room}`);
+};
 
 // ---- tests: what Agent Room runs itself, on a commit
 
@@ -442,13 +554,14 @@ let begun = null;  // the run that the human has just started: it comes into vie
 
 // How a run stands or has ended: in words, in what color, and why. It is told by the run alone: what the tested code printed may say anything.
 function verdict({ state: is, reason, exit_code: code }) {
+  const [step, out = ""] = reason?.split(/(?=, outside the sandbox$)/) ?? [];  // the hub says there if it was
   return {
     waiting: ["Tests wait for you", "wait"],
     queued: ["Tests queued", "work"],
     running: ["Tests running", "work"],
-    passed: ["Tests passed", "ok"],
-    failed: reason === "setup" ? ["Setup failed", "bad", `exit status ${code}, so the tests did not run`] : ["Tests failed", "bad", `exit status ${code}`],
-    "timed out": ["Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[reason]],
+    passed: ["Tests passed", "ok", reason],
+    failed: step === "setup" ? ["Setup failed", "bad", `exit status ${code}${out}, so the tests did not run`] : ["Tests failed", "bad", `exit status ${code}${out}`],
+    "timed out": ["Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[step] + out],
     error: ["Tests could not run", "bad", reason],
     denied: ["Tests not allowed", "off", reason === "denied by the human" ? "denied by you" : reason === "remembered rule" ? "denied by a remembered rule" : reason],
     cancelled: ["Tests cancelled by you", "off"],
@@ -473,6 +586,8 @@ function updateRun(el, r) {
   el.lastChild.replaceChildren(fields([["commit", r.commit_sha], ...ran(r), ...took, ...r.output_tail === null ? [] : [["output", r.output_tail]]], "output"));
 }
 
+const HELD = "It can't read or change your other files. Setup can only reach npm and PyPI. "
+  + "Tests can't go online, but they can reach other programs on this Mac that listen for connections, like a database.";
 const ran = (r) => [["setup", r.setup_command], ["tests", r.test_command]].filter(([, command]) => command.trim());
 
 function renderTests() {
@@ -491,6 +606,9 @@ function renderTests() {
     picked = false;
   }
   commands.dataset.room = r.id;
+  $("outside").hidden = !state.sandbox;
+  if (state.sandbox) put($("how-runs"), test.elements.outside.checked ? "Agent Room copies that commit into its own folder and runs this there, as you."
+    : `Agent Room copies that commit into its own folder and runs this there, in a sandbox. ${HELD} While they run a web server, others in your network can reach it.`);
   for (const name of ["setup_command", "test_command"]) commands.elements[name].defaultValue = r[name];  // it shows, unless something has been typed
   put($("commands").querySelector("summary > span"), ready ? "Change the commands" : "Which command runs the tests?");
   const pair = JSON.stringify({ setup_command: r.setup_command, test_command: r.test_command });
@@ -652,7 +770,7 @@ function renderStart() {
     step.dataset.opens = first ? "accounts" : "new-room";
     return;
   }
-  const careful = awake.every((a) => a.kind === "spawned" && a.mode !== "workspace"), many = awake.length > 1;
+  const careful = awake.every((a) => a.kind === "spawned" && ["read-only", "strict"].includes(a.mode)), many = awake.length > 1;
   put($("hello"), !names.length ? `Who's working on ${r.name}?` : names.length === 1 ? `What should ${names[0]} do first?` : "What should they do first?");
   put($("hello-more"), !names.length ? "Wake up one or more. They ask before they change anything."
     : !awake.length ? `${list(names)} ${names.length > 1 ? "are" : "is"} not running yet. Start them here or in the sidebar.`
@@ -687,23 +805,37 @@ function renderSend() {
   $("text").placeholder = !state.agents.length ? "Add an agent first" : !to.length ? "Pick who this is for"
     : `Message ${to.length > 1 && to.length === state.agents.length ? "everyone" : list(to)}`;
   $("send").disabled = !to.length || !$("text").value.trim();
+  const boxed = state.agents.some((a) => "box" in a && to.includes(a.name));
+  put($("keys"), !$("text").value.startsWith("/") ? "Enter sends, ⌘ Enter queues"
+    : `/persistent goes on until it's done, ${boxed ? "but with Turbo your own skills don't work" : "/name uses your skill of that name"}`);
 }
 
 $("resume").onclick = () => act("resume_room", { room_id: state.room }, $("composer").querySelector(".error"));
 $("text").oninput = renderSend;
+let later = false;  // the message that is being sent is for when the agents are done, and not for between two of their steps
 $("text").onkeydown = (event) => {
-  if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) $("composer").requestSubmit();
+  if (event.key !== "Enter" || event.shiftKey || event.altKey || event.isComposing) return;  // with Shift or Option it is a new line
+  event.preventDefault();
+  later = event.metaKey || event.ctrlKey;
+  $("composer").requestSubmit();
+  later = false;
 };
 $("composer").onsubmit = async (event) => {
   event.preventDefault();
-  const form = event.target, box = $("text"), text = box.value, sentFrom = state.room, to = recipients();
+  const form = event.target, box = $("text"), text = box.value, sentFrom = state.room, to = recipients(), error = form.querySelector(".error");
   if (form.busy || !text.trim() || !to.length) return;
+  const [, command, rest = ""] = /^\/([a-z][\w-]*(?::[\w-]+)*):?(?:\s+([^]*))?$/i.exec(text.trimEnd()) ?? [], goes = command?.toLowerCase() === "persistent";
+  const until = $("until").value, minutes = Number(until) || (goes ? 120 : 0);
+  const words = goes ? rest : command ? `Use your skill ${command} ($${command}) for this.\n\n${rest}`.trim() : text;  // Claude Code finds it by the name, Codex by the $
+  if (minutes && to.length > 1) return put(error, "Only one agent at a time can go on until it's done. Pick which one.");
   form.busy = true;
-  const sent = await act("post", { room_id: sentFrom, to, text }, form.querySelector(".error"));
+  const sent = await (minutes ? act("persist", { agent_id: state.agents.find((a) => a.name === to[0]).id, text: words, minutes }, error)
+    : act("post", { room_id: sentFrom, to, text: words, later }, error));
   form.busy = false;
   if (!sent) return;
-  if (state.room !== sentFrom) drafts.delete(sentFrom);
-  else if (box.value === text) {  // else more was typed meanwhile
+  if (state.room !== sentFrom) return void drafts.delete(sentFrom);
+  if ($("until").value === until) $("until").value = "";
+  if (box.value === text) {  // else more was typed meanwhile
     if (document.activeElement === $("send")) box.focus();  // it is about to be off
     box.value = "";
     renderSend();
@@ -841,8 +973,24 @@ function offer() {  // the next one, if the one in view has gone
   settle();
 }
 
+function askFirst(event) {
+  event.preventDefault();
+  gone = true;  // a box comes, and the second click on its button must not count for what lies under it
+  if (mouse) mouse.on = undefined;
+}
+
+let going = [], ended = 0;  // the agents that go on until they are done, in every room, and how many of them have ended while the human was elsewhere
+onfocus = () => { if (ended) { ended = 0; entitle(); } };
+function entitle() {  // the Mac app goes by it: the number is in the Dock, a ✓ is a task that has ended, and it asks before a file that is not saved is lost
+  const n = state.requests.filter((r) => r.waiting).length;
+  if (!document.hasFocus()) ended += going.filter((id) => !state.tasks.includes(id)).length;
+  going = state.tasks;
+  document.title = `${n ? `(${n}) ` : ""}${unsaved ? "● " : ""}${ended ? `✓${ended > 1 ? ended : ""} ` : ""}Agent Room`;
+  onbeforeunload = unsaved ? askFirst : null;  // only then: a page that hangs could not be closed with it
+}
+
 function renderCards(waiting) {
-  document.title = waiting.length ? `(${waiting.length}) Agent Room` : "Agent Room";
+  entitle();
   const onScreen = new Set(cards().map((el) => el.dataset.key));
   sync($("cards"), state.requests.filter((r) => r.waiting || onScreen.has(String(r.id))), makeCard, updateCard);  // by id: a new one is always last
   const fresh = waiting.filter((r) => !announced.has(r.id));
@@ -983,11 +1131,15 @@ function tool(r) {
   return el;
 }
 
+// Only Claude Code says which command would stay in its sandbox. Codex may leave its own after any yes, and at the lower levels Claude Code has none.
+const boxed = (r) => r.provider === "claude" && !["read-only", "strict"].includes(r.mode) && !r.input.some(([name, text]) => name === "dangerouslyDisableSandbox" && text !== "false");
+
 function makeCard(r) {
-  const tests = r.tool === "verify";  // an allow for everywhere is refused: agents' code would run unasked in every project with the same commands
+  const tests = r.tool === "verify";
+  const bound = tests || state.live && r.kind === "command";  // an allow for everywhere is refused: the same words run other code in every project
   const note = h("input", { maxLength: 500, autocomplete: "off" }), noting = h("label", { className: "note", hidden: true }, `Note to ${r.agent}`, note);
   const remember = h("select", {}, h("option", { value: "" }, "just this one"), h("option", { value: "agent" }, `every time ${r.agent} asks this`),
-    h("option", { value: "room" }, `every time in ${r.room}`), h("option", { value: "global" }, tests ? "everywhere, only to deny" : "every time, everywhere"));
+    h("option", { value: "room" }, `every time in ${r.room}`), h("option", { value: "global" }, bound ? "everywhere, only to deny" : "every time, everywhere"));
   const error = alertLine(), outcome = h("p", { className: "outcome", tabIndex: -1 });
   const decide = (allow) => async (key, { detail }) => {
     const place = () => { const { x, y } = key.parentElement.getBoundingClientRect(), eye = visualViewport; return `${x - eye.offsetLeft} ${y - eye.offsetTop} ${eye.scale}`; };
@@ -1007,15 +1159,17 @@ function makeCard(r) {
     if (!noting.hidden) note.focus();
   } }, "Add a note");
   const allow = button("Allow", decide(true), { className: "allow solid" });
-  if (tests) remember.onchange = () => enable(allow, remember.value !== "global");
+  if (bound) remember.onchange = () => enable(allow, remember.value !== "global");
   const el = h("li", { className: "strip", tabIndex: 0 },
     h("div", { className: "strip-head" }, face(r.seat, "wait"),
       h("h3", {}, h("span", { className: "who" }, r.agent), h("span", { className: "elsewhere" }), ` wants to ${r.main && wants(r)?.[0] || "use this tool"}`), h("span", { className: "waited", ariaHidden: "true" }, waited(r)), h("span", { className: "on" }, `${PROVIDER[r.provider]}, ${MODE[r.mode][0]}`)),
-    fields(r.input, r.main, r.kind), h("p", { className: "how" }, tool(r), ` in ${r.room}, `, time(r.created_at)),
+    fields(r.input, r.main, r.kind), h("p", { className: "how" }, tool(r), ` in ${r.room}, `, time(r.created_at),
+      r.kind === "command" && !boxed(r) ? h("strong", {}, " Allow runs this outside any sandbox, with all your rights.") : ""),
     r.redacted ? h("p", { className: "redacted" },
       "Part of this looked like a password or a key, so it's hidden. An allow counts for this one request only, because the hidden part could be different next time.") : "",
     tests ? h("p", { className: "risk" },
-      "This runs the agent's code as you, outside any sandbox. If you allow more than \"just this one\", these commands run without asking on any commit an agent names.") : "",
+      `${state.sandbox ? `This runs the agent's code in Agent Room's sandbox. ${HELD}`
+        : "This runs the agent's code as you, outside any sandbox."} If you allow more than "just this one", these commands run without asking on any commit an agent names.`) : "",
     noting, error,
     h("div", { className: "strip-foot" },
       h("div", { className: "choice" }, h("label", {}, r.redacted ? "Deny for" : "Answer for", h("span", { className: "select" }, remember, icon("down"))), add,
@@ -1043,8 +1197,8 @@ function waited({ created_at: since }) {  // beside a request, and it goes on wh
 
 function said(r) {
   const what = { allowed: "Allowed", denied: "Denied", expired: "Withdrawn", pending: "No longer waiting" }[r.status];
-  const by = r.decided_by === "human" ? "by you" : r.decided_by?.startsWith("rule:") ? `by rule ${r.decided_by.slice(5)}` : "by Agent Room";
-  return { what, by, why: r.reason && !["allowed by the human", "denied by the human"].includes(r.reason) ? r.reason : "" };
+  const by = r.decided_by === "human" ? "by you" : r.decided_by === "turbo" ? "by Turbo" : r.decided_by?.startsWith("rule:") ? `by rule ${r.decided_by.slice(5)}` : "by Agent Room";
+  return { what, by, why: r.reason && !["allowed by the human", "denied by the human", "Turbo"].includes(r.reason) ? r.reason : "" };
 }
 
 function updateCard(el, r) {

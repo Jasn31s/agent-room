@@ -12,10 +12,10 @@ import uuid
 from contextlib import suppress
 from pathlib import Path
 
-from ..hub import ACTIONS
+from ..hub import ACTIONS, RUN_TIMEOUT
 from ..sanitize import persistable
-from ..server import ROOM_INSTRUCTIONS
-from ..verify import _git_dirs
+from ..server import instructions
+from ..verify import GitError, _git_dirs
 from . import GONE, child_env, command, loopback
 from .process import Child, NotRunning
 
@@ -27,16 +27,18 @@ EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")  # not offered in read-only mode
 # What an agent is offered. All else is gone, also what a later version brings: tools that write to the user's other chats
 # (SendMessage), start turns by themselves (CronCreate), leave the worktree (EnterWorktree) or the mode (EnterPlanMode).
 TOOLS = ("Bash", "Read", *EDIT_TOOLS, "WebFetch", "WebSearch", "Task", "TaskStop", "Skill", "ToolSearch")
-# What the hub's two MCP servers need. The AI gets the room's tools described, not only named. And a request at the gate waits a week
+# What the hub's two MCP servers need. The AI gets the room's tools described, not only named. A command in the sandbox takes its time, and may
+# wait for the one before it. And a request at the gate waits a week
 # for the human (in ms): without a limit of its own Claude gives up after five minutes, and an Allow after that does nothing.
-MCP = {"room": {"alwaysLoad": True}, "gate": {"timeout": 7 * 24 * 3600 * 1000}}
+MCP = {"room": {"alwaysLoad": True, "timeout": 2 * RUN_TIMEOUT * 1000}, "gate": {"timeout": 7 * 24 * 3600 * 1000}}
 # What Claude writes in a project unasked, in every mode: notes of its helpers for later chats, and programs for its desktop app.
 UNASKED = ("agent-memory/**", "agent-memory-local/**", "launch.json")
 NOT_HERE = "not available in Agent Room"
 
 
-def tools(mode):
-    return ",".join(t for t in TOOLS if mode != "read-only" or t not in EDIT_TOOLS)
+def tools(mode, boxed=False):
+    """`boxed`: it works in the hub's sandbox (§10.4), so it gets none of these."""
+    return "" if boxed else ",".join(t for t in TOOLS if mode != "read-only" or t not in EDIT_TOOLS)
 
 
 def _literal(folder):
@@ -50,6 +52,7 @@ def settings(mode, closed, here, git):
     `here`: the folder that it works in. `git`: the project's git folder, which its sandbox leaves open."""
     closed = [unicodedata.normalize("NFC", str(folder)) for folder in closed]  # an accent is one letter in what Claude calls its own folder
     s = {"showThinkingSummaries": True, "crossSessionInbound": "refuse",  # nothing from the user's other chats
+         "disableClaudeAiConnectors": True,  # nor their mail and files, which come with a login at claude.ai
          "permissions": {"deny": [*(f"Edit(/{_literal(folder)}/**)" for folder in closed),
                                   *(f"Edit(/{_literal(here)}/**/.claude/{name})" for name in UNASKED), "Agent(isolation:*)"],  # no worktree for a helper,
                          "ask": ["WebFetch"]},  # else a list of documentation sites is open
@@ -57,7 +60,9 @@ def settings(mode, closed, here, git):
          "sandbox": {"autoAllowBashIfSandboxed": False},  # else the user's own sandbox takes the questions away
          "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}  # what ends in the background starts turns that nobody asked for
     if mode == "workspace":
-        s["sandbox"] = {"enabled": True, "autoAllowBashIfSandboxed": True, "filesystem": {"disabled": False, "denyWrite": [git]}}
+        s["sandbox"] = {"enabled": True, "failIfUnavailable": True,  # else commands run without it when it cannot start
+                        "autoAllowBashIfSandboxed": True, "filesystem": {"disabled": False, "denyWrite": [git]},
+                        "credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}]}}  # a command is not the agent
     return s
 
 
@@ -80,8 +85,9 @@ class ClaudeAdapter:
     START_TIMEOUT = 60.0  # seconds for the answers to the start check: with some logins the first took 33 without a network
     ACK_TIMEOUT = 30.0    # seconds until the CLI has a message in its queue
 
-    def __init__(self, binary, run, config_dir, cwd, repository, live=False):
-        """`repository`: the project's folder if its agents work in git worktrees, else None."""
+    def __init__(self, binary, run, config_dir, cwd, repository, live=False, choice={}):
+        """`repository`: the project's folder if its agents work in git worktrees, else None. `choice`: as in Hub.choices."""
+        self.choice = choice
         self.binary, self.run, self.config_dir, self.cwd, self.repository, self.live = binary, run, config_dir, cwd, repository, live
         self.child = None
         self.asked, self.sent, self.tool_uses, self.tasks = {}, {}, {}, set()
@@ -101,12 +107,18 @@ class ClaudeAdapter:
         closed = self.run.parents[1], self.config_dir or self.run / "config"  # Agent Room's own folder and the account's
         here = Path(self.cwd).resolve()
         git = _git_dirs(self.repository)[1] if self.repository else here / ".git"  # what all worktrees share. A folder without one gets none
+        if mode == "workspace" and re.search(r"[][*?]", f"{here}{git}"):  # its sandbox takes a path for a pattern
+            raise GitError("its folder has one of the signs * ? [ ] in its path, and Claude Code's sandbox may not hold there. Rename the folder, "
+                           "or give the agent another access level.")
         argv = [*command(self.binary, self.live), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--verbose", "--replay-user-messages", "--resume" if resume_id else "--session-id", session,
                 "--mcp-config", str(mcp), "--permission-prompt-tool", "mcp__gate__permission_prompt",
                 "--permission-mode", PERMISSION_MODE[mode], "--settings", json.dumps(settings(mode, closed, here, str(git))),
                 "--setting-sources", "user",  # the project's own files start nothing and allow nothing
-                "--tools", tools(mode), "--append-system-prompt", ROOM_INSTRUCTIONS]
+                *(part for what in ("model", "effort") if what in self.choice for part in (f"--{what}", self.choice[what])),
+                "--tools", tools(mode, "box" in self.choice),
+                # And no tool servers of the user's: they would be a way around the sandbox. The hub judges each call of its own tools itself.
+                *(("--strict-mcp-config", "--allowedTools", "mcp__room") if "box" in self.choice else ()), "--append-system-prompt", instructions(self.choice)]
         self.child = Child(argv, child_env("claude", self.run, self.config_dir, token, self.live), self.cwd, self._message, self._exited)
         await self.child.start()
         version = now = gate = None
@@ -203,6 +215,9 @@ class ClaudeAdapter:
         elif kind == "system" and message.get("subtype") == "init":  # each turn begins with it
             if message.get("permissionMode") != REPORTED[PERMISSION_MODE[self.mode]]:
                 await self.emit({"type": "violation", "detail": "the CLI reported another permission mode than at its start"})
+            has = message.get("tools")
+            if "box" in self.choice and not (isinstance(has, list) and all(isinstance(name, str) and name.startswith("mcp__room__") for name in has)):
+                await self.emit({"type": "violation", "detail": "the CLI has tools that would work outside the sandbox"})
             await self.emit({"type": "state", "state": "running"})  # also a turn for a message that had to wait
             await self._note(message)
         elif kind == "system" and message.get("subtype") == "session_state_changed":

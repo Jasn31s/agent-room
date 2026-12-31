@@ -1,16 +1,16 @@
 # Agent Room V1 — Architecture
 
-Status: 2026-12-21. M1 is implemented. It failed an independent audit ([AUDIT_M1.md](AUDIT_M1.md)),
-was corrected ([M1_REMEDIATION.md](M1_REMEDIATION.md)), failed re-verification
-([M1_REVERIFICATION.md](M1_REVERIFICATION.md)), was corrected again
-([M1_REMEDIATION_2.md](M1_REMEDIATION_2.md)), failed re-verification a second time
-([M1_REVERIFICATION_2.md](M1_REVERIFICATION_2.md)) and has been corrected a third time
-([M1_REMEDIATION_3.md](M1_REMEDIATION_3.md)), which also removed the migration of experimental
+Status: 2026-12-21. M1 is implemented. It failed an independent audit ([AUDIT_M1.md](notes/AUDIT_M1.md)),
+was corrected ([M1_REMEDIATION.md](notes/M1_REMEDIATION.md)), failed re-verification
+([M1_REVERIFICATION.md](notes/M1_REVERIFICATION.md)), was corrected again
+([M1_REMEDIATION_2.md](notes/M1_REMEDIATION_2.md)), failed re-verification a second time
+([M1_REVERIFICATION_2.md](notes/M1_REVERIFICATION_2.md)) and has been corrected a third time
+([M1_REMEDIATION_3.md](notes/M1_REMEDIATION_3.md)), which also removed the migration of experimental
 databases (§7). It passed independent functional acceptance at `1b4e33c`; the two follow-ups that review raised
-(F1, F2) are addressed in [M1_FOLLOWUP.md](M1_FOLLOWUP.md). M2, the adapters, is accepted at `8bfb7bf`. M3, the web UI, is
-implemented ([M3_IMPLEMENTATION.md](M3_IMPLEMENTATION.md)). M4, worktrees and the verifier, is implemented
-([M4_IMPLEMENTATION.md](M4_IMPLEMENTATION.md)). The M5 fixes, what the real Claude Code and Codex need before a first
-chat, are implemented ([M5_FIXES_IMPLEMENTATION.md](M5_FIXES_IMPLEMENTATION.md)), and so are `doctor` and the switch `--live` ([M5_PLAN.md](M5_PLAN.md)). Both programs
+(F1, F2) are addressed in [M1_FOLLOWUP.md](notes/M1_FOLLOWUP.md). M2, the adapters, is accepted at `8bfb7bf`. M3, the web UI, is
+implemented ([M3_IMPLEMENTATION.md](notes/M3_IMPLEMENTATION.md)). M4, worktrees and the verifier, is implemented
+([M4_IMPLEMENTATION.md](notes/M4_IMPLEMENTATION.md)). The M5 fixes, what the real Claude Code and Codex need before a first
+chat, are implemented ([M5_FIXES_IMPLEMENTATION.md](notes/M5_FIXES_IMPLEMENTATION.md)), and so are `doctor` and the switch `--live` ([M5_PLAN.md](notes/M5_PLAN.md)). Both programs
 have been run offline, with made-up logins and a stand-in for their models. Nothing here has been run against a real login or a
 real model. [Appendix A](#appendix-a--what-was-verified-and-how) sorts every vendor
 claim into four groups: checked against the real binary in the cloud, run offline with the real
@@ -103,8 +103,8 @@ Two channels connect the hub and each agent, and that pair is what makes communi
 | agent → hub | MCP tool calls to the room server | messages, reasoning summaries, verification requests, (Claude) permission prompts |
 | agent → hub | the CLI's event stream, read by the adapter | text, tool activity, provider reasoning summaries, usage, state |
 
-**Stack (recommended; see decision D1 in §13).** Python ≥ 3.12 run with `uv`. One runtime
-dependency, the official `mcp` SDK (2.x, where the server class is `MCPServer`; pin `>=2.3,<3`),
+**Stack (recommended; see decision D1 in §13).** Python ≥ 3.12 run with `uv`. Two runtime
+dependencies: `jsonschema`, which checks what Antigravity sends (§3.3), and the official `mcp` SDK (2.x, where the server class is `MCPServer`; pin `>=2.3,<3`),
 which brings Starlette and uvicorn, so the same server hosts MCP, the API and the UI. SQLite is
 the standard-library `sqlite3`. Subprocesses are `asyncio`. The UI is one static HTML page with
 plain JavaScript and an SSE stream. No build step.
@@ -118,13 +118,14 @@ not leak into the design.
 
 ```
 agent-room.db            SQLite (+ -wal, -shm)
+look                     the name of the look that the human chose on the page; without it, the Default one
 programs/<provider>/     the real Claude Code and Codex, in the one version that --live starts (§11)
 profiles/<provider>/     vendor-owned config dirs (see §6); the hub never reads inside
 run/<agent-id>/          per-launch MCP config file; contains no secret
 git/<project>/           the hub's view of a project: its commits and branches, under a config no agent can write (§10.1)
 verify/                  the one run of the verifier that is going on, in a new folder; deleted before and after each (§10.1)
+boxes/<agent-id>/        HOME, TMPDIR and the sandbox's rules of an agent with Turbo while the real programs are on (§10.4)
 new/                     where a new worktree is filled before it is moved to its place; emptied at each start of the hub (§11)
-logs/
 ```
 
 Agents' worktrees are beside it, in `~/.agent-room-worktrees/<room>/<agent>/`, because the home is closed to them (§9).
@@ -186,7 +187,10 @@ it itself, for every adapter and on macOS as on Linux (`adapters/process.py`):
 - **One without a parent has to work in the agent's folder.** A process that has already detached itself when the hub first sees it
   (`setsid x &`, a daemon) does not show who started it. It counts if it is newer than the CLI and works in the agent's own worktree,
   also if nobody was asked about it. In a room without git the folder is shared: there it counts only in the first second after an
-  allow, and then for each agent that was allowed a command in that second. The hub ends nothing else on the computer.
+  allow, and then for each agent that was allowed a command in that second. With it goes what it has
+  started, and the rest of its group or session if the first process of that has ended, wherever that works: so also what the human
+  leaves running from a closed tab of a terminal, or a `tmux` server, if it was started in that worktree while the agent ran. The hub
+  ends nothing else on the computer.
 - **It ends them for certain.** They are all made to stand still, then killed, and the hub looks again until none is left. After a
   stop, and if the CLI has exited, that is all that the CLI had started. After an interrupt that it survives, it is the commands that
   were allowed and what has detached itself in the agent's worktree. The others Codex ends itself, and has to confirm that (§3.2).
@@ -272,11 +276,14 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | `--setting-sources user` | The project's `.claude/` and `.mcp.json` start hooks, a key helper and tool servers before any message, and allow commands. With it the project's skills, commands and helpers are gone too, its prohibitions, and tool servers that the user added for that one project (`claude mcp add` without `--scope user`). `CLAUDE.md` is not loaded either: the briefing says to read it. |
 | `--tools`: `Bash`, `Read`, `Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`, `Task`, `TaskStop`, `Skill`, `ToolSearch`; in `read-only` without the three that edit | Tools that write to the user's other chats, set timers, leave the worktree or the mode, or ask a question that nobody sees; and whatever a later version adds. |
 | `crossSessionInbound: "refuse"` | The user's other chats write to the agent. |
+| `disableClaudeAiConnectors` | With a login at claude.ai the agent is offered the user's connectors: mail, files and so on. |
 | deny `Agent(isolation:*)`; a `WorktreeCreate` hook that always fails | A helper gets a worktree and a branch in the project, because Claude asks for it or because the user's own definition of that helper does. |
 | ask `WebFetch` | A built-in list of documentation sites is opened unasked, with anything in the address. |
 | deny `Edit(//<folder>/**)` for Agent Room's home and the account folder | Notes for later chats are written there, unasked, in every mode. A rule is a pattern, so `[`, `]`, `*`, `!` and a space in a folder's name get a backslash, and a backslash becomes four. A `?` stays: with a backslash the rule would match nothing. An accent is one letter there (NFC), as Claude Code names its folder. |
 | deny `Edit(//<worktree>/**/.claude/…)` for `agent-memory/`, `agent-memory-local/` and `launch.json` | These too are written unasked in every mode, in the project and in each folder below it: notes of a helper for later chats, and a list of programs for Claude's desktop app to start. In `workspace` a command can still write them, like any file in the agent's folder. |
 | `sandbox.filesystem`: `denyWrite` with the project's git folder by its real path, and `disabled: false`, in `workspace` | The sandbox leaves that folder open: a command moves any branch. In a folder without git it makes a git folder that names a program, which other agents then start. And `disabled: true` in the user's own settings opens the whole disk. |
+| `sandbox.failIfUnavailable`, in `workspace` | If the sandbox cannot start, commands run without it. |
+| `sandbox.credentials`: `deny` for `AGENT_ROOM_TOKEN`, in `workspace` | A command in the sandbox can read the agent's key and speak in the room as that agent. |
 | `sandbox.autoAllowBashIfSandboxed: false`, in the other modes | A sandbox that the user has switched on in their own settings takes the questions away. |
 | `env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"` | What ends in the background starts turns that nobody asked for, and the loop guard does not count them (§4). |
 
@@ -311,6 +318,7 @@ codex app-server -c 'projects={"<folder>"={trust_level="untrusted"},…}'      t
                 sandbox: "read-only",                          (strict mode; see §9)
                 developerInstructions: <room briefing>,
                 config: {features: {apps: false, goals: false, multi_agent_v2: false}, agents: {enabled: false}, web_search: "cached",
+                         shell_environment_policy: {exclude: ["AGENT_ROOM_TOKEN"]},      (a command is not the agent)
                          sandbox_workspace_write: {network_access: false, writable_roots: [],
                                                    exclude_tmpdir_env_var: false, exclude_slash_tmp: false},
                          mcp_servers: {room: {url, bearer_token_env_var: "AGENT_ROOM_TOKEN",
@@ -473,7 +481,7 @@ The delivery task applies one rule:
 - **Agent is idle:** flush the whole inbox as one new turn.
 - **Agent is running, sender is the human:** steer into the running turn (Claude
   `priority: "next"`, Codex `turn/steer`; Antigravity cannot steer and waits for idle). If steering
-  fails, wait for idle.
+  fails, wait for idle. The human can also send a message for later (⌘ Enter on the page): then it waits for the end of the turn.
 - **Agent is running, sender is an agent:** wait for idle. Peers do not derail each other mid-task.
 
 If the CLI does not accept a delivery, the messages stay queued, the agent goes back to idle and
@@ -525,7 +533,8 @@ agent messages written by other agents costs one credit, whether they are pushed
 pulled with `read_messages`: one policy for both. Peers' reasoning is written by other agents
 too, so a pull that returns any of it costs a credit like a pull that returns their messages
 (one credit covers both). So does the result of a verification (§10.1), although the hub writes it: an agent
-that answers every result with the next request would otherwise go on for ever. With no credit left the room pauses. Those messages stay queued, pulls
+that answers every result with the next request would otherwise go on for ever. The one exception is an agent that the human keeps going on a
+task (§10.1): what the hub tells it is free, because that task has a limit of its own, the clock. With no credit left the room pauses. Those messages stay queued, pulls
 return neither them nor peers' reasoning, and the UI asks the human to continue. Messages
 from the human are never held. A human message, or an explicit resume, resets the budget and
 wakes every idle inbox in the room, not only the one addressed. This is the only cost control in V1. It does not see turns that a
@@ -627,8 +636,9 @@ provider; for Antigravity the hub also refuses a second stored profile.
   checks (§2, §11), and not the user's everyday `~/.claude` or `~/.codex`. Otherwise it is stored absolute; `~name/…` for
   a user that does not exist is refused, not taken for a directory of that name.
 - **The hub never touches credentials.** It sets one environment variable and launches the
-  vendor binary. `doctor` prints the exact login command to copy; nothing runs a login flow,
-  embed an OAuth page, or read a token file or Keychain item.
+  vendor binary. `doctor` prints the exact login command to copy, and in the Mac app the human's click in its menu starts that same command (§11):
+  the vendor's program opens the vendor's page in the browser, and what comes back goes to that program alone. Nothing here embeds an OAuth page,
+  or reads a token file or Keychain item.
 - API-key use needs no hub support: log the profile in with the vendor's own API-key flow
   (`codex login --with-api-key`; an `apiKeyHelper` in that profile's Claude settings).
 - The UI shows each profile's rate-limit state from the provider's own events.
@@ -740,6 +750,11 @@ test_runs(id, room_id, requested_by_agent_id,    -- NULL = the human
           -- at most one unfinished run per agent, by a unique index
 events(id, agent_id, type, payload_json, created_at)   -- sanitized adapter events
 ```
+
+**Two things are in files beside the database,** because its schema is fixed: `look`, the page's look, and `choices`, what the human chose for an
+agent when it was added (`model`, `effort`, `lead`, `turbo`), by the agent's number. `box` beside it is the hub's own: this agent works in the
+sandbox, in a copy that was made from that commit (§10.4). The adapters pass a model and a level on as `--model` and `--effort`, or
+in `thread/start`; without them the program decides, and with it how hard it thinks. What is damaged in either file counts as not chosen.
 
 **A row is referred to by its number.** SQLite would take the text `'1'` for agent 1 where the
 hub's own registries of live launches would not, and the two halves of one operation would then
@@ -945,7 +960,7 @@ cannot be confirmed is not one. The call itself is then judged by the broker's
 policy (§9), whoever makes it. An agent is told why a call was refused in the hub's own words; an
 unexpected failure is reported to it only as `internal error`.
 
-**Tools.** Four. None waits for the human or for a run (`request_verification` waits for a look at the repository):
+**Tools.** Six. None waits for the human or for a run (`request_verification` waits for a look at the repository), and only `run` takes its time:
 
 | Tool | Arguments | Effect |
 |---|---|---|
@@ -953,8 +968,10 @@ unexpected failure is reported to it only as `internal error`.
 | `read_messages` | `include_reasoning?` | Returns room members with their state, the caller's queued messages (marking them delivered), and optionally peers' recent reasoning. |
 | `share_reasoning` | `claim`, `why`, `evidence?`, `assumptions?`, `ask?` | Stores a structured `reasoning` record, source `self` (§5). |
 | `request_verification` | `ref?` | Asks the hub to test a commit (§10.1): the one the agent's worktree is on, or a branch or commit it names. Returns the run's id and commit; the result arrives as a `test` message. Spawned agents only. |
+| `add_agents` | `name`, `count?` | For a lead only, which is an agent that the human ticked as one: adds up to 10 agents to its room. They get the lead's provider, account, model, thinking level and permission mode, are no leads themselves, and start by themselves. A lead adds none that would bring the room above 12 running agents. |
+| `run` | `command`, `packages?` | For an agent in the sandbox only: runs a command in its copy (§10.4). Returns the end of what it printed. Every program is told to wait long enough for it. |
 
-No room tool blocks. Tool-call time limits differ widely (Codex 60 seconds by default,
+No other room tool blocks. Tool-call time limits differ widely (Codex 60 seconds by default,
 Antigravity 180, Claude Code five minutes without a word), and Claude Code can move a slow MCP call to the
 background in a headless run and lose its result. So anything slow is answered later by a message.
 
@@ -965,7 +982,7 @@ up after five minutes and does not say so: the request would stay open, and an a
 
 **The user's other MCP servers** are left alone. Claude Code and Codex load what their own profile configures, and nothing that the
 project does (§3.1, §3.2). Two ways are left in which a project can still start a program. A server of the user's that starts
-with `npx` or `python -m` loads what the project has put in its place (README). And both CLIs look at git unasked, and a `.git`
+with `npx` or `python -m` loads what the project has put in its place ([GUIDE](GUIDE.md#what-a-room-changes-for-your-own-setup)). And both CLIs look at git unasked, and a `.git`
 that came with the project can name programs. Whether calls to the user's tools ask for approval follows each
 provider's own setting: Claude Code asks by default, which reaches the broker; Codex
 asks except for a tool that says it only reads, unless the server's `default_tools_approval_mode` says otherwise. A room's
@@ -1009,7 +1026,7 @@ ACP "always" option, because remembered approvals live in the hub's own rules, w
 can see and revoke them. A revoked rule is rescoped to an agent that cannot exist, so it matches
 nothing; its row stays, because recorded decisions name it (`rule:<id>`). At the gate, nothing but the broker's explicit `True` becomes an allow.
 
-**Per-agent modes.** Three, mapped onto each provider's native controls. There is no fourth.
+**Per-agent modes.** Three, mapped onto each provider's native controls. The page calls them Read only, Limited and Auto.
 
 | Mode | What the human is guaranteed | Claude Code | Codex | Antigravity |
 |---|---|---|---|---|
@@ -1019,6 +1036,22 @@ nothing; its row stays, because recorded decisions name it (`rule:<id>`). At the
 
 `workspace` rests on each vendor's OS sandbox (Seatbelt on macOS for all three) rather than on a
 prompt per command. It is safe to offer only because each agent has its own worktree (§11).
+
+**Turbo** is `workspace`, and the hub answers what is left to ask. No CLI is started with weaker settings, so all of this section still holds, and
+every answer is on record as `turbo` and has its line in the conversation. That is so **for simulated agents only**. A hub that was started with `--live`
+gives it only to an agent that works in the sandbox (§10.4), and there the sandbox decides and not the words of a command. It refuses it, whoever
+asks, where there is no sandbox or it does not hold. When such a hub starts, each agent that has Turbo without the sandbox goes back to `workspace`
+for good, with a line in its room; and one that has been started in either place can't change to the other. The human chooses Turbo for an agent, when they add
+it or later on the page (`choices`, §7). No agent can: a lead that has it passes it on, and no other. What it does not answer for a simulated agent:
+
+- What the hub denies to every agent, and what a rule of the human's denies, is denied.
+- The human is still asked for every tool of a connected service (MCP), for a request with a credential in it, and for a command whose words
+  stand for money, publishing, another machine, an administrator's rights, a login, or deleting (`RESERVED`, `PRIVATE`); and for a file that
+  holds logins, that macOS or the shell runs by itself, or that belongs to the whole Mac.
+
+Such a yes takes a command out of a provider's sandbox, with all of the human's rights, and those words are only words: a script, or a program that the agent
+wrote, gets past them. An agent can also be talked into something by what it reads. That is why the real programs do not get this kind. The agent is
+also told to leave these things to the human, which is a request and not a control.
 
 **Verifying native enforcement, failing closed.** The broker only sees what a CLI chooses to ask.
 So before an agent is allowed to take a turn, the hub checks that the CLI is enforcing what the
@@ -1096,11 +1129,11 @@ register, receive a turn or overwrite a later one, however late its startup comp
 
   | Type | Tools | Subject |
   |---|---|---|
-  | `command` | Claude `Bash`, Codex `commandExecution` | always the JSON of the command line and every other field, except the known labels and defaults below |
+  | `command` | Claude `Bash`, Codex `commandExecution`, the room's `run` (§10.4) | always the JSON of the command line and every other field, except the known labels and defaults below |
   | `file_change` | Claude `Edit`, `Write`, `NotebookEdit`; Codex `fileChange` | the file path; a file that moves is two requests, one for each place |
   | `file_read` | Claude `Read`, `Glob`, `Grep` | the file path, or the whole input |
   | `network` | Claude `WebFetch`, `WebSearch` | the URL or the query |
-  | `mcp_tool` | any `mcp__server__tool` | the whole input |
+  | `mcp_tool` | any other `mcp__server__tool` | the whole input |
   | `verify` | none: only the hub asks this, for a verification (§10.1) | the room's two commands, without the commit |
 
   A tool that is not listed, a name that is not an identifier, an MCP name that does not give
@@ -1112,8 +1145,9 @@ register, receive a turn or overwrite a later one, however late its startup comp
   wider permission profile, network policy changes, and whatever Claude Code asks its host, on record as `host.<name>`) are denied by the
   adapter.
 - **Order:** hard denies, then remembered denies, then built-in allows, then remembered allows,
-  then the human. No rule overrides a hard deny. There are two: a file change by a `read-only`
-  agent, and any request that names Agent Room's home or a provider's credential storage. That
+  then the human. No rule overrides a hard deny. There are four: a file change by a `read-only`
+  agent, `run` for an agent that is not in the sandbox, every tool but the room's for one that is, and any request that names Agent Room's
+  home or a provider's credential storage. The last does not count for `run`, where the sandbox holds and not the words. That
   comparison walks every string in the request and ignores letter case, Unicode composition and
   how the home directory is written (`~`, `~user`, `$HOME`, an absolute path on either side of a
   symlink, repeated slashes); a path assembled at run time is left to the provider's sandbox, which
@@ -1121,7 +1155,7 @@ register, receive a turn or overwrite a later one, however late its startup comp
   it. Because the comparison is on text, the hub's home and every profile directory are stored as absolute paths. Room messages are not exempt: a message that names
   such a path is refused, and the agent can rephrase.
   The deny covers the whole home and exempts nothing. That is why agents' worktrees are beside the home and not in
-  it ([M4_PLAN.md](M4_PLAN.md) §1 compares the options). The path that a file tool is given is also judged by where it
+  it ([M4_PLAN.md](notes/M4_PLAN.md) §1 compares the options). The path that a file tool is given is also judged by where it
   leads from the agent's folder, through `..` or a symbolic link. If a link takes it elsewhere, the request says so (`leads to`):
   a project can bring a link to any place, and its name in the project would be all that the human sees. A path with `..` behind a link leads
   to two places, as its text says and as the link says, and programs differ in which one they take: so both are judged. An allow
@@ -1141,10 +1175,15 @@ register, receive a turn or overwrite a later one, however late its startup comp
   is recorded as a denied request. This check never waits for the human, so no room tool blocks.
 - "Allow and remember" creates a rule that matches the **exact** subject only, scoped to an
   agent, a room, or globally. An allow for `verify` cannot be global: it would run agents' code unasked in every
-  project that has the same commands.
+  project that has the same commands. Nor can one for a command of the real programs: `npm test` is other code in every project.
   `shortcut: exact match only; upgrade to provider-native pattern grants (Claude updatedPermissions, Codex execpolicy amendments) if prompts become the bottleneck.`
   Prefix or glob matching on shell commands is unsafe without a real shell parser
   (`npm test; rm -rf ~` starts with `npm test`).
+- **An allow that was given to simulated agents is none for the real programs.** They do nothing, so a yes to them is soon given. The hub notes
+  in the file `live-rules` which allow rules were made while the real programs were on. When it starts with them on, it revokes every other
+  one, also those from before there was this file, and says so in the rooms that they were for. Deny rules stay.
+- **The request says what a yes means.** For a command that may leave the sandbox, or that has none, the request says that it then runs outside
+  any sandbox, with all the rights of the human. "Every time" goes by the words of the command: a script that it runs can be another one tomorrow.
 - **A remembered allow needs an exact identity, in one form.** A command's identity is every
   field of the request except its description and timeout, and except the two flags whose value
   `false` is the documented default (`run_in_background`, `dangerouslyDisableSandbox`). Nothing
@@ -1197,15 +1236,51 @@ cannot be framed, loads nothing from outside the hub, and sets agent text as tex
 
 The Mac app (§11) signs its window in the same way and is given nothing more. It is the program that started the hub, so it reads the
 address from a pipe that nobody else has. Its window keeps the cookie and the secret in memory, and refuses three things that Electron
-would allow a page: other addresses, new windows and permissions. The page can still move and close its own window, and closing it ends
-the agents. The page has no other way to the app, and the app has none to answer a request: a click on a notification only shows the
-window. A notification says that an agent waits, and not for what, because it can be read on a locked screen.
+would allow a page: other addresses, new windows and permissions. The page can still move, resize and close its own window, and closing it
+ends the agents. Its title sets the number in the Dock and brings the notifications (§11). The app has no way to answer a request: a click on a
+notification only shows the window. A notification says that an agent waits, and not for what, because it can be read on a locked screen.
+
+**The human's own files and terminals.** The page can list, read and save the files of a room's project, and open terminals in its
+folder: the human's login shell, in a pty that the hub holds. No agent has a way to either. Each action passes the same checks as every
+other one of the page's (`Host`, cookie, secret, `Origin`), no rule is asked, and nothing of them is stored: not a file's text, not what
+is typed, not what is printed. A shell starts only when the human opens one.
+
+- **What a signed-in page gains by it.** No new authority: with a room's commands (§10.1) it could already run anything as the human, and read
+  and write every file of theirs. That is why there is no switch for terminals: it would promise a border that is not there. But a terminal
+  is more convenient for a thief than a verification: it has the human's logins (`ssh-agent`, whatever their shell sets up), no time limit,
+  output that is neither redacted nor cut, and it leaves no message in the room. And what is typed passes through the page: a password too,
+  and after `sudo` for as long as `sudo` remembers it. So what a terminal prints, which can be an agent's text, is data to the page, never markup.
+- **Nothing is supervised there.** What the human starts in a terminal has all of the human's rights and no sandbox. `npm test`, where agents
+  can write, runs what they wrote; so does a prompt that asks git, in a folder whose `.git` they could change. A terminal therefore begins in
+  the project's folder, never in an agent's worktree. In a room without git the two are the same folder.
+- **Its pty cannot be opened by name** (mode 0). A process of the same user could otherwise read there what is typed, and no mode asks for
+  reading. A command that the human has allowed to run without a sandbox can undo that (threat model, below), and one that tries all the time
+  can be faster than the hub, which closes a pty only once it is there. A program that opens the terminal by its name cannot either, such as
+  the question of `gpg` for a passphrase: `chmod u+rw $(tty)` typed there opens it, and gives up this protection.
+- **It ends with all of its session,** as a run does (§10.1): when the shell exits, when it is closed, and when the hub ends, however that
+  came about. Closing hangs up first and gives the shell a second to save its history. What leaves the session on purpose stays, such as a
+  `tmux` server. A reload of the page ends nothing: the hub keeps the last 262,144 characters, in memory only.
+- **Files** are reached as the hub reaches everything where agents can write (§10.1): folder by folder, following no link. A link is listed
+  and not opened. The folders that no agent may name (the home, a provider's logins) are closed here too, so that the list and the
+  editor open no credential by mistake; a terminal can, as the human can. A file is saved only if it is still, to the byte, what was read, and is then replaced whole. What could not be written back
+  exactly is not opened: other encodings than UTF-8, mixed line ends, more than 2 MB. The human edits the project's own checkout, or an
+  agent's worktree if they choose it; the hub merges nothing.
+- **Where they are on the page:** in the Developer look only, in panes of their own beside the conversation. They are never above or below a
+  request, so that no output and no change of the terminals' height moves an Allow. The width of the chat does, and then a press counts only once the screen
+  has shown the request where it is now. The keys that go to a terminal or to the editor go nowhere else.
+  The editor (CodeMirror) and the terminal (xterm.js) are other people's programs, in `static/vendor`, loaded only when they are needed.
+  `design/codemirror` and `design/xterm` make them from the packages at npm, by their checksums. The content policy is not relaxed for them:
+  xterm.js is changed in four places instead, and in one more so that a pasted text can neither end the paste itself nor interrupt the shell.
+  What a terminal prints is drawn in small pieces, so that no output keeps the page from an Allow. The page looks at the disk again at most
+  every two seconds, when there is news from the hub or a terminal, or when the window comes to the front. A file without changes of the human's is then shown as it is now; otherwise the page asks
+  which of the two counts. Text that is not saved is only in the page: the browser, or the app, asks before it closes over it.
 
 **Threat model, stated plainly.** All agents run as the same macOS user as the hub. Supervision
 is a control on what agents are *permitted* to do, backed by each vendor's own permission engine
 and sandbox. It is not an OS-level boundary between agents. An agent that is granted an
 arbitrary shell command can do anything the user can, including reading another agent's files.
-The defences are: the human sees every such command before it runs; each vendor's OS sandbox
+An agent with Turbo is the exception while the real programs are on: what it runs is held by the hub's own sandbox (§10.3).
+The defences for the others are: the human sees every such command before it runs; each vendor's OS sandbox
 limits what a command can change in `workspace` mode, but not what it can read; the built-in denies catch the obvious
 attempts on the hub's own state.
 
@@ -1230,16 +1305,21 @@ An agent saying "tests pass" is a claim. A `test_runs` row is a fact the hub pro
   judged again. Until then the run ends with its agent's launch or interrupt; after that it does not depend on it.
 - A name means a branch, a tag, a remote branch, a full SHA or the beginning of one (7 digits or more), exactly. The hub
   does not leave it to git's rules, because under those a tag called `main`, which any agent can make, comes before the
-  branch. A name that means two different things is refused, and so is one that is counted from another (`main~1`), or that
-  starts with `-`, even if a branch has that name.
+  branch. A name that means two different things in the project is refused, and so is one that is counted from another (`main~1`), or that
+  starts with `-`, even if a branch has that name. If you name the branch of an agent in the sandbox (§10.4), the commit in its copy is meant, and it is
+  refused if that one doesn't go on from the project's. Such an agent means its own copy, and any other agent the project.
 - Each run has a new folder in `verify/`, with a name that nobody can guess. So a process that outlived an earlier run does not
-  find these files where its own were. One that goes looking for them on purpose still can, until M5 adds a sandbox.
+  find these files where its own were. On a Mac it could not reach them either (§10.3).
 - The commit is copied, with its history, into a new repository there, without a remote. It is copied and not borrowed
   because git does not check a borrowed object against its name, and an agent can swap those: a failing commit read
   `passed` that way (probed). What an agent could change is not there: tags, replacements and `.git/shallow`. A project
   without its whole history cannot be verified. `shortcut: all of the history, for every run; keep a copy when that is slow.`
-- Setup and tests run in it through `/bin/sh -c`. Each has a session of its own, no stdin, and as its environment `PATH`,
-  `LANG` and an empty `HOME` and `TMPDIR`. Checkout, setup and tests share 900 seconds. Then every process of the session is
+- The checkout takes no large files from Git LFS, which would go online for them to an address that the commit can name: placeholders stand there, as in
+  every folder that the hub fills. For a run in the sandbox it uses none of the human's git settings either, because a filter of theirs would do
+  what the commit tells it, outside.
+- Setup and tests run in it through `/bin/sh -c`, on a Mac in the hub's sandbox (§10.3). If that does not hold, nothing runs and the run ends as an
+  `error` that says why. The human, and no agent, can have one run of their own outside it; its result says so. Each has a session of its own, no stdin, and as its environment `PATH`,
+  `LANG` and an own `HOME` and `TMPDIR`, empty but for what §10.3 names. Checkout, setup and tests share 900 seconds. Then every process of the session is
   killed, whatever its process group (`timeout` makes one of its own), the folder deleted, and the ending stored, in that order.
   A hub that dies takes the run with it: a watcher in the session does that killing.
 - The ending is stored together with one `test` message, addressed to the agent that asked. The hub's verdict is its first
@@ -1270,10 +1350,33 @@ outside the home is deleted recursively, and no clean-up changes a mode there: a
 through its own open descriptor, or, if nobody can read it, by its name without following a link. A CLI's process looks for
 itself whether it is in the folder that is its agent's, before the CLI runs. `shortcut: the CLI is also told that path, and what it does with it later is its own affair.`
 
+**Getting a project** (`Hub.get_project`) is the one time that the hub itself goes online, and only the page can ask for it. It runs `git clone` on the address
+of a public project, over https and nothing else. An address with a name or a password in it is refused. This git gets a `HOME` that is empty and reads
+no settings of the human's or the system's: a login can be in many of them, and a filter in them (Git LFS) could connect to where the project says. It is
+made in the home and moved to `~/Agent-Room/<host>+<owner>+<project>` when it is whole. No project lies in the folder of another one, which could
+bring a link in its place and so decide where the next one goes.
+
 The hub's git gets nothing of the hub's environment but `PATH` and `HOME`, and at most 4 seconds for a call that takes
 none, because a named pipe in the project's `.git` would hold it up for ever. The price: a filter or a line-ending
 setting that only the project's config has is not applied to an agent's worktree or a run. One in the user's own config
-is. A project that uses SHA-256 is refused, and so is a partial clone that lacks the files.
+is, but not in a run in the sandbox, and never that of Git LFS. A project that uses SHA-256 is refused, and so is a partial clone that lacks the files.
+
+**A task that an agent is kept going on** (`Hub.persist`) is a loop around these runs. Only the page can begin one: no MCP tool does. It is for one idle
+agent that can write, in a git project, and lives in memory, on the agent's launch: it ends with that launch, and a restart of the hub does not bring it
+back. When the agent has gone idle, has no run open and gets no turn already, the hub looks at the commit its worktree is on. It also looks every 30 seconds,
+because a program can refuse a turn. A look that fails (git took too long, the disk is full) is tried again, and ends the task the third time in a row:
+
+| Its last commit | What the hub does |
+|---|---|
+| new, and not tested with the room's present commands | asks for a run, as the agent could. The same approval is needed, and the result starts the next turn |
+| new, in a room without a test command | asks the agent once whether anything is left |
+| `passed` | ends the task: finished |
+| anything else, for the first time | asks the agent once whether anything is left |
+| the same again | ends the task, and says whether the tests failed or nothing was tested. Not while another agent, to which this one has written since the task began, is starting, at work or having its commit tested. That goes for `passed` too |
+
+It also ends when a run is `denied`, `cancelled`, `interrupted` or an `error`, with a stop or an interrupt, and after the time that the human chose (at most
+12 hours), which stops the agent even in the middle of a turn. That time goes by the clock on the wall: a sleeping Mac does not add to it. What the agent
+has not committed is not tested, and the line that ends the task says so. Claude Code's `/goal` and Codex's goals stay off: the hub would not see their turns.
 
 Review by a different agent (Codex reviews what Claude wrote, and so on) needs no new mechanism:
 it is messaging plus a `read-only` agent. The independence guarantee V1 enforces is the
@@ -1291,10 +1394,10 @@ hub-run result.
 Fake CLIs are selected through the profile's `binary_path`, the same field production uses, so
 tiers 1 and 2 exercise production code only.
 
-**What runs today.** Nineteen suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
+**What runs today.** Twenty-two suites, a check of the superseded tests and five mutation runners, none needing a vendor CLI or a credential,
 and one test that starts the real Claude Code and Codex, offline and with made-up logins:
 
-| Command (after `uv run --locked python -m`) | What it is |
+| Command (after `uv run --locked python -m`, and with `--group ui` if it needs a browser) | What it is |
 |---|---|
 | `unittest discover -s tests -t .` | the baseline: tiers 0 and 2 |
 | `unittest tests.audit_m1` | the independent audit's 42 invariants, kept exactly as written |
@@ -1315,12 +1418,19 @@ and one test that starts the real Claude Code and Codex, offline and with made-u
 | `unittest tests.m5_fixes` | the M5 fixes: a test for each row of their plan |
 | `unittest tests.m5_live` | M5: `doctor` and the switch for the real programs, with simulated ones in their place |
 | `unittest tests.mac_app` | the Mac app: the hub as the app starts it, and the app's window |
-| `tests.mac_app_packed` | the finished app from its `.dmg`, used through macOS's accessibility. On a Mac only; the workflow `mac-app.yml` runs it on one of GitHub's |
+| `unittest tests.developer` | the human's own files and terminals (§9), over the page's API and with the Developer look in a headless Chromium |
+| `unittest tests.persist` | a task that an agent is kept going on (§10.1), and the choice for it on the page |
+| `unittest tests.projects` | getting a public project from its address (§10.1), and the form that asks for it |
+| `unittest tests.team` | several agents at once, their model and thinking level, a lead that adds agents (§8), and Turbo (§9) |
+| `unittest tests.fence` | the sandbox (§10.3) and an agent that works in it (§10.4). What needs macOS is skipped elsewhere; `mac-app.yml` runs it on GitHub's Macs |
+| `tests/attacks/attacks.sh` | some sixty attacks on the sandbox from inside, each also tried outside to see that it works there. On a Mac only; `sandbox.yml` runs it with macOS 15, 26 and 27 |
+| `tests.mac_app_packed` | the finished app from its `.dmg`, used through macOS's accessibility. On a Mac only; the workflow `mac-app.yml` runs it on two of GitHub's, with macOS 26 and 15. A release that a human publishes is built and tried there too, and gets the `.dmg` only if all of it passes |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |
 | `tests.remediation_mutations` | one mutation per correction and per M2 rule, against the thirteen M1 and M2 suites |
 | `tests.m3_mutations`, `tests.m4_mutations`, `tests.m5_mutations` | the rules of M3, of M4 and of the M5 fixes, against their own suites |
-| `tests.real_programs` | the M5 fixes with the real Claude Code and Codex, each with its correction and without it. Linux only, in a space without a network |
+| `tests.fence_mutations` | what the hub does for the sandbox, one part taken away at a time, against `tests.fence` |
+| `tests.real_programs` | the M5 fixes and an agent with Turbo, with the real Claude Code and Codex, each with its correction and without it. Linux only, in a space without a network |
 
 Ten independent tests build a database of an experimental schema and expect it to be upgraded.
 Since V1 refuses such a database (§7) they cannot pass, and the auditor's files are not edited.
@@ -1348,6 +1458,78 @@ while idle and while running; a command and a file edit each block on approval, 
 stops them; a reasoning summary appears; interrupt and resume work; a deliberately wrong permission
 setting is detected and the agent refused; a Codex Desktop session attaches and exchanges messages.
 
+### 10.3 The sandbox: what holds a command in
+
+What runs in it is code that an agent wrote or chose, and nobody has looked at it. The hub starts such a command through macOS's `sandbox-exec`, with
+rules that deny everything they do not name (`fence.sb`, `fence.py`). In them a program
+
+- changes the folders that were made for this command, and no other. It reads those, the system and the tools on this Mac (Homebrew, Xcode's command
+  line tools, `~/.nvm` and the like), but not the logins that some of them keep there. It can't read the rest of the home folder, the other place
+  where macOS shows the same disk (`/System/Volumes/Data`), or the hub's home. The rules name real paths, and a link that an earlier command left in
+  the place of a folder is not followed;
+- has one of three networks. **Tests** and an agent's commands can start servers and reach them, but no server that listened on this Mac already when
+  the command began, no internet and no names. **Setup** and an agent's installs reach one port, the gate: a proxy that the
+  hub opens for this command, which connects to port 443 of the package stores in `STORES` and to nothing else. Many sites can lie at the address of
+  a store, so it also reads the name that each connection asks for, and lets none through that names another or hides it. What only reads has none. A run that the
+  human or an agent without Turbo asked for may use the servers on this Mac, a database for example, but not the hub;
+- can't see, signal or debug the programs outside, can't use the keychain, and can't ask macOS to start something. For the last the launcher gives up its
+  way to all of macOS's services before it starts the command, because launchd starts its jobs outside every sandbox.
+
+It gets the environment that a run has always had: `PATH`, `LANG`, an own `HOME` and `TMPDIR`, a user name and a copy of what Apple's `xcrun`
+has found out for the human (else Apple's git looks for Xcode again, for seconds); and where the tools of the human's home
+are that would look for themselves in `HOME`. With the gate also what sends the package tools there. Of that an old pip or Yarn does not know everything
+and stops: the hub sees its words and starts the whole line once more without it. Whether the project is one of uv's is looked up behind the wall
+too, because what lies there is up to the agent.
+
+**Which ports are in use** `nettop` says (`fence.listening`), at each command of a Turbo agent. The hub knows that it listens itself: a list without its own
+port is not believed, and without a list no command runs but one with `packages`, which reaches none of them. It is not `netstat`, because on macOS 27
+that names no port of another program, and because it prints the names of socket files: an agent could write itself a list with the hub's port alone.
+
+**macOS leaves some denies out.** With `(remote ip "localhost:*")` allowed and `(remote ip "localhost:P")` denied, macOS 15, 26 and 27 let a
+program connect to nine out of ten ports P, depending on the number. Tried on GitHub's Macs, the form in `servers()` (allowed as `tcp` and `udp`,
+denied as `ip`) closed each of 210 ports. Nobody at Apple promises that. So before each command the hub starts `KNOCK` behind the very same rules: it
+tries each port that has to be closed, and if macOS doesn't refuse one, or there is no time left to try, the command is not run.
+
+**The hub attacks it at every start** (`fence.holds`), in the background: from inside it tries to read, write and link the human's files, to go online,
+to reach the hub, to look into and signal another process and to reach launchd. Only "not permitted" counts as held. Until that has been so,
+no run starts, nothing comes back from a copy and Turbo is off, and the page says why. Whoever wants one of these has it tried again.
+
+What it is not:
+
+- `sandbox-exec` has been called deprecated by Apple for years, and works in macOS 27. If Apple takes it away, the start check fails, and runs and Turbo stop.
+- A flaw in macOS itself gets past it. A second computer would hold better.
+- The gate sees the name of a store and not what is sent there. The age of a package is asked of the package tools by their settings, and a command
+  can set them otherwise. So a tricked agent that installs packages can send out what it can read: the project.
+- No rule lets a server run and keeps other computers from it. While a command runs, others in the same network can reach a server that it opens.
+- A server that the human starts after a command has begun can be reached by that command.
+- A process that leaves its session (`setsid`) outlives the run. It is still held, but by the rules of a folder that is gone.
+- A command can find out whether a file with a given name exists in the human's folders, but not read it or list a folder: macOS says "no such file" for
+  a missing one.
+- Files of other agents and of the hub below a folder that is on the hub's `PATH` can be read.
+
+### 10.4 An agent with Turbo and a real program
+
+Its program (Claude Code or Codex) runs as every other does, with the human's login, because it has to reach its maker. What it can do itself is taken from
+it: Claude Code starts with `--tools ""` and `--strict-mcp-config`, Codex with its own tools switched off, without web search, without the human's
+MCP servers and skills, and with no place where a command or an edit could take place. (Else a `$name` in a message, which can be what a test printed, would
+have Codex itself read that skill's file into the conversation.) Both start in an empty folder and not in the project. Claude Code says at each turn which tools
+it has, and one too many ends it. Codex does not say it: `apply_patch` is still offered and has nowhere to work, and a command, an edit or a search of its
+own that it reports ends it. Whatever either asks the broker for is denied. It has the six room tools, and `run` is the one that does the work.
+
+- **Its copy** (`verify.make_copy`) is a repository of its own, in `~/.agent-room-worktrees/<room>/<agent>/`. It has the history of the commit that the project
+  has checked out, on the branch `room/<room>/<agent>`, and nothing else of the project: no other branch, no remote, no settings, no
+  uncommitted work. Later commits of the project don't reach it.
+- **`run`** (`Hub.run_command`) starts `/bin/sh -c` in the copy, behind the wall, one command at a time, for at most 10 minutes. It may change the copy, and `HOME`
+  and `TMPDIR` in `boxes/`, which stay from one command to the next. It can read the other agents' folders in the room, so that agents can fetch from
+  each other. With `packages` it gets setup's network and not that of the tests. The broker answers it with `turbo`, or with a deny of the human's. An interrupt or a stop ends it.
+- **What comes back** (`Hub.bring_back`) is commits, and only when the human asks. Git reads the copy behind the wall too, since the agent decides
+  what that repository's config says, and hands over a pack. The hub's git checks each object in it, and then the project gets the pack and a branch. An existing branch only moves
+  forward, and one that is checked out does not move. Files that are not committed do not come back.
+- **Tests** of its commits go the same way, without a branch: the project's object store gets the commit under no name, and the run is an
+  ordinary one (§10.1). Turbo answers that request too.
+
+**What it does not hold:** what the agent wrote, once it is outside. The human merges it, runs it, or pushes it to where something runs it.
+
 ## 11. Running on the Mac
 
 - Start: `uv run --locked python -m agent_room` in a terminal. It prints the UI's one-time URL and does
@@ -1355,21 +1537,31 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
   stops the agents; the human starts them again, and each resumes its provider session.
 - **The Mac app** (`app/`) is that without a terminal: an Electron window (`main.js`) around the same hub, home and page, with Python and the
   hub packed inside (`pack.sh`). It is for Apple silicon.
-  - It starts the hub with `--app`, never with `--live`: only simulated agents can start in it. (An attached session, §3.4, is not
-    started by the hub, so it can join, and the app cannot stop it.)
-  - **The app and its agents end together.** With `--app` the end of the hub's input is an order to quit. The app ends it when the window is closed
+  - It starts the hub with `--app`: only simulated agents can start in it. (An attached session, §3.4, is not
+    started by the hub, so it can join, and the app cannot stop it.) With `--live` too it starts the hub only after Turn On in its menu Real AIs, which closes the
+    app and opens it again for that one run. Nothing of that is stored.
+  - **The menu Real AIs** (`ais.js`) does what `doctor`'s commands do, for somebody without a terminal: `doctor --json`, `install` and `sign-in`, all in `doctor.py`.
+    It is the app's own menu, because the page and what agents write into it must not reach it. It installs only a package that has the known SHA-256 as a whole, so
+    that covers the other programs in it at that moment; before each start the hub checks one file, as ever. `sign-in` for Claude runs `auth login`, or
+    `auth login --console`, with which Claude Code makes a key of its own in the human's Console. For Codex it first sees to it that the login goes into the Keychain. All of
+    this only while the real programs are off, so that no running agent changes its account (§6). Cancel, or the end of the app, ends what is at work.
+    It has been tried with stand-ins only: no real login from the app, and none of it on a Mac but for GitHub's computers.
+  - **The app, its agents and its terminals end together.** With `--app` the end of the hub's input is an order to quit. The app ends it when the window is closed
     and when the human quits or logs out, and waits until the hub has exited, but no longer than 25 seconds: then it says that Agent Room
-    has not finished, and goes. macOS ends it if the app crashes or is killed. The hub
+    has not finished, and goes. A hub that has not even begun to stop by then is killed first, and gets five seconds more. macOS ends it if the app crashes or is killed. The hub
     tries again five seconds after each try that failed, also when the app has gone. If the hub itself is
     killed, the app ends what is left in the hub's session.
-  - The icon in the Dock shows how many requests wait. The number is drawn into it (`dock/`), because macOS shows a badge only of an app that
-    may send notifications. And a notification comes with a new one if the window is not in front. Both go by the page's title.
+  - The icon in the Dock shows how many requests wait. The number is drawn into it (`dock/`), because macOS hides the badge of an app
+    that uses notifications until the human has allowed them. And a notification comes with a new one if the window is not in front. Another one says that a task has ended (§10.1).
+    All of them go by the page's title.
+  - The page can ask the app for one thing: to let the human choose a folder. It opens the address `agent-room:folder`, for which no window opens; the app puts the folder
+    into the page's own address, behind the `#`, and the page into the form for a new room.
   - File, Open Demo Room starts a second hub, on a temporary home, in a window of its own.
   - It has only an ad-hoc signature, because there is no paid Apple account: macOS has to be told once that this copy may be opened. Nothing may
     be written into the app, or the signature breaks and macOS calls it damaged. So `pack.sh` compiles all of the Python.
-  - What an app gets as `PATH`, opened from Finder or the Dock, is only the system's folders. A room's setup and
-    test commands have to add the folder of other programs, such as Homebrew's, themselves: `export PATH=/opt/homebrew/bin:$PATH; npm test`. Nor does
-    it see an `AGENT_ROOM_HOME` that is set for a shell: its home is `~/.agent-room`.
+  - What an app gets as `PATH`, opened from Finder or the Dock, is only the system's folders. So with `--app` the hub asks the human's own shell once for its `PATH`,
+    for at most five seconds, and agents, setup and tests find what they find in Terminal. An app opened from Finder does not
+    see an `AGENT_ROOM_HOME` that is set for a shell: its home is `~/.agent-room` then.
 - Footprint: the hub is one small Python process. Each agent is one CLI process plus whatever it
   spawns (shells, language servers, test runs). A default cap of 6 concurrently running agents
   keeps test runs from fighting each other; 48 GB is not the constraint, CPU contention between
@@ -1379,14 +1571,17 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
   overwrite each other. A folder or branch that exists already is never reused: the start is refused and says which.
   The hub does not remove worktrees or branches, except those of a start that did not get to its end.
   Whether a room uses worktrees is settled when it is made: only if its project folder has a `.git` then. Otherwise its
-  agents share the folder, and nothing can be verified. A worktree's git metadata lives in the main repository's `.git`,
+  agents share the folder, and nothing can be verified. That folder cannot be the home folder or one around it: no room is made for
+  it, and no agent starts there. A worktree's git metadata lives in the main repository's `.git`,
   outside the worktree, so a sandboxed agent's `git commit` asks for approval. (Codex's sandbox closes that folder by itself, Claude
-  Code's because the hub says so, §3.1.) That is acceptable in V1.
-- **The real programs start only with `--live`,** for that one run ([M5_PLAN.md](M5_PLAN.md), section 3). It is not stored, no variable
+  Code's because the hub says so, §3.1.) That is acceptable in V1. An allowed commit runs outside the sandbox, so the git of every
+  agent starts no hooks (`core.hooksPath` in its environment): the agent may have written them. Claude Code does not start at `workspace`
+  in a folder with `*`, `?`, `[` or `]` in its path, because its sandbox takes a path for a pattern.
+- **The real programs start only with `--live`,** for that one run ([M5_PLAN.md](notes/M5_PLAN.md), section 3). It is not stored, no variable
   sets it, and the page only shows it. Without it the gate of M2 holds: simulated programs only. With it the hub starts nothing but
   Claude Code and Codex, each only if the file is to the byte the Mac program of the accepted version (SHA-256, before each start).
   `tests.real_programs` has tried those versions as they are for Linux, never the Mac programs. The hub starts them directly, with `PATH`, the account's own `HOME`, `USER` and `TMPDIR`, their config dir, no updates, and the launch's token.
-- `--live` and `doctor` refuse an account that administers the Mac. The AIs belong in a standard account of their own, because every
+- `--live`, `doctor` and the app's menu refuse an account that administers the Mac. The AIs belong in a standard account of their own, because every
   file and key of the account that they run in can be read there (threat model, §9).
 - `uv run --locked python -m agent_room doctor` checks for each of the two: the file, by the same SHA-256, and the login, by the
   program's own `auth status` or `login status`, which ask no model. It prints the command that repairs what is missing, and never the
@@ -1404,8 +1599,8 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
 | M2 | Claude, Codex and ACP adapters against fake CLIs and fixtures; contract tests; the no-login checks against the real `claude` and `codex` binaries. | Cloud | Tier 1 green on the pinned versions. |
 | M3 | Web UI: timeline, composer, permission queue, profiles, agent controls. | Cloud | Playwright flows green against fakes. |
 | M4 | Worktrees and the verifier. | Cloud | A verification run on a fixture repo is recorded and posted. |
-| M5 fixes | What the real Claude Code and Codex need before a first chat ([M5_FIXES_PLAN.md](M5_FIXES_PLAN.md)). | Cloud | A test for each of its 24 rows passes, and `tests.real_programs` shows each with the real programs, offline. |
-| M5 | `doctor`, the switch `--live`, the live checklist ([M5_PLAN.md](M5_PLAN.md)). | Mac, via Remote Control | Tier 3 checklist passes for each provider. |
+| M5 fixes | What the real Claude Code and Codex need before a first chat ([M5_FIXES_PLAN.md](notes/M5_FIXES_PLAN.md)). | Cloud | A test for each of its 24 rows passes, and `tests.real_programs` shows each with the real programs, offline. |
+| M5 | `doctor`, the switch `--live`, the live checklist ([M5_PLAN.md](notes/M5_PLAN.md)). | Mac, via Remote Control | Tier 3 checklist passes for each provider. |
 
 M1 is the first code. Nothing before M5 needs the Mac or a login.
 
@@ -1455,7 +1650,7 @@ M1 is the first code. Nothing before M5 needs the Mac or a login.
 | Claude Code's `Bash` input carries `dangerouslyDisableSandbox` and `allowed_domains` next to `command`, which is why a command's identity is more than its text (§9). | Type definitions in `@anthropic-ai/claude-agent-sdk` 0.3.358 |
 
 **Run offline with the real programs** (Claude Code 2.1.358 and Codex 0.180.0 on Linux; no network, made-up logins, a stand-in for
-their models). `tests.real_programs` repeats it row by row; the letters are the rows of [M5_FIXES_PLAN.md](M5_FIXES_PLAN.md):
+their models). `tests.real_programs` repeats it row by row; the letters are the rows of [M5_FIXES_PLAN.md](notes/M5_FIXES_PLAN.md):
 
 | Claim | Row |
 |---|---|

@@ -26,7 +26,7 @@ import zlib
 from pathlib import Path
 from unittest import mock
 
-from agent_room import hub as hub_module, verify
+from agent_room import fence, hub as hub_module, verify
 from agent_room.adapters.process import Child, Exact
 from agent_room.fake import FakeAdapter, mcp_call
 from agent_room.hub import DB_NAME, Hub, HubError
@@ -103,11 +103,11 @@ class Repository:
         self.plain, self.room = self.room, self.hub.create_room("code", self.project)
         ask, limit = self.hub.verify, [10]
 
-        async def answered(*args):
+        async def answered(*args, **how):
             """A request that waits fails its test here. Else the test would wait with it for ever, and that is no way to notice anything."""
             try:
                 async with asyncio.timeout(limit[0]):
-                    return await ask(*args)
+                    return await ask(*args, **how)
             except TimeoutError:
                 limit[0] = 0.5  # the next ones may wait as well
                 raise AssertionError("a request waits instead of being answered") from None
@@ -355,7 +355,7 @@ class Worktrees(Repository, ServerCase):
         os.rename(moved, self.worktree(d))
         await self.hub.start_agent(d)
 
-    def test_ac3_the_verifier_can_delete_two_things_only(self):
+    def test_ac3_the_verifier_can_delete_four_things_only(self):
         """The accepted test that bans deletes reads hub.py. This one reads verify.py: each deletion, and where it stands."""
         source = Path(verify.__file__).read_text()
         words = re.compile(r"(rmtree|unlink|remove|removedirs|rmdir|rename|renames|replace|move|truncate|prune|clean|gc|rm|mv|stash|reset|--reset|-[dDfM]|--delete|--hard)")
@@ -378,7 +378,12 @@ class Worktrees(Repository, ServerCase):
             ("_delete.delete", "unlink"), ("_delete.delete", "rename"), ("_delete.delete", "rmdir"),  # the one place that deletes what is
             ("_try_delete", "_delete"),                          # in a folder, and who uses it:
             ("run", "_delete"), ("run", "_try_delete"),          # a run's folder
-            ("make_worktree", "_try_delete"),                    # the folder in the home where a worktree is being made
+            ("make_worktree", "_try_delete"), ("make_copy", "_try_delete"),  # the folder in the home where a worktree or a copy is being made
+            ("take", "_try_delete"),                             # the one there where the commits of a copy arrive
+            ("take", "rename"),                                  # a pack of them gets its name once it is whole
+            ("set_branch", "rename"), ("set_branch", "unlink"),  # the branch of what comes back from a copy: its lock becomes it, or goes
+            ("own_folders", "unlink"),                           # a link or a file in the place of an agent's own HOME or TMPDIR
+            ("clone", "_try_delete"), ("clone", "rename"),       # the one there where a project is being fetched, and the project to its place
             ("tidy", "_try_delete"),                             # the same two, when a hub starts
             ("_create", "unlink"),                               # a file that it has just made and could not write
             ("_make_branch", "unlink"), ("_drop_branch", "unlink"), ("_drop_branch", "unlink"),  # its lock; the branch, and its lock
@@ -391,7 +396,8 @@ class Worktrees(Repository, ServerCase):
             "open(base, os.O_RDONLY | os.O_DIRECTORY)", "open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)",
             "open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666, dir_fd=folder)", 'fdopen(fd, "wb") as file:',
             "open(path, os.O_RDONLY | os.O_NONBLOCK, dir_fd=folder)",
-            "open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)", "open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)"])
+            "open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)", "open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=above)",
+            'open("xb") as out:'])
 
     async def test_ac3_what_is_deleted_is_a_runs_folder_or_an_unfinished_start(self):
         """The same while it works: every deletion is given one of the two, and everything around them is still there."""
@@ -902,6 +908,12 @@ class Verifier(Repository, ServerCase):
     """AC-7 to AC-19: requests, approvals, results and endings, with the hub's own methods."""
 
     around = Worktrees.around
+
+    async def asyncSetUp(self):
+        patched = mock.patch.object(fence, "MAC", False)  # these runs leave their traces outside. The wall has tests/fence.py
+        patched.start()
+        self.addCleanup(patched.stop)
+        await super().asyncSetUp()
 
     def going(self):
         """The runs on record, those that the hub has, the requests that wait, the tasks of the hub that work on anything, and the agents' turns."""

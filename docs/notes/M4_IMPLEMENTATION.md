@@ -312,7 +312,7 @@ What the plan left open, and how it is now:
   message that is shown.
 - A room on a plain folder cannot have anything tested, so its dialog says that and offers nothing.
 
-Screenshots in dark and light at 1440×900 and 1024×768 are in [design/screenshots](design/screenshots) (`results`, `tests`,
+Screenshots in dark and light at 1440×900 and 1024×768 are in [design/screenshots](../../design/screenshots) (`results`, `tests`,
 `verify-request`, `new-room`). They show a real hub and real runs. Only the project's path was set by hand.
 
 ## Codex's three points at `27cf93d`

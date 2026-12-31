@@ -66,7 +66,7 @@ came after it. It now throws away that answer.
 - A late second click put a red error beside "Allowed by you". A rule for a long script filled the whole dialog.
 - In a narrow window, or zoomed in with two fingers, a press could scroll the page away from under itself, and was lost.
 
-Screenshots in dark and light at 1440×900 and 1024×768: [design/screenshots](design/screenshots) (`room`, `several-requests`,
+Screenshots in dark and light at 1440×900 and 1024×768: [design/screenshots](../../design/screenshots) (`room`, `several-requests`,
 `add-agent`, `empty-room`). They show real hub data, except that agent states, deliveries, the project path and the turn count were set
 by hand to match the mockup's scene.
 

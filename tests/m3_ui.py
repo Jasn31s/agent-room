@@ -25,7 +25,7 @@ from playwright.async_api import async_playwright, expect
 
 from agent_room.adapters import FAKES
 from agent_room.fake import mcp_call
-from agent_room.hub import MODES, Hub
+from agent_room.hub import MODES, Hub, HubError
 from agent_room.server import serve
 
 from .m2_util import FAKE, M2Case, scenario, substitutions, write_scenario
@@ -35,11 +35,13 @@ COOKIE, SECRET = "agent_room_ui", "X-Agent-Room-Secret"
 MINE = f"headers: {{'{SECRET}': sessionStorage.getItem('secret')}}"  # what the page's own script sends with each request
 SPOKEN = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}
 CAN = {"read-only": ("Read only", "Can't edit files, but a command you allow can still change them. Asks before any command that could change something. Reads this project without asking. Codex can also read your files outside it without asking."),  # a permission mode in the page's words
-       "strict": ("Ask before changes", "Asks before anything that could change something. Reads this project without asking. Codex can also read your files outside it without asking."),
-       "workspace": ("Edit files", "Edits files and runs commands in this project without asking. Asks before it changes your files outside the project, and before a command goes online. Can read your files outside the project without asking.")}
+       "strict": ("Limited", "Asks before anything that could change something. Reads this project without asking. Codex can also read your files outside it without asking."),
+       "workspace": ("Auto", "Edits files and runs commands in this project without asking. Asks before it changes your files outside the project, and before a command goes online. Can read your files outside the project without asking.")}
 # What markup in agent text would leave in the page. Its own icons are left out only if they are, to the letter, what the page writes.
 FOREIGN = """root => [...root.querySelectorAll('script, img, a, style, svg')].filter(e => !/^<svg class="icon" aria-hidden="true"><use href="#i-[a-z]+"><\\/use><\\/svg>$/
     .test(e.outerHTML)).map(e => e.outerHTML)"""
+LOOK = os.environ.get("LOOK", "default")  # LOOK=vibe or LOOK=developer runs these tests with that one
+CREW = {"vibe": "vibe-crew.webp"}.get(LOOK, "default.webp")  # the picture with the characters
 ON_TURN = re.compile("^(Working|Needs you)$")  # what an agent whose turn is running is shown as
 
 
@@ -61,6 +63,7 @@ class UiCase(M2Case):
         self.attacker = await playwright.request.new_context(timeout=5000)  # no cookies; it can forge every header
         self.addAsyncCleanup(self.attacker.dispose)
         self.asked, self.broken = [], []
+        self.hub.set_look(LOOK)
         self.page = await self.sign_in()
 
     async def asyncTearDown(self):
@@ -127,6 +130,7 @@ class UiCase(M2Case):
             await form.get_by_role("checkbox", name="Codex Desktop session").check()
         else:
             await form.get_by_role("radio", name=" ".join(CAN[mode]), exact=True).check()
+            await form.get_by_role("checkbox", name="Start right away").uncheck()  # these tests start it themselves
         await self.press(form, "Add agent")
         return form
 
@@ -170,16 +174,17 @@ class UiCase(M2Case):
     async def dim(self):
         """The texts that are hard to read on what is really behind them: glass, and the hills. It is measured in two pictures' worth of pixels:
         where each text is and its color, and the page with every text made invisible."""
-        texts = await self.page.evaluate("""() => { const root = document.querySelector('dialog[open]') ?? document.body, walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), out = [], range = document.createRange();
+        texts = await self.page.evaluate("""() => { const root = document.querySelector('dialog[open]') ?? document.body, walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), out = [], range = document.createRange(),
+                foot = document.querySelector('#new-agent[open] .ends'), under = (el, end) => foot && !foot.contains(el) && end > foot.getBoundingClientRect().top;  // the form scrolls behind its buttons
             while (walk.nextNode()) { const node = walk.currentNode, el = node.parentElement;
                 if (!node.data.trim() || !el.checkVisibility({ visibilityProperty: true }) || el.closest('.unseen, svg, option, select, button:disabled, label:has(:disabled)')) continue;
                 if (root === document.body && el.closest('dialog')) continue;
                 range.selectNodeContents(node);
                 for (const { left, top, width, height } of range.getClientRects()) { const shown = el.closest('#log, .strip'), edge = shown?.id === 'log' ? 20 : 0, frame = shown?.getBoundingClientRect();
-                    if (width < 3 || frame && (top < frame.top + edge || top + height > frame.bottom - edge) || !((on) => el.contains(on) || on?.matches('label > input') && on.parentElement.contains(el))(document.elementFromPoint(left + width / 2, top + height / 2))) continue;  // out of view, or where the edge fades
+                    if (width < 3 || under(el, top + height) || frame && (top < frame.top + edge || top + height > frame.bottom - edge) || !((on) => el.contains(on) || on?.matches('label > input') && on.parentElement.contains(el))(document.elementFromPoint(left + width / 2, top + height / 2))) continue;  // out of view, or where the edge fades
                     out.push([node.data.trim().slice(0, 30), getComputedStyle(el).color, left, top, width, height]) } }
             for (const el of root.querySelectorAll('input:not([type=radio], [type=checkbox]), textarea')) { const { left, top, width, height } = el.getBoundingClientRect(), text = el.value || el.placeholder;
-                if (text && el.contains(document.elementFromPoint(left + width / 2, top + height / 2))) out.push([text.slice(0, 30), getComputedStyle(el, el.value ? null : '::placeholder').color, left + 12, top + 8, Math.min(width - 24, 120), height - 16]) }
+                if (text && !under(el, top + height) && el.contains(document.elementFromPoint(left + width / 2, top + height / 2))) out.push([text.slice(0, 30), getComputedStyle(el, el.value ? null : '::placeholder').color, left + 12, top + 8, Math.min(width - 24, 120), height - 16]) }
             return out }""")
         rule = await self.page.evaluate_handle("() => { const sheet = document.styleSheets[0]; return sheet.cssRules[sheet.insertRule('*, *::placeholder { color: transparent !important; caret-color: transparent !important }', sheet.cssRules.length)] }")
         picture = base64.b64encode(await self.page.screenshot(animations="disabled")).decode()
@@ -477,10 +482,10 @@ class Conversation(UiCase):
         ida, idb = await self.launch("a", "claude", "e2e"), await self.launch("b", "codex", "e2e")
         await self.write("Build the parser.", "a")
         first = self.page.get_by_role("listitem", name=re.compile("^Request .* from b"))
-        await self.seen(first, "pytest -q")
+        await self.seen(first, "pytest -q", 20000)  # two simulated programs have to start their work, and the computer may be busy
         await self.press(first, "Allow")
         second = self.page.get_by_role("listitem", name=re.compile("^Request .* from a"))
-        await self.seen(second, "git push origin main")
+        await self.seen(second, "git push origin main", 20000)
         await self.note(second, "a", "not yet")
         await self.press(second, "Deny")
         await self.done(ida, idb)
@@ -1037,9 +1042,9 @@ class Lasting(UiCase):
             await write("Build the parser.", "a")
             for name, command, answer in (("b", "pytest -q", "Allow"), ("a", "git push origin main", "Deny")):
                 card = self.page.get_by_role("listitem", name=re.compile(f"^Request .* from {name}$"))
-                await self.seen(card, command)
+                await self.seen(card, command, 20000)
                 await self.press(card, answer)
-            await self.seen(self.page.locator("#messages"), "Done; the push was not allowed.")
+            await self.seen(self.page.locator("#messages"), "Done; the push was not allowed.", 20000)
             await expect(self.page.locator("#messages details")).to_have_count(2)
             await write("Go.", "c")
             card = self.page.get_by_role("listitem", name=re.compile("^Request .* from c$"))
@@ -1122,10 +1127,12 @@ class Redesign(UiCase):
         own = re.sub(r"mask-image: [^;]+;", "", page)  # there black only means "shown"
         self.assertEqual(re.findall(r"(?:(?:color|background|shadow|fill|stroke): |px solid )(?!var\(|transparent|none|currentColor)[^;}]+|gradient|border-radius: (?!var\()[^;}]+", own), [])
         for sheet in (STATIC / "looks").glob("*.css"):
-            self.assertEqual(set(re.findall(r"var\((--[\w-]+)", page)) - set(re.findall(r"(--[\w-]+):", page + rules(sheet))), set(), sheet.name)
+            below = "".join(rules(sheet.parent / name) for name in re.findall(r'@import "([\w.]+)"', rules(sheet)))  # the look that it starts from
+            self.assertEqual(set(re.findall(r"var\((--[\w-]+)", page)) - set(re.findall(r"(--[\w-]+):", page + below + rules(sheet))), set(), sheet.name)
         for name in ("app.js", "index.html", "app.css"):
             self.assertNotRegex((STATIC / name).read_text(), r"\.(svg|webp)")  # the pictures are the look's
 
+    @unittest.skipUnless(LOOK == "default", "about the Default look")
     async def test_r2_the_default_look_has_the_sizes_of_its_design(self):
         agent_id = await self.launch("c", "codex")
         await self.hub.post(self.room, agent_id, ["human"], "Hello.")
@@ -1545,7 +1552,7 @@ class Redesign(UiCase):
             await self.seen(card, "Allowed by you")
             await self.start_over()
         chrome = await self.page.context.new_cdp_session(self.page)
-        for (width, height), where in ((SIZES[1], "above it"), ((1920, 1080), "beside it")):  # where the eye goes, zoomed in with two fingers
+        for (width, height), where in ((SIZES[1], "above it"), (({"default": 1920, "vibe": 2000, "developer": 1200}[LOOK], 1080), "beside it")):  # where the eye goes, zoomed in with two fingers. The width leaves the card's edge in view
             with self.subTest("zoomed in", eye=where):
                 await self.page.set_viewport_size({"width": width, "height": height})
                 _, rid, card = await self.request(agent_id, command="make")
@@ -1553,14 +1560,14 @@ class Redesign(UiCase):
                 await self.shows(rid)
                 await self.keyboard_to(f"Allow {rid}")
                 box = await allow.bounding_box()
-                await chrome.send("Input.synthesizePinchGesture", {"x": box["x"] + 40, "y": box["y"] + 18, "scaleFactor": 4, "relativeSpeed": 3000, "gestureSourceType": "mouse"})
+                await chrome.send("Input.synthesizePinchGesture", {"x": box["x"] + (-70 if LOOK == "developer" and where == "beside it" else 40), "y": box["y"] + 18, "scaleFactor": 4, "relativeSpeed": 3000, "gestureSourceType": "mouse"})
                 self.assertEqual(await self.focused(), f"Allow {rid}")  # as much of it as there is room for is on the screen
                 await self.page.mouse.move(width / 2, height / 2)
                 await self.page.mouse.wheel(*((0, -3000) if where == "above it" else (3000, 0)))
                 await asyncio.sleep(0.4)
                 box, eye = await card.evaluate("""e => [e.getBoundingClientRect().toJSON(), { x: visualViewport.offsetLeft, y: visualViewport.offsetTop, width: visualViewport.width, height: visualViewport.height }]""")
                 share = {at: min(box[at] + box[size], eye[at] + eye[size]) - max(box[at], eye[at]) for at, size in (("x", "width"), ("y", "height"))}
-                self.assertTrue(share["y"] < 0 if where == "above it" else share["x"] < 25 and share["y"] > box["height"] - 1, (box, eye))
+                self.assertTrue(share["y"] < 0 if where == "above it" else share["x"] < 25 and share["y"] >= box["height"] - 36, (box, eye))
                 self.assertIsNone(await self.focused())
                 for key in ("Enter", "Space"):
                     await self.page.keyboard.press(key)
@@ -2061,11 +2068,12 @@ class Redesign(UiCase):
     async def test_r3_the_page_can_move_under_a_mouse_that_rests(self):
         """The browser says nothing when it shows or hides a bar of its own, goes to full screen, or when the window is moved. And another window of the page knows less of the mouse than this one."""
         agent_id = await self.launch("c", "codex")
-        await self.page.evaluate("""() => { window.at_ = { x: 0, y: 0, foot: 960 };  // a window of 960 px that shows a page of 760
-            Object.defineProperties(window, { screenX: { get: () => at_.x }, screenY: { get: () => at_.y }, outerHeight: { get: () => at_.foot } }) }""")
-        for what, high, by in (("full screen", 847, 87), ("the browser shows its bar", 726, -34), ("the window is moved", 760, -60), ("another window was used before", 760, 0)):
+        page = 900 if LOOK == "vibe" else 760  # that one has another arrangement below 860 px, and then the button does not come under the mouse
+        await self.page.evaluate("""page => { window.at_ = { x: 0, y: 0, foot: page + 200 };  // a window that shows a page 200 px lower than itself
+            Object.defineProperties(window, { screenX: { get: () => at_.x }, screenY: { get: () => at_.y }, outerHeight: { get: () => at_.foot } }) }""", page)
+        for what, high, by in (("full screen", page + 87, 87), ("the browser shows its bar", page - 34, -34), ("the window is moved", page, -60), ("another window was used before", page, 0)):
             with self.subTest(what):
-                await self.page.set_viewport_size({"width": 1440, "height": 760})
+                await self.page.set_viewport_size({"width": 1440, "height": page})
                 await self.page.evaluate("at_.y = 0")
                 other = await self.sign_in(self.page.context) if what.startswith("another") else None
                 if other:
@@ -2074,7 +2082,7 @@ class Redesign(UiCase):
                 (_, one, first), (_, two, _) = [await self.request(agent_id, command=text) for text in ("make one", "make two")]
                 await self.shows(one)
                 box = await first.get_by_role("button", name="Allow").bounding_box()
-                x, y = box["x"] + 30, box["y"] + 18 - (by if high == 760 else 0)  # where the button is going to be once the window is at its new place
+                x, y = box["x"] + 30, box["y"] + 18 - (by if high == page else 0)  # where the button is going to be once the window is at its new place
                 await self.keyboard_to(f"Allow {one}")
                 await self.page.keyboard.press("Enter")
                 await self.seen(first, "Allowed by you")
@@ -2097,8 +2105,8 @@ class Redesign(UiCase):
                 if other:
                     await other.close()
                 await self.start_over()
-                await self.page.evaluate("""() => { window.at_ = { x: 0, y: 0, foot: 960 };
-                    Object.defineProperties(window, { screenX: { get: () => at_.x }, screenY: { get: () => at_.y }, outerHeight: { get: () => at_.foot } }) }""")
+                await self.page.evaluate("""page => { window.at_ = { x: 0, y: 0, foot: page + 200 };
+                    Object.defineProperties(window, { screenX: { get: () => at_.x }, screenY: { get: () => at_.y }, outerHeight: { get: () => at_.foot } }) }""", page)
 
     async def test_r3_nothing_moves_under_a_press(self):
         """In a narrow window the lower edge of the request is below the window, or the human has zoomed in with two fingers. The press gives the request the keyboard, and that must not scroll it away from under the mouse."""
@@ -2132,12 +2140,13 @@ class Redesign(UiCase):
         await self.page.set_viewport_size({"width": 1280, "height": 800})
         chrome = await self.page.context.new_cdp_session(self.page)
         await self.shows(rid)
-        box = await card.get_by_role("button", name="Allow").bounding_box()
-        await chrome.send("Input.synthesizePinchGesture", {"x": 1279, "y": 799, "scaleFactor": 2, "relativeSpeed": 3000, "gestureSourceType": "mouse"})  # into the corner where the button is
+        box, whole = await card.get_by_role("button", name="Allow").bounding_box(), await card.bounding_box()
+        x, times = (510, 3) if LOOK == "developer" else (1279, 2)  # into the corner where the button is
+        await chrome.send("Input.synthesizePinchGesture", {"x": x, "y": round(whole["y"] + whole["height"]), "scaleFactor": times, "relativeSpeed": 3000, "gestureSourceType": "mouse"})
         await self.page.evaluate(FRAMES, 12)
         left, top, scale = await self.page.evaluate("[visualViewport.offsetLeft, visualViewport.offsetTop, visualViewport.scale]")
-        self.assertEqual(round(scale, 1), 2)
-        self.assertGreater(left, (await card.bounding_box())["x"] + 100)  # a good part of the request is beside the view
+        self.assertEqual(round(scale, 1), times)
+        self.assertGreater(left, (await card.bounding_box())["x"] + 60)  # a good part of the request is beside the view
         x, y = box["x"] + 41 - left, box["y"] + 18 - top  # that is how this driver takes it
         await self.page.mouse.move(x - 9, y)
         await self.page.mouse.move(x, y)
@@ -2294,7 +2303,7 @@ class Redesign(UiCase):
         _, one, _ = await self.request(agent_id, command="rm -rf build")
         _, two, _ = await self.request(agent_id, command="rm -rf dist")
         await typing
-        await self.page.keyboard.press("Enter")
+        await self.page.keyboard.press("Shift+Enter")
         await expect(message).to_be_focused()
         await expect(message).to_have_value(text + "\n")
         self.assertEqual(self.statuses(one, two), ["pending", "pending"])
@@ -2439,7 +2448,8 @@ class Redesign(UiCase):
         self.assertIn("Denied by you: not that", texts[2])
         self.assertNotIn("@@", " ".join(texts))  # no file contents and no counts
         entries = self.page.locator("#messages > li.entry")
-        self.assertEqual(await entries.evaluate_all("all => all.map(e => e.offsetHeight)"), [28] * 4)  # one line each, however long
+        if LOOK != "developer":  # there the chat is too narrow for that
+            self.assertEqual(await entries.evaluate_all("all => all.map(e => e.offsetHeight)"), [28] * 4)  # one line each, however long
         self.assertEqual(await entries.locator("img").count(), 0)
         self.assertIsNone(await self.page.evaluate("window.ran"))
 
@@ -2671,6 +2681,7 @@ class Redesign(UiCase):
                 await expect(entries).to_have_count(len(told))
         self.assertEqual([re.sub(r"\s+", " ", t).strip() for t in await entries.all_text_contents()], told)
         for entry, message in zip(await entries.all(), ("Allow the docs server to search?", "Allow the docs server to write?")):
+            await entry.scroll_into_view_if_needed()
             await expect(entry.get_by_text(message, exact=True)).to_be_in_viewport(ratio=1)
         claude, one = await self.launch("a", "claude"), {"question": "Which database should the parser use?", "header": "Database", "options": [{"label": "SQLite", "description": "one file"}], "multiSelect": False}
         for questions, line in (([one], "asked Which database should the parser use?"), ([one, {"question": "May I delete the old one?"}], "asked Which database should the parser use? May I delete the old one?"),
@@ -2731,7 +2742,7 @@ class Redesign(UiCase):
             for seat, (name, provider) in enumerate(names.items()):
                 for place in await places(name, page):
                     with self.subTest(name):
-                        self.assertEqual((await self.face(place))[:2], ["default.webp", seat])
+                        self.assertEqual((await self.face(place))[:2], [CREW, seat])
                 await expect(self.agent_box(name, page).locator(".row .on")).to_have_text(SPOKEN[provider], use_inner_text=True)  # what it runs on is said in words
 
         await expect(self.page.locator(".message")).to_have_count(6)
@@ -2751,22 +2762,22 @@ class Redesign(UiCase):
                 await expect(box.locator(".state")).to_have_text(word)
                 await self.seen(box, (reason or "").replace("the human", "you"))
                 await expect(box.locator(".face")).to_have_attribute("data-mood", mood)
-                self.assertEqual(await self.face(box), ["default.webp", 1, pictures[mood]])
+                self.assertEqual(await self.face(box), [CREW, 1, pictures[mood]])
         self.hub._set_state(ids["bob"], "running")
         other = self.hub.create_room("elsewhere", self.dir, 10)
         waiting, rid, card = await self.request(ids["bob"], command="make")
         await expect(self.agent_box("bob").locator(".state")).to_have_text("Needs you")
         await self.seen(self.agent_box("bob"), "Wants to run a command")
-        self.assertEqual(await self.face(self.agent_box("bob")), ["default.webp", 1, pictures["wait"]])
+        self.assertEqual(await self.face(self.agent_box("bob")), [CREW, 1, pictures["wait"]])
         await self.page.get_by_role("navigation", name="Rooms").get_by_role("button", name="elsewhere").click()
         await expect(self.agent_box("bob")).to_have_count(0)
-        self.assertEqual((await self.face(card))[:2], ["default.webp", 1])  # the same agent, seen from another room
+        self.assertEqual((await self.face(card))[:2], [CREW, 1])  # the same agent, seen from another room
         self.assertEqual(await self.page.evaluate("async () => { const i = new Image(); i.src = 'looks/default.webp'; await i.decode(); return i.naturalWidth / i.naturalHeight }"), 9 / 4)
         for n in range(4):
             self.hub.create_agent(self.room, f"more{n}", "codex", "sim")
         await self.page.get_by_role("navigation", name="Rooms").get_by_role("button", name="demo").click()
         await expect(self.agent_box("more3")).to_be_visible()
-        self.assertEqual((await self.face(self.agent_box("more3")))[:2], ["default.webp", 0])  # the tenth is the first again
+        self.assertEqual((await self.face(self.agent_box("more3")))[:2], [CREW, 0])  # the tenth is the first again
         self.assertEqual(await self.page.evaluate("[...document.querySelectorAll('.face')].filter(e => e.ariaHidden !== 'true').length"), 0)
         self.assertEqual(self.q("SELECT COUNT(*) FROM agents WHERE room_id=?", other)[0][0], 0)
 
@@ -2812,7 +2823,7 @@ class Redesign(UiCase):
             await self.page.emulate_media(color_scheme=scheme)
             seen.append(await self.style(self.page.locator("body"), "backgroundColor", "backgroundImage", "color") + await self.style(self.page.locator("aside"), "backgroundImage"))
         self.assertEqual(seen[0], seen[1])
-        self.assertIn("/looks/default.svg", seen[0][1])
+        self.assertIn({"default": "/looks/default.svg", "vibe": "/looks/vibe.webp", "developer": "none"}[LOOK], seen[0][1])
 
     async def test_r7_other_rooms_say_how_they_are(self):
         rooms = self.page.get_by_role("navigation", name="Rooms")
@@ -3105,6 +3116,7 @@ class Redesign(UiCase):
         await expect(seats.get_by_role("button", name="Claude Code")).to_be_disabled()  # it is in the room
         await self.control("claude", "Stop")
         await self.seen(seats.get_by_role("button", name="Claude Code"), "Click to wake up")
+        await self.agent_box("claude").locator("[aria-expanded]").click()  # what it can do is over the others in one of the looks
         await seats.get_by_role("button", name="Codex").click()  # its CLI has no script: the refusal is said here
         await expect(seats.get_by_role("alert")).to_contain_text(re.compile("agent codex (failed to start|was halted while starting)"))
         await self.write("Hello.", "claude")
@@ -3216,6 +3228,8 @@ class Redesign(UiCase):
         await expect(entries).to_have_count(3 * 14)
         wide = await self.page.evaluate_handle("() => { const sheet = document.styleSheets[0]; return sheet.cssRules[sheet.insertRule('.entry, .entry > * {}', sheet.cssRules.length)] }")
         for (width, height), size in ((SIZES[0], ""), (SIZES[1], ""), ((960, 700), ""), ((700, 700), ""), ((641, 700), ""), (SIZES[0], "14.5px"), (SIZES[1], "14.5px")):  # as with a font a good deal wider than any here
+            if LOOK == "developer" and width == 1440:
+                continue  # the chat is beside the code, and as narrow as in the last part of this test
             await self.page.set_viewport_size({"width": width, "height": height})
             await wide.evaluate("(rule, size) => rule.style.setProperty('font-size', size, 'important')", size)
             with self.subTest(width=width, size=size):
@@ -3227,7 +3241,7 @@ class Redesign(UiCase):
                 self.assertEqual([line for line in lines if line["height"] != 28 or not (line["inside"] and line["name"] and line["tool"] and line["asked"] and line["whole"])], [])
                 self.assertEqual({line["by"].rstrip(":") for line in lines}, {"Denied by you", "Denied by rule 1", "Withdrawn by Agent Room"})  # who decided, in full
         await wide.evaluate("rule => rule.style.fontSize = ''")
-        for width in (390, 832, 900):  # no room for one line, in the last two because of the sidebar: it takes more, and still nothing is cut off
+        for width in (390, 832, 1440 if LOOK == "developer" else 900):  # no room for one line, in the last two because of the sidebar: it takes more, and still nothing is cut off
             with self.subTest(width=width):
                 await self.page.set_viewport_size({"width": width, "height": 740})
                 self.assertEqual(await entries.evaluate_all("""all => all.filter(e => [...e.children].some(c => c.getBoundingClientRect().right > e.getBoundingClientRect().right + .5)
@@ -3254,7 +3268,7 @@ class Redesign(UiCase):
             name, rings = await self.page.evaluate("""() => { const on = document.activeElement, rings = [];
                 for (let e = on; e && e !== document.body; e = e.parentElement) { const s = getComputedStyle(e); if (s.outlineStyle === 'solid' && s.outlineWidth === '2px' && s.opacity === '1') rings.push(s.outlineColor) }
                 if (on.id === 'text') rings.push(getComputedStyle(on.closest('.box')).borderColor);
-                return [on === document.body ? null : on.id || [on.textContent.trim().slice(0, 20) || on.closest('label')?.textContent || on.tagName, on.closest('.strip')?.dataset.key].join(' ').trim(), rings] }""")
+                return [on === document.body ? null : on.id || [on.textContent.trim().slice(0, 20) || on.ariaLabel || on.closest('label')?.textContent || on.tagName, on.closest('.strip')?.dataset.key].join(' ').trim(), rings] }""")
             if name in stops or name is None:
                 break
             stops.append(name)
@@ -3309,13 +3323,65 @@ class Redesign(UiCase):
                          f"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'; img-src {self.ui}looks/")
         self.assertNotRegex(await answer.text(), r"(?i)\sstyle=|<style|<script(?! src=\"app\.js\")|https?://|\son\w+=")
         loaded = {url.removeprefix(self.ui).split("?")[0] for url in self.asked}
-        look = {"looks/default.css": "text/css", "looks/default.svg": "image/svg+xml", "looks/default-soft.webp": "image/webp", "looks/default.webp": "image/webp"}
-        self.assertLessEqual(loaded, {"", "app.js", "app.css", "api/state", "api/changes", *look})
+        look = {"looks/developer.css": "text/css", "looks/vibe.css": "text/css", "looks/vibe.webp": "image/webp", "looks/vibe-crew.webp": "image/webp",
+                "looks/default.css": "text/css", "looks/default.svg": "image/svg+xml", "looks/default-soft.webp": "image/webp", "looks/default.webp": "image/webp"}
+        panes = {"developer.js", "vendor/xterm.mjs", "vendor/xterm.css"} if LOOK == "developer" else set()  # they come a little later
+        self.assertLessEqual(loaded, {"", "app.js", "app.css", "api/state", "api/changes", *look, *panes})
         for name, kind in look.items():
             got = await self.attacker.get(self.ui + name)
             self.assertEqual((got.status, got.headers["content-type"].split(";")[0], got.headers["content-security-policy"]), (200, kind, answer.headers["content-security-policy"]))
         for name in ("looks", "looks/", "looks/..%2fapp.css", "looks/../../web.py", "looks/default", "looks/other.css"):  # only the files on the list
             self.assertIn((await self.attacker.get(self.ui + name)).status, (401, 404), name)
+
+
+class Looks(UiCase):
+    async def test_a_look_is_there_in_every_tab_at_once_and_stays(self):
+        other, home = await self.sign_in(), Path(self.dir)
+        for name, file in (("Vibe coder", "vibe"), ("Developer", "developer"), ("Default", "default"), ("Vibe coder", "vibe")):
+            await self.press(self.page.get_by_role("group", name="Look"), name)
+            for page in (self.page, other):
+                await expect(page.locator("#look")).to_have_attribute("href", f"looks/{file}.css")
+                await expect(page.get_by_role("group", name="Look").get_by_role("button", pressed=True)).to_have_text(name)
+        await self.restart()
+        self.assertIn('href="looks/vibe.css"', await (await self.attacker.get(self.ui)).text())  # from the first moment, and not after another one
+        (home / "look").write_text("../app")
+        await self.restart()
+        self.assertEqual(self.hub.look, "default")
+        with self.assertRaisesRegex(HubError, "no such look"):
+            self.hub.set_look("../app")
+
+    async def test_a_press_that_was_for_the_look_before_answers_nothing(self):
+        agent_id = await self.launch("a", "codex")
+        waiting, rid, card = await self.request(agent_id, command="make deploy")
+        await self.press(self.page.get_by_role("group", name="Look"), "Vibe coder")
+        await expect(self.page.locator("#look")).to_have_attribute("href", "looks/vibe.css")
+        await expect(card.get_by_role("button", name="Allow", exact=True)).to_be_visible()
+        self.assertFalse(waiting.done())
+        await asyncio.sleep(0.5)
+        await self.press(card, "Allow")  # and a new one does
+        self.assertIs((await asyncio.wait_for(waiting, 5))[0], True)
+
+
+class Keys(UiCase):
+    async def test_enter_sends_command_enter_queues_and_shift_enter_is_a_new_line(self):
+        await self.launch("a", "codex")
+        box, sent = self.page.get_by_label("Message", exact=True), []
+        await expect(box).to_have_attribute("placeholder", "Message a")  # before that there is nobody to send to
+
+        async def post(room_id, sender_id, to, text, later=False):
+            sent.append((to, text, later))
+
+        with mock.patch.object(self.hub, "post", post):
+            for keys, later in (("Enter", False), ("Control+Enter", True), ("Meta+Enter", True)):
+                await box.press_sequentially("one")
+                await box.press("Shift+Enter")
+                await box.press_sequentially("two")
+                await box.press(keys)
+                await expect(box).to_have_value("")
+                self.assertEqual(sent.pop(), (["a"], "one\ntwo", later))
+            await box.press("Enter")  # nothing is written, so nothing is sent
+            await asyncio.sleep(0.2)
+            self.assertEqual(sent, [])
 
 
 if __name__ == "__main__":

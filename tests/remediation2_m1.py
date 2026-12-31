@@ -735,7 +735,7 @@ class RoomPolicy(ServerCase):
         desk, desk_token = self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
         calls = {"send_message": {"to": ["human"], "text": "status"}, "read_messages": {},
                  "share_reasoning": {"claim": "Done.", "why": "Checked."}}
-        both = sorted([*calls, "request_verification"])  # the policy that binds it is tested in tests/m4_verify.py (AC-7)
+        both = sorted([*calls, "request_verification", "add_agents", "run"])  # the policy that binds them is tested in tests/m4_verify.py (AC-7), team.py, fence.py
         self.assertEqual(await self.tools(desk_token), both)  # a new room tool must be added to this test
         self.assertEqual(sorted(ROOM_TOOLS), both)
         call = lambda token, tool, args: mcp_call(self.hub.base_url, token, tool, args)
@@ -943,14 +943,19 @@ class Boundary(HubCase):
         a = await self.agent("a")
         desk, _ = self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
         refused = {"add_profile": ("claude", "x"), "lock_provider": ("claude", "main"), "confirm_stopped": (a,),
-                   "create_room": ("late", self.dir), "create_agent": (self.room, "x", "claude", "main"),
+                   "create_room": ("late", self.dir), "get_project": ("github.com/a/b",), "persist": (a, "x"), "create_agent": (self.room, "x", "claude", "main"),
                    "issue_attach_token": (desk,), "revoke_attach_token": (desk,), "start_agent": (a,),
                    "post": (self.room, None, ["a"], "x"), "resume_room": (self.room,), "read_messages": (a,),
                    "share_reasoning": (a, "c", "w"), "decide": (1, True), "add_rule": ("global", None, "Bash", "ls", "deny"),
                    "agent": (a,), "caller": ("a-token",), "stop_agent": (a,),  # a stop that would stop nothing says so
-                   "interrupt_agent": (a,), "revoke_rule": (1,),
-                   "set_commands": (self.room, "true"), "verify": (self.room, "main"), "cancel_run": (1,)}
-        harmless = {"deny_pending": ("late",), "emit": (a, {"type": "text", "text": "late"}),
+                   "interrupt_agent": (a,), "revoke_rule": (1,), "set_look": ("vibe",),
+                   "create_agents": (self.room, "x", "claude", "main"), "add_agents": (a, "x"), "set_mode": (a, "strict"),
+                   "list_folder": (self.room,), "read_file": (self.room, "a"), "save_file": (self.room, "a", "", None),
+                   "open_terminal": (self.room, 24, 80), "type_terminal": (1, "x"), "resize_terminal": (1, 24, 80), "close_terminal": (1,),
+                   "set_commands": (self.room, "true"), "verify": (self.room, "main"), "cancel_run": (1,),
+                   "run_command": (a, "x"), "bring_back": (a,), "try_wall": ()}
+        harmless = {"no_turbo": (self.room,), "branch": ({"branch": None, "worktree_path": None},),
+                    "deny_pending": ("late",), "emit": (a, {"type": "text", "text": "late"}),
                     "agent_for_token": ("a-token",), "close": ()}
         public = {name for name, value in vars(Hub).items() if callable(value) and not name.startswith("_")}
         self.assertEqual(public, {*refused, *harmless, "request_permission"})  # a new operation must be placed here

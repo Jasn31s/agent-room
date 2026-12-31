@@ -132,7 +132,7 @@ nothing.
 Now the hub ends the commands itself, and all that they have started, on macOS as on Linux. If it cannot be sure, the page says which one
 may still be running, at the button and as a message in the room, where it stays. If nothing is left, it says nothing. That also holds
 if Codex exits during Interrupt: its commands are ended, and the warning of the second check comes only if one may be left.
-[ARCHITECTURE.md](ARCHITECTURE.md), section 3, says how, and which kinds of commands it can miss.
+[ARCHITECTURE.md](../ARCHITECTURE.md), section 3, says how, and which kinds of commands it can miss.
 
 | Test (`test_…`) | What it shows |
 |---|---|

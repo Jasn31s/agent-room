@@ -1,0 +1,27 @@
+# Attacks the wall around what agents run (ARCHITECTURE §10.3) from inside, on each macOS that GitHub has. One line for each attack is in the summary.
+name: Sandbox
+on:
+  push:
+    branches: [claude/mac-app, main]
+    paths: ["agent_room/fence.*", "tests/attacks/**", ".github/workflows/sandbox.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sandbox-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  attacks:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, xcode-27]  # the last one has macOS 27
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # 3: nothing got through, but an attack does not work outside either. GitHub's Macs have no IPv6.
+      - run: set +e; tests/attacks/attacks.sh 2>&1 | tee result.txt; code=${PIPESTATUS[0]}; { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; [ "$code" = 3 ] || exit "$code"
+        shell: bash

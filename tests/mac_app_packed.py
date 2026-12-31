@@ -3,7 +3,7 @@
     uv run --locked --group ui python -m tests.mac_app_packed app/dist/Agent-Room-0.1.0.dmg
 
 The workflow mac-app.yml runs it. It uses the app through macOS's accessibility, as a human would, and leaves screenshots in pictures/.
-What it cannot see is whether a notification appears: macOS asks the human for that first.
+What it cannot see is a notification: macOS asks the human for that first, and GitHub's Macs do not even show the question.
 """
 import json
 import os
@@ -33,10 +33,28 @@ function run([what, ...args]) {
     if (what === "menu") { app.menuBars[0].menuBarItems.byName(args[0]).menus[0].menuItems.byName(args[1]).click(); return "yes" }
     if (what === "windows") return JSON.stringify(app.windows().map((win) => [win.name(), win.position(), win.size()]));
     if (what === "close") { app.windows[0].buttons.whose({ subrole: "AXCloseButton" })[0].click(); return "yes" }
-    if (what === "badge") return String(se.processes.byName("Dock").lists[0].uiElements.byName(args[0]).attributes.byName("AXStatusLabel").value() ?? "");
-    if (what === "center") { const out = []; for (const p of se.processes.whose({ name: { _contains: "otification" } })()) for (const win of p.windows()) for (const el of all(win)) out.push(p.name() + " " + el.role() + " " + names(el).join(" | ") + " " + el.actions().map((a) => a.name()).join(",")); return out.join("\\n") }
+    if (what === "dock") { const icon = se.processes.byName("Dock").lists[0].uiElements.byName("Agent Room"); return [...icon.position(), ...icon.size()].join() }
     if (what === "show") { const out = []; for (const win of app.windows()) for (const el of all(win)) out.push(el.role() + " " + names(el).join(" | ")); return out.join("\\n") }
 }
+"""
+
+SANDBOX = """
+import asyncio, os, socket, sys
+from pathlib import Path
+from agent_room import fence, verify
+
+async def main(home):
+    print("holds:", await fence.holds(home))
+    for name in ("repo", "tmp"):
+        (home / name).mkdir()
+    env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "HOME": str(home / "tmp"), "TMPDIR": str(home / "tmp")}
+    line = f'git init -q . && echo x > a && git add a && git status --short; cat "{sys.argv[2]}"; echo "read it: $?"'
+    with socket.create_server(("127.0.0.1", 0)) as hub:
+        closed = await fence.listening(hub.getsockname()[1])
+        code, tail = await verify.walled(line, env, home / "repo", 60, closed, (home / "repo", home / "tmp"), home / "rules", home)
+    print(tail.kept.decode())
+
+asyncio.run(main(Path(sys.argv[1])))
 """
 
 
@@ -65,12 +83,23 @@ def ours():
 
 
 def hubs():
-    return [pid for pid, args in ours().items() if args.startswith(str(PYTHON))]
+    """The hub, and a program for each agent that runs. Not what the hub has attack its sandbox, for a moment, when it starts."""
+    return [pid for pid, args in ours().items() if args.startswith(str(PYTHON)) and "fence.py" not in args]
 
 
 def picture(name):
     PICTURES.mkdir(exist_ok=True)
     subprocess.run(["screencapture", "-x", PICTURES / f"{name}.png"])
+
+
+def numbered():
+    """Whether the app's icon in the Dock has the red of a number in it. It is drawn, so nothing but the screen tells."""
+    with tempfile.TemporaryDirectory() as folder:
+        subprocess.run(["screencapture", "-x", f"-R{ax('dock')}", f"{folder}/icon.png"], check=True)
+        subprocess.run(["sips", "-s", "format", "bmp", f"{folder}/icon.png", "--out", f"{folder}/icon.bmp"], check=True, stdout=subprocess.DEVNULL)
+        bmp = Path(f"{folder}/icon.bmp").read_bytes()
+    start, size = int.from_bytes(bmp[10:14], "little"), int.from_bytes(bmp[28:30], "little") // 8
+    return sum(b < 110 and g < 110 and r > 200 for b, g, r in (bmp[n:n + 3] for n in range(start, len(bmp) - 3, size))) > 40
 
 
 def sealed(app):
@@ -89,16 +118,26 @@ def install(dmg):
     sealed(APP)
 
 
-def start(home, **env):
+def sandbox():
+    """The app's own Python puts a command into the sandbox, with the PATH that a program opened from the Dock has, and it holds."""
+    with tempfile.TemporaryDirectory(dir=Path.home()) as folder:
+        home, secret = Path(folder) / "hub", Path(folder) / "secret"
+        home.mkdir()
+        secret.write_text("SECRET")
+        done = subprocess.run([PYTHON, "-I", "-c", SANDBOX, home, secret], capture_output=True, text=True, timeout=120,
+                              env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(Path.home())})
+        print(done.stdout, done.stderr)
+        assert done.stdout.startswith("holds: None\n") and "A  a\n" in done.stdout and "read it: 1" in done.stdout and "SECRET" not in done.stdout
+
+
+def start(home):
     """Open the app as Finder does, and wake up the third of the demo's agents."""
     subprocess.run([PYTHON, "-I", "-c", PREPARE, home], check=True)
-    said = home.with_name("said")
-    env = {"AGENT_ROOM_HOME": home, "ELECTRON_DEBUG_NOTIFICATIONS": "1", "ELECTRON_ENABLE_LOGGING": "1"}
-    subprocess.run(["open", "-n", "-a", APP, "--stderr", said, *(word for name, value in env.items() for word in ("--env", f"{name}={value}"))], check=True)
+    subprocess.run(["open", "-n", "-a", APP, "--env", f"AGENT_ROOM_HOME={home}"], check=True)
     until("the window opens", lambda: len(hubs()) == 1 and json.loads(ax("windows", check=False) or "[]"))
     ax("wake")
     until("an agent wakes up", lambda: ax("press", "AXCheckBox", "Antigravity", check=False) and time.sleep(2) or len(hubs()) == 2)
-    return said
+    assert not numbered()
 
 
 def ask():
@@ -108,9 +147,7 @@ def ask():
         assert ax("press", "AXCheckBox", name) == "yes"
     assert ax("write", "Go.") == "yes"
     until("the message is sent", lambda: ax("press", "AXButton", "Send") == "yes")
-    until("the request is there", lambda: json.loads(ax("windows"))[0][0] == "(1) Agent Room")
-    time.sleep(3)
-    print("BADGE", repr(ax("badge", "Agent Room", check=False)), ax("center", check=False))
+    until("the number is in the Dock", numbered)
 
 
 ENDS = {"close": lambda: ax("close"),
@@ -123,58 +160,16 @@ def program():
     return next(pid for pid, args in ours().items() if args.startswith(str(PROGRAM)))
 
 
-PROBE = """const { app, BrowserWindow, Notification } = require("electron"), wait = (s) => new Promise((r) => setTimeout(r, s * 1000)), say = (...a) => console.error("PROBE", ...a);
-app.whenReady().then(async () => {
-    new BrowserWindow({ width: 300, height: 200, x: 20, y: 60 });
-    say("badge without a question", app.setBadgeCount(3)); await wait(8);
-    say("supported", Notification.isSupported()); await wait(10);
-    const n = new Notification({ title: "An agent needs you", body: "Open Agent Room to answer." });
-    for (const e of ["show", "failed", "click", "close"]) n.on(e, (event, more) => say(e, more));
-    n.show(); await wait(6); say("badge again", app.setBadgeCount(4)); await wait(5);
-    app.setBadgeCount(0); app.dock.setIcon(__dirname + "/badge-3.png"); say("drawn"); await wait(8); app.exit(0);
-});"""
-
-
-def probe():
-    """An experiment: when does the number in the Dock show, and does macOS ask about notifications?"""
-    import shutil
-    copy = Path("/Applications/Probe/Agent Room.app")
-    copy.parent.mkdir()
-    subprocess.run(["ditto", APP, copy], check=True)
-    shutil.rmtree(copy / "Contents/Resources/python")
-    (copy / "Contents/Resources/app.asar").unlink()
-    (copy / "Contents/Resources/app").mkdir()
-    (copy / "Contents/Resources/app/package.json").write_text(json.dumps({"name": "probe", "main": "main.js"}))
-    (copy / "Contents/Resources/app/main.js").write_text(PROBE)
-    shutil.copy("tests/fixtures/badge-3.png", copy / "Contents/Resources/app")
-    subprocess.run(["plutil", "-replace", "CFBundleIdentifier", "-string", "io.github.jasn31s.probe", copy / "Contents/Info.plist"], check=True)
-    print(subprocess.run(["codesign", "--force", "--deep", "--sign", "-", copy], capture_output=True, text=True).stderr)
-    print(subprocess.run(["codesign", "-dvv", copy], capture_output=True, text=True).stderr)
-    said = Path(tempfile.gettempdir()) / "said-probe"
-    subprocess.run(["open", "-a", copy, "--stderr", said, "--env", "ELECTRON_ENABLE_LOGGING=1", "--env", "ELECTRON_DEBUG_NOTIFICATIONS=1"], check=True)
-    begun = time.monotonic()
-    for n in range(12):
-        time.sleep(1.5)
-        picture(f"probe-{n:02}-{time.monotonic() - begun:.0f}s")
-        print(n, "badge", repr(ax("badge", "Agent Room", check=False)), "center", ax("center", check=False)[:1500], sep="\n  ")
-    time.sleep(5)
-    print(said.read_text()[-3000:])
-    log = subprocess.run(["log", "show", "--last", "3m", "--style", "compact", "--info", "--predicate", 'eventMessage CONTAINS[c] "jasn31s"'], capture_output=True, text=True).stdout
-    print("\n".join(line[:400] for line in log.splitlines() if any(word in line.lower() for word in ("notif", "badge", "authoriz", "usernoted")))[:9000])
-
-
 def main(dmg):
     install(dmg)
-    for command in (["sw_vers"], ["spctl", "--status"], ["spctl", "-a", "-vv", APP]):
-        print(command, subprocess.run(command, capture_output=True, text=True))
-    probe()
+    sandbox()
     for name, end in ENDS.items():
         with tempfile.TemporaryDirectory() as folder:
-            said = start(Path(folder) / "hub")
+            start(Path(folder) / "hub")
             picture(f"{name}-started")
             ask()
             picture(f"{name}-asked")
-            print(name, len(ours()), "processes", ax("windows"), said.read_text())
+            print(name, len(ours()), "processes", ax("windows"))
             if name == "quit":  # with a second hub
                 ax("menu", "File", "Open Demo Room")
                 until("the demo opens", lambda: len(hubs()) == 3 and len(json.loads(ax("windows"))) == 3)

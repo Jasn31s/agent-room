@@ -19,19 +19,24 @@ import pwd
 import re
 import secrets
 import sqlite3
+import time
 import unicodedata
 from collections import defaultdict
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 from functools import partial
+from itertools import count
 from pathlib import Path
 
-from . import verify as git
+from . import fence, files, verify as git
 from .sanitize import REDACTED, TOKEN_PREFIX, persistable, sanitize, scrub
+from .terminal import Terminal
 
 log = logging.getLogger("agent_room")
 
 PROVIDERS = ("claude", "codex", "antigravity")
 MODES = ("read-only", "strict", "workspace")
+TURBO = "turbo"  # `workspace`, and the hub answers what is left to ask, all but RESERVED (§9)
 ACTIVE = ("starting", "idle", "running", "stopping")
 SCOPES = ("global", "room", "agent")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
@@ -40,8 +45,9 @@ TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.:-]{0,127}")
 MCP_TOOL = re.compile(r"mcp__[A-Za-z0-9][A-Za-z0-9.:-]*(?:_[A-Za-z0-9.:-]+)*__[A-Za-z0-9][A-Za-z0-9_.:-]*")
 # The room's own tools and the arguments each takes (server.py). ROOM_TEXT are the ones that are text.
 ROOM_ARGS = {"send_message": ("to", "text"), "read_messages": ("include_reasoning",),
-             "share_reasoning": ("claim", "why", "evidence", "assumptions", "ask"), "request_verification": ("ref",)}
-ROOM_TEXT = ("text", "claim", "why", "ask", "ref")
+             "share_reasoning": ("claim", "why", "evidence", "assumptions", "ask"), "request_verification": ("ref",),
+             "add_agents": ("name", "count"), "run": ("command", "packages")}
+ROOM_TEXT = ("text", "claim", "why", "ask", "ref", "name", "command")
 ROOM_TOOLS = tuple(ROOM_ARGS)
 ROOM = frozenset(f"mcp__room__{t}" for t in ROOM_TOOLS)
 DB_NAME = "agent-room.db"
@@ -52,13 +58,25 @@ STOP_TIMEOUT = 10  # seconds close() waits for adapters to confirm they stopped
 INTERRUPT_TIMEOUT = 10  # seconds an interrupted turn has to end
 INTERRUPTED = "the human interrupted the turn"
 VERIFY_TIMEOUT = 900  # seconds for a run's checkout, setup and tests. shortcut: one limit; a room setting when a project needs more
+RUN_TIMEOUT = 600  # seconds for one command of a Turbo agent in the sandbox. server.py tells the agents, and adapters/ their programs
+RUN_OUTPUT = 30_000  # characters of its output that the agent gets: the end
 UNFINISHED = "('waiting', 'queued', 'running')"
 CANCELLED = ("cancelled", None)
+LONGEST = 12 * 60  # minutes that a task can keep an agent going: any number, but never none
+ROUND = 30  # seconds after which an agent with a task is looked at again, if nothing has called for it
+PERSISTENT = ("\n\n(Go on until this is done, without waiting for me. Commit before you end a turn{}. When nothing is left to do, "
+              "when you need me, or when it cannot be done: say so, and end your turn without a new commit.)")
 REASONING_LIMITS = {"claim": 500, "why": 2000, "ask": 1000}
 LIST_LIMIT, ITEM_LIMIT = 10, 1000
 PEER_REASONING = 5
 PEER_REASONING_CHARS = 2000
 CUT = " …[cut]"
+TERMINALS = 8  # that the human can have open at a time
+MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,99}")  # it becomes an argument of a program, and must not be read as an option
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # how hard an agent thinks, in words that Claude Code and Codex share
+AT_ONCE = 10  # agents that one press or one call adds
+PROJECTS = "~/Agent-Room"  # where what get_project() gets is put. No space in it: some build tools cannot take one
+TEAM = 12     # agents running in a room, above which a lead adds none
 # Where providers keep credentials when a profile uses the default location.
 DEFAULT_DIRS = {"claude": ["~/.claude", "~/.claude.json"], "codex": ["~/.codex"], "antigravity": ["~/.gemini"]}
 # Normalized action types (§9): tool name -> (type, field that holds the subject; None = the whole input).
@@ -83,12 +101,34 @@ ACTIONS = {
     "read": ("file_read", "path"),
     "search": ("file_read", None),
     "fetch": ("network", "url"),
+    "mcp__room__run": ("command", "command"),          # in the sandbox (§10.4). The room's other tools are listed in ROOM_ARGS alone
     "verify": ("verify", None),                        # only the hub itself asks this: run a room's commands on a commit (§10.1)
 }
 # The only command fields whose meaning is known well enough to leave out of a command's identity:
 # labels that describe or bound it, and flags whose value False is the documented default.
 COMMAND_LABELS = ("description", "timeout")
 COMMAND_FLAGS = ("run_in_background", "dangerouslyDisableSandbox")
+# What a Turbo agent still asks the human for: money, publishing, other machines, an administrator's rights, logins, and deleting (§9).
+# What only deletes in the project is not asked at all: the sandbox runs it. Quotes and backslashes are taken out first.
+# shortcut: words in a command's text. A script, or another way to say it, gets past them. What would hold is a sandbox for the whole agent.
+RESERVED = re.compile(r"""
+    (?:^|[\s;&|()`{=/])(?:
+        sudo|su|doas|osascript|launchctl|crontab|at|dscl|diskutil|csrutil|spctl|tccutil|systemsetup|nvram|shutdown|reboot
+        |rm|rmdir|unlink|shred|dd|mkfs\S*
+        |ssh|scp|sftp|rsync|mail|sendmail|mutt|msmtp
+        |gh|glab|hub|vercel|netlify|fly|flyctl|heroku|wrangler|firebase|surge|terraform|tofu|pulumi|kubectl|helm|aws|gcloud|az|doctl|hcloud
+        |twine|vsce|ovsx)(?=[\s;&|)`}<>]|$)
+    |\s-delete\b|\bsecurity\s+[a-z]+-|\bsecurity\s+(?:export|import|authorizationdb)\b
+    |\bgit(?:\s+-\S+(?:\s+[^-\s]\S*)??)*\s+(?:push|send-email|credential)\b
+    |\b(?:npm|pnpm|yarn|bun|npx|cargo|uv|poetry|hatch|flit|gem|flutter|dart|docker|podman|mvn|gradle\w?)\b[^;&|\n]{0,300}\s(?:publish|push|upload|login|adduser|owner|token)\b
+    |(?<![-\w])deploy|\brun\s+\S*(?:release|publish)
+    |stripe|paypal|venmo|braintree|coinbase|checkout\.|purchase|payment|payout|billing|\b(?:pay|buy|donate)\b
+    """, re.X | re.I)
+PRIVATE = re.compile(r"""  # places of logins, and what macOS or the human's shell runs by itself. In a command too
+    \.(?:ssh|aws|gnupg|azure|kube|netrc|npmrc|pypirc|git-credentials|zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|profile|gitconfig)\b
+    |\.docker/config|\.config/(?:gh|gcloud|git|fish)\b|\.cargo/credentials|\bKeychains?\b|\bLaunch(?:Agents|Daemons)\b
+    """, re.X | re.I)
+SYSTEM = re.compile(r"/(?:private/)?etc/|/(?:Library|System|usr|bin|sbin|opt|Applications)/", re.I)  # where a file belongs to the whole Mac
 _SLASHES = re.compile(r"/(?:\.?/)+")  # `//` and `/./` spell the same path as `/`
 REASONING = {"sender_kind": "agent", "kind": "reasoning"}  # stands for peers' reasoning where the pause policy decides a hand-over (§4)
 IN_FORCE = "kind='attached' AND state='attached' AND attach_token_hash IS NOT NULL"  # the rows that hold an attach token
@@ -123,6 +163,9 @@ class Launch:
         self.interrupts = 0     # how often the human has ended a turn of it
         self.interrupting = False  # the human is ending its turn: it is allowed nothing and delivered nothing
         self.left = ""          # the warning that something its CLI had started may still run, once that is known
+        self.job = None         # the task that persist() keeps it going on. It ends with the launch, and nothing starts it again
+        self.commands = set()   # the tasks of its commands in the sandbox (§10.4)
+        self.turn = asyncio.Lock()  # which take turns
 
     @property
     def child(self):
@@ -131,10 +174,10 @@ class Launch:
 
 
 class Run:
-    """One verification that has not ended (§10.1). `launch` asked for it; None means the human did."""
+    """One verification that has not ended (§10.1). `launch` asked for it; None means the human did. `outside`: and wants it outside the wall."""
 
-    def __init__(self, launch):
-        self.launch = launch
+    def __init__(self, launch, outside=False):
+        self.launch, self.outside = launch, outside
         self.begun = False  # from then on it does not depend on its agent any more
         self.stopped = None  # (state, reason) once the human, or the end of its launch, has ended it
         self.told = True    # whether its agent is told how it ended
@@ -196,7 +239,7 @@ def _action(tool):
         return None
     if tool.startswith("mcp__") and not MCP_TOOL.fullmatch(tool):
         return None  # an incomplete MCP name: it says neither which server nor which tool
-    return ("mcp_tool", None) if tool.startswith("mcp__") else ACTIONS.get(tool)
+    return ACTIONS.get(tool) or (("mcp_tool", None) if tool.startswith("mcp__") else None)
 
 
 def _subject(action, field, clean):
@@ -234,7 +277,7 @@ def _room_call(tool, args):
             value = value if isinstance(parsed, (str, int, float)) else parsed  # as the MCP SDK reads it
         if name == "to" and isinstance(value, str):
             value = [value]
-        if value is not None and value is not False and (name, value) != ("ref", "HEAD"):  # that is its default
+        if value is not None and value is not False and (name, value) not in (("ref", "HEAD"), ("count", 1)):  # those are defaults
             call[name] = value
     return call
 
@@ -276,6 +319,14 @@ def _rule_subject(tool, subject):
     if problem:
         raise HubError(f"bad rule: {problem}")
     return canonical
+
+
+def _choice(choice):
+    """Whether this is what a human can choose for an agent. `box`: that Turbo is the one of the sandbox (§10.4), and the commit its copy was made from."""
+    return (isinstance(choice, dict) and choice.keys() <= {"model", "effort", "lead", TURBO, "box"} and choice.get("lead", True) is choice.get(TURBO, True) is True
+            and ("box" not in choice or TURBO in choice and isinstance(choice["box"], str) and bool(re.fullmatch("|[0-9a-f]{40}", choice["box"])))
+            and choice.get("effort", EFFORTS[0]) in EFFORTS
+            and isinstance(model := choice.get("model", "x"), str) and bool(MODEL.fullmatch(model)) and _plain(model))
 
 
 def _typed(config):
@@ -323,6 +374,14 @@ def _bounded(record):
     return {**out, "truncated": True}
 
 
+def _one_project(folder, error):
+    """Without git, agents work on the files themselves, and a home folder holds everything: keys, logins, and what starts by itself."""
+    home = Path.home().resolve()
+    with suppress(OSError):  # compared as files, because a Mac takes `Code` and `code` for the same. One that is gone fails later
+        if any(os.path.samefile(folder, path) for path in (home, *home.parents)):
+            raise error(f"{folder} is your home folder, or a folder around it. Agents would work on everything you have. Choose the folder of one project")
+
+
 def _private_home(home: Path):
     """Create the data directory, or accept an existing one only if it can safely be made private (§7).
 
@@ -354,7 +413,7 @@ def _own(home: Path) -> int:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
-        raise HubError(f"another Agent Room hub already owns {home}") from None
+        raise HubError(f"another Agent Room hub already owns {home}. It is still running, or still stopping its agents: quit it or wait a little, then try again") from None
     return fd
 
 
@@ -438,6 +497,9 @@ def envelope(row) -> str:
             f'at="{row["created_at"]}">\n{body}\n</room-message>')
 
 
+LOOKS = ("default", "developer", "vibe")  # static/looks has a file for each
+
+
 class Hub:
     def __init__(self, home: Path, adapter_factory, live=False):
         """`adapter_factory(hub, agent_row)` returns the adapter for a spawned agent. `live`: the human has switched the real programs on."""
@@ -446,6 +508,10 @@ class Hub:
         self._lock = _own(self.home)
         self.adapter_factory, self.live = adapter_factory, live
         self.base_url = ""            # set by the server once it listens
+        kept = self.home / "look"     # not in the database: that has one schema, and an existing one must still open
+        look = kept.read_text(errors="replace") if kept.is_file() else ""  # a damaged file must not keep the hub from starting
+        self.look = look if look in LOOKS else LOOKS[0]
+        self.choices = self._kept_choices()  # agent_id -> what the human chose for it: `model`, `effort`, `lead`, `turbo`, and `box`
         self.closing = False
         self._closed = None           # the task of the latest close(); a close that could not finish may be retried
         self.launches = {}            # agent_id -> Launch, from before its first await until exit is confirmed
@@ -454,14 +520,19 @@ class Hub:
         self.pending = {}             # permission request id -> Future[(allowed, reason)]
         self._asked = {}              # the same ids -> the call as it was judged, to judge it again when it is decided
         self._withheld = set()        # requests the human allowed but that were not answered so, until that is on record
+        self._disk = ThreadPoolExecutor(4)  # for the human's files. Threads of their own: on a network folder that does not answer they wait for good
         self._bg = set()              # tasks the hub owns: deliveries and exit confirmations
         self._delivering = {}         # Launch -> "look again" flag of its one delivery task
         self._resets = defaultdict(int)  # room_id -> number of human budget resets, to void stale refunds
         self._held = defaultdict(set)    # room_id -> inboxes the pause turned away, offered a returned credit once
         self._relaunch = set()           # agent_ids whose CLI exited because of an interrupt, and that nobody stopped since
         self._attached = {}              # sha256(attach token) -> agent_id, for the attach tokens in force
+        self._later = set()              # message ids: the human wants them read only when the agent is done with what it does now
         self._runs = {}                  # test_runs id -> Run, for the runs this hub has not seen end
+        self._wall = None                # the task of the look at the wall (§10.3), from its first use on
         self._turn = asyncio.Lock()      # one run at a time: they share a folder, and must not disturb each other
+        self.terminals, self._numbers = {}, count(1)  # number -> Terminal, until the human closes it. Nothing of it is ever stored
+        self.bell = asyncio.Event()      # set, and replaced, when a terminal has something new
         self._db = None
         try:
             self._db = connect(self.home / DB_NAME)
@@ -476,6 +547,13 @@ class Hub:
             self._attached = {row[0]: row[1] for row in self.db.execute(f"SELECT attach_token_hash, id FROM agents WHERE {IN_FORCE}")}
             self._settle_runs()
             git.tidy(self.home)
+            if live:
+                self._drop_rehearsed()
+            for agent_id in [n for n, choice in self.choices.items() if live and choice.get(TURBO) and "box" not in choice]:  # and it does not come back by itself
+                self._keep_choice(agent_id, {k: v for k, v in self.choices[agent_id].items() if k != TURBO})
+                if a := self.db.execute("SELECT room_id, name FROM agents WHERE id=?", (agent_id,)).fetchone():
+                    self._system(a["room_id"], f"{a['name']} went back from Turbo to Auto, because the real AIs are on: with them Turbo is only for an agent that is "
+                                                "added with it, and works in the sandbox from its start.")
         except BaseException:
             if self._closed is not None:  # a quarantine in here scheduled a close of what is released right now:
                 self._closed.cancel()     # run later, it would close this descriptor's number under whoever has it then
@@ -704,6 +782,16 @@ class Hub:
 
     # ---- rooms and agents ----------------------------------------------------------------
 
+    async def get_project(self, address):
+        """Human action: get a public project from its address on GitHub or the like. Returns its folder, which a room can then be made for (§10.1)."""
+        self._open()
+        if not isinstance(address, str) or not _plain(address):
+            raise HubError("that is no address of a project")
+        try:
+            return await git.clone(self.home, address, os.path.expanduser(PROJECTS))
+        except (git.GitError, OSError) as e:
+            raise HubError(str(e) if isinstance(e, git.GitError) else f"the project could not be stored ({type(e).__name__})") from None
+
     def create_room(self, name, project_path, auto_turn_budget=10):
         self._open()
         if not isinstance(name, str) or not NAME.fullmatch(name) or not (_plain(name) and _plain(project_path)):
@@ -716,6 +804,10 @@ class Hub:
         # hub may be started in another folder, where a relative path means another project.
         repository = os.path.lexists(os.path.join(os.path.expanduser(project_path), ".git"))
         path = os.path.abspath(os.path.expanduser(project_path))
+        if not os.path.isdir(path):  # a room keeps its path for good
+            raise HubError(f"there is no folder {path}")
+        if not repository:
+            _one_project(path, HubError)
         return self._write(
             "INSERT INTO rooms(name, project_path, auto_turn_budget, auto_turns_left, repository) VALUES (?,?,?,?,?)",
             (name, path, auto_turn_budget, auto_turn_budget, repository)).lastrowid
@@ -728,9 +820,61 @@ class Hub:
             raise HubError("a command must be text, and must not contain a credential")
         self._write("UPDATE rooms SET test_command=?, setup_command=? WHERE id=?", (test_command, setup_command, room_id))
 
-    def create_agent(self, room_id, name, provider, profile_name, mode="strict", kind="spawned"):
-        """Bind an agent to the provider's locked profile, named explicitly. Returns (id, attach token or None)."""
+    def _drop_rehearsed(self):
+        """What the human has allowed "every time" counts for the real programs only if they were on then: simulated agents do nothing,
+        so a yes to them is soon given. Whatever is not known to have been given to the real ones is asked again."""
+        try:
+            real = {int(n) for n in (self.home / "live-rules").read_text().split()}
+        except (OSError, ValueError):
+            real = set()
+        with self._tx():
+            old = [r for r in self.db.execute("SELECT id, scope, scope_id FROM permission_rules WHERE decision='allow' "
+                                              "AND NOT (scope='agent' AND scope_id IS NULL)").fetchall() if r["id"] not in real]
+            told = {row[0] for r in old for row in self.db.execute(
+                {"global": "SELECT id FROM rooms WHERE ? IS NULL", "room": "SELECT id FROM rooms WHERE id=?", "agent": "SELECT room_id FROM agents WHERE id=?"}[r["scope"]],
+                (r["scope_id"],))}
+            for r in old:
+                self.revoke_rule(r["id"])
+            for room_id in sorted(told):
+                self._system(room_id, 'The real programs are on. What you had allowed "every time" to simulated agents, or in an older version, is asked again.')
+
+    def _keep_rule(self, rule_id):
+        if self.live:
+            with open(self.home / "live-rules", "a") as file:
+                file.write(f"{rule_id}\n")
+
+    def _kept_choices(self):
+        """What is in the file `choices`, less what is not well formed: such an agent runs as if nothing had been chosen, and leads nobody."""
+        try:
+            kept = json.loads((self.home / "choices").read_text())
+            return {int(agent_id): choice for agent_id, choice in kept.items() if _choice(choice)}
+        except (OSError, ValueError, AttributeError, RecursionError):
+            return {}
+
+    def _keep_choice(self, agent_id, choice):
+        """Not in the database, as with `look`. Also when there is nothing to keep: a new database gives an id out again."""
+        choices = {**{n: c for n, c in self.choices.items() if n != agent_id}, **({agent_id: choice} if choice else {})}
+        if choices != self.choices:
+            new = self.home / "choices.new"
+            new.write_text(json.dumps(choices))
+            os.replace(new, self.home / "choices")
+            self.choices = choices
+
+    def create_agent(self, room_id, name, provider, profile_name, mode="strict", kind="spawned", model=None, effort=None, lead=False):
+        """Bind an agent to the provider's locked profile, named explicitly. Returns (id, attach token or None).
+
+        `model` and `effort`: None leaves it to the program, which then decides itself how hard to think. `lead`: it may add others.
+        """
         self._open()
+        if mode == TURBO:
+            self._may_turbo(room_id, provider)
+        choice = {k: v for k, v in (("model", model), ("effort", effort), ("lead", lead), (TURBO, mode == TURBO)) if v}
+        choice |= {"box": ""} if mode == TURBO and self.live else {}
+        mode = self._own(mode)
+        if not _choice(choice):
+            raise HubError(f"bad model {model!r} / thinking level {effort!r}")
+        if choice and kind != "spawned" or choice.keys() - {TURBO, "box"} and provider not in ("claude", "codex"):
+            raise HubError("only Claude Code and Codex agents that Agent Room starts take a model or a thinking level, or lead")
         if (not isinstance(name, str) or not NAME.fullmatch(name) or name in ("all", "human", "hub")
                 or not _plain(name) or mode not in MODES or kind not in ("spawned", "attached")):
             raise HubError(f"bad agent {name!r} / mode {mode!r} / kind {kind!r}")
@@ -750,9 +894,110 @@ class Hub:
                 "INSERT INTO agents(room_id, profile_id, name, kind, permission_mode, state, attach_token_hash) "
                 "VALUES (?,?,?,?,?,?,?)", (room_id, prof[0], name, kind, mode, "attached" if token else "stopped",
                                            token and _hash(token))).lastrowid
+            self._keep_choice(agent_id, choice)
         if token:
             self._attached[_hash(token)] = agent_id  # in force only once it is stored
         return agent_id, token
+
+    def create_agents(self, room_id, name, provider, profile_name, mode="strict", count=1, model=None, effort=None, lead=False):
+        """Human action: `count` agents that differ in nothing but the name: name-1, name-2 and so on, less what is taken. Returns their ids."""
+        if type(count) is not int or not 1 <= count <= AT_ONCE:
+            raise HubError(f"between 1 and {AT_ONCE} agents can be added at once")
+        names = [name]
+        if count > 1:
+            taken = {n for n, in self.db.execute("SELECT name FROM agents WHERE room_id=?", (room_id,))} if _ref(room_id) else ()
+            names = [n for i in range(1, len(taken) + count + 1) if (n := f"{name}-{i}") not in taken][:count]
+            for one in names:  # the longest is the last: refused before the first is made
+                if not NAME.fullmatch(one):
+                    raise HubError(f"bad agent {one!r}")
+        return [self.create_agent(room_id, one, provider, profile_name, mode, "spawned", model, effort, lead)[0] for one in names]
+
+    def _mode_of(self, a):
+        """An agent's mode as the human chose it: one of MODES, or TURBO."""
+        return TURBO if self.choices.get(a["id"], {}).get(TURBO) else a["permission_mode"]
+
+    def _own(self, mode):
+        """What an agent's program is started with. It knows only MODES, and a real one with Turbo needs no rights: its work is done in the sandbox."""
+        return mode if mode != TURBO else "read-only" if self.live else "workspace"
+
+    def no_turbo(self, room_id):
+        """Why no agent in this room can have Turbo now, or None. A simulated one can have it anywhere, a real one only in the sandbox, which has to
+        hold (§10.4)."""
+        if not self.live:
+            return None
+        if not fence.MAC:
+            return "with the real AIs on, Turbo needs the sandbox, and that is a part of macOS"
+        if not self.wall_tried:
+            return "Agent Room is still trying out its sandbox. That takes a few seconds"
+        why = "it could not be tried" if self._wall.cancelled() or self._wall.exception() else self._wall.result()
+        if why:
+            return f"the sandbox does not hold on this Mac: {why}"
+        return None if self._project(room_id)[1] else "with the real AIs on, Turbo needs a project with git: each agent works in a copy of its own and hands over commits"
+
+    def _may_turbo(self, room_id, provider):
+        self._room(room_id)
+        why = self.no_turbo(room_id)
+        if not why and self.live and provider not in ("claude", "codex"):
+            why = "with the real AIs on, only Claude Code and Codex can have Turbo"
+        if why:
+            if self.live and fence.MAC:
+                again = self.wall_tried and self._wall
+                self.try_wall()  # the human wants it, and this Mac may only have been too busy
+                why += ". It is being tried again: ask once more in a few seconds" if again and self._wall is not again else ""
+            raise HubError(why)
+
+    @property
+    def wall_tried(self):
+        """Whether it is known by now if the sandbox holds."""
+        return self._wall is not None and self._wall.done()
+
+    def _boxed(self, a):
+        """Whether this agent works in the sandbox, in a copy of the project of its own (§10.4)."""
+        return "box" in self.choices.get(a["id"], {})
+
+    def set_mode(self, agent_id, mode):
+        """Human action: what an agent can do on its own from now on. Its program knows only MODES, and those from its start on."""
+        self._open()
+        a = self.agent(agent_id)
+        if mode not in (*MODES, TURBO) or a["kind"] != "spawned":
+            raise HubError(f"bad mode {mode!r} for {a['name']}")
+        if mode == self._mode_of(a):
+            return
+        if a["worktree_path"] and (self._boxed(a) or self.live and mode == TURBO):  # what an agent wrote in one is not safe in the other
+            raise HubError(f"{a['name']} keeps the access that it has: with the real AIs on, one with Turbo works in a copy of its own and the others "
+                           "do not. Add a new agent instead")
+        if mode == TURBO:
+            self._may_turbo(a["room_id"], a["provider"])
+        own = self._own(mode)
+        if (own != a["permission_mode"] or self.live and TURBO in (mode, self._mode_of(a))) and (agent_id in self.launches or not a["exit_confirmed"]):
+            raise HubError(f"stop {a['name']} first: its program works with the access that it was started with")
+        choice = {k: v for k, v in self.choices.get(agent_id, {}).items() if k not in (TURBO, "box")} | (
+            {} if mode != TURBO else {TURBO: True, "box": ""} if self.live else {TURBO: True})
+        with self._tx():
+            self._write("UPDATE agents SET permission_mode=? WHERE id=?", (own, agent_id))
+            self._keep_choice(agent_id, choice)
+
+    def add_agents(self, agent_id, name, count=1):
+        """A lead's own action: more agents like itself, but none that leads. They start by themselves. Returns their names."""
+        self._open()
+        a = self._permit(self.agent(agent_id), "add_agents", {"name": name, "count": count})
+        choice = self.choices.get(agent_id, {})
+        if not choice.get("lead"):
+            raise HubError("only an agent that the human made a lead can add others")
+        active = self.db.execute(f"SELECT COUNT(*) FROM agents WHERE room_id=? AND state IN {ACTIVE}", (a["room_id"],)).fetchone()[0]
+        if type(count) is int and active + count > TEAM:
+            raise HubError(f"{active} agents are running in this room, and a lead can bring it to {TEAM}")
+        ids = self.create_agents(a["room_id"], name, a["provider"], a["profile_name"], self._mode_of(a), count,
+                                 choice.get("model"), choice.get("effort"))
+        names = [self.agent(new)["name"] for new in ids]
+        self._system(a["room_id"], f"{a['name']} added {', '.join(names)}.")
+        for new in ids:
+            self._background(self._start_added(new))
+        return names
+
+    async def _start_added(self, agent_id):
+        with suppress(HubError):  # why is in the agent's row, for the human, and its state is what the lead can read
+            await self.start_agent(agent_id)
 
     def issue_attach_token(self, agent_id):
         """Human action: give an attached agent a new token. Any earlier one stops working. Shown once."""
@@ -799,6 +1044,10 @@ class Hub:
         if a["profile_id"] != self._locked_profile_id(a["provider"]):
             raise HubError(f"agent {a['name']} is bound to {a['provider']}/{a['profile_name']}, "
                            "which is no longer the authorized account; create a new agent")
+        if self._boxed(a):
+            if not self.live:
+                raise HubError(f"{a['name']} works in the sandbox with a real AI: turn the real AIs on to start it")
+            self._may_turbo(a["room_id"], a["provider"])
         token = _new_token()
         try:
             launch = Launch(agent_id, self.adapter_factory(self, a), token)
@@ -866,13 +1115,44 @@ class Hub:
         """A launch's start, in the one task that ending the launch cancels: first the agent's worktree, then its CLI."""
         project, repository = self._project(a["room_id"])
         path = self._workdir(a)
+        if not repository:
+            _one_project(project, git.GitError)
         if a["worktree_path"] and not (os.path.isdir(path) and os.path.realpath(path) == path):
-            raise git.GitError(f"its worktree {path} is gone, or a link leads elsewhere from there; its commits are still on the branch {a['branch']}")
-        if repository and not a["worktree_path"]:
+            raise git.GitError(f"its worktree {path} is gone, or a link leads elsewhere from there" + (
+                "; its commits are still on the branch " + a["branch"] if a["branch"] else ""))
+        if a["worktree_path"] and not a["branch"] and not self._boxed(a):  # the file `choices` is lost: outside the sandbox git would do there what the agent wrote
+            raise git.GitError("its folder is a copy for the sandbox, and Agent Room no longer knows what that was made from. Add a new agent")
+        if self._boxed(a) and not a["worktree_path"]:
+            def record(base):
+                with self._tx():
+                    self._write("UPDATE agents SET worktree_path=? WHERE id=?", (path, a["id"]))
+                    self._keep_choice(a["id"], {**self.choices[a["id"]], "box": base})
+            await git.make_copy(self.home, project, path, self.branch({**a, "worktree_path": path}), record)
+        elif repository and not a["worktree_path"]:
             branch = "room/" + "/".join(Path(path).parts[-2:])
             await git.make_worktree(self.home, project, path, branch, record=lambda: self._write(
                 "UPDATE agents SET worktree_path=?, branch=? WHERE id=?", (path, branch, a["id"])))
         return await launch.adapter.start(**how)
+
+    def _boxes(self, room_id):
+        """A room's agents that have a copy of their own."""
+        return [a for n in self.choices if (a := self.db.execute("SELECT * FROM agents WHERE id=? AND room_id=? AND worktree_path IS NOT NULL",
+                                                                 (n, room_id)).fetchone()) and self._boxed(a)]
+
+    def branch(self, a):
+        """The branch of an agent's work. That of one in the sandbox is not in the project until the human wants it there."""
+        return a["branch"] or (f"room/{'/'.join(Path(a['worktree_path']).parts[-2:])}" if a["worktree_path"] else None)
+
+    async def _head(self, a, name="HEAD"):
+        """The commit that an agent's own folder is on. For one in the sandbox also any other that `name` is there."""
+        project = self._project(a["room_id"])[0]
+        if self._boxed(a):
+            try:  # git does there what the agent wrote
+                await self._walled()
+            except fence.NoFence as e:
+                raise git.GitError(str(e)) from None
+            return await git.take(self.home, project, a["worktree_path"], name, self.choices[a["id"]]["box"])
+        return await git.head(self.home, project, a["branch"])
 
     async def stop_agent(self, agent_id, reason="stopped by the human"):
         """Human action. Returns once the adapter has confirmed the stop; raises if it did not."""
@@ -990,7 +1270,7 @@ class Hub:
 
     async def _confirm_exit(self, launch):
         """Stop a fenced launch's adapter. Only a stop that is confirmed and recorded releases its account."""
-        owned = [t for t in (launch.starter, launch.delivery) if t]  # a start that failed early has no starter
+        owned = [t for t in (launch.starter, launch.delivery, *launch.commands) if t]  # a start that failed early has no starter
         for task in owned:
             task.cancel()
         if owned:  # bounded: an adapter that ignores the cancellation is stopped all the same
@@ -1076,6 +1356,8 @@ class Hub:
         # hub itself put the agent back to idle after a refused turn. Else refusing would be a loop without a human.
         if kind == "state" and clean["state"] == "idle" and news and not current.offering:
             await self._kick(agent_id)
+            if current.job:
+                current.job["news"].set()
 
     def _reported(self, agent_id, kind, ref):
         """Whether the agent's events hold a record of this type with this ref. A read that fails is a no: report
@@ -1104,10 +1386,11 @@ class Hub:
     def _members(self, room_id):
         return [r[0] for r in self.db.execute("SELECT id FROM agents WHERE room_id=? ORDER BY id", (room_id,))]
 
-    async def post(self, room_id, sender_id, to, text):
+    async def post(self, room_id, sender_id, to, text, later=False):
         """Send a chat message and return its id once it is stored.
 
-        sender_id None means the human. `to`: agent names, "all", "human". Delivery runs in its own
+        sender_id None means the human, whose message joins a running turn unless it is for `later`: then it waits for the end of
+        that turn. `to`: agent names, "all", "human". Delivery runs in its own
         task per recipient, so a slow or failing recipient never holds the sender up (§4).
         """
         self._open()
@@ -1129,6 +1412,8 @@ class Hub:
         targets = list(peers.values()) if "all" in to else list(dict.fromkeys(peers[n] for n in to if n in peers))
         with self._tx():  # the message, every delivery and the budget reset land together or not at all
             mid = self._insert_message(room_id, sender_id, "agent" if sender_id else "human", "chat", None, text)
+            if later is True:  # kept in memory only: after a restart no turn is running
+                self._later.add(mid)
             self._write("INSERT INTO deliveries(message_id, agent_id) VALUES (?,?)", [(mid, t) for t in targets], len(targets))
             if sender_id is None:  # a human message resets the loop guard
                 self._write("UPDATE rooms SET auto_turns_left=auto_turn_budget, paused=0 WHERE id=?", (room_id,))
@@ -1162,16 +1447,19 @@ class Hub:
         self._resets[room_id] += 1
         self._held.pop(room_id, None)
 
-    def _release(self, room_id, rows):
+    def _release(self, agent_id, room_id, rows):
         """The one pause policy, for push and pull alike (§4): which queued rows may be handed over now.
 
-        Handing an agent messages written by other agents costs one turn credit, and so does the result of a
-        verification: an agent that asks for the next one each time would never stop. Without a credit
+        Handing an agent messages written by other agents costs one turn credit, and so does what the hub tells it, such as
+        the result of a verification: an agent that asks for the next one each time would never stop. Only while it is on a
+        task that the human keeps it going on are the hub's own free: that task has its own limit, the clock. Without a credit
         the room pauses and those messages stay queued. Returns (rows, reservation to refund).
         Callers run it in the transaction that records the hand-over.
         """
+        launch = self.launches.get(agent_id)
+
         def costs(r):
-            return r["sender_kind"] == "agent" or r["kind"] == "test"
+            return r["sender_kind"] == "agent" or r["sender_kind"] == "hub" and not (launch and launch.job)
         if not any(map(costs, rows)):
             return rows, None
         credit, paused = self.db.execute("SELECT auto_turns_left, paused FROM rooms WHERE id=?", (room_id,)).fetchone()
@@ -1259,10 +1547,10 @@ class Hub:
         rows, reservation = self._queued(agent_id), None
         with self._tx():  # the credit and the turn it pays for are recorded together
             if steer:
-                rows = [r for r in rows if r["sender_kind"] == "human"]
+                rows = [r for r in rows if r["sender_kind"] == "human" and r["id"] not in self._later]
             else:
                 offered = len(rows)
-                rows, reservation = self._release(a["room_id"], rows)
+                rows, reservation = self._release(agent_id, a["room_id"], rows)
                 if len(rows) < offered:
                     self._held[a["room_id"]].add(agent_id)  # turned away by the pause: first in line for a refund
             if rows and not steer:
@@ -1331,7 +1619,7 @@ class Hub:
                     for r in reversed(recent)]
             # Peers' reasoning is written by other agents too: it is handed over under the same policy as their messages.
             wanted = self._queued(agent_id) + ([REASONING] if any(reasoning.values()) else [])
-            rows, _ = self._release(a["room_id"], wanted)
+            rows, _ = self._release(agent_id, a["room_id"], wanted)
             shown, rows = any(r is REASONING for r in rows), [r for r in rows if r is not REASONING]
             self._mark_delivered(agent_id, rows)
             out = {
@@ -1377,12 +1665,84 @@ class Hub:
             raise HubError("the agent has been stopped or interrupted")
         return a, launch
 
-    async def verify(self, room_id, ref=None, agent_id=None, shown=None):
+    def try_wall(self):
+        """Attack the wall (§10.3) in a task of its own. Until it has held once while this hub runs, each time that somebody needs it: a busy Mac may
+        only have been too slow."""
+        self._open()
+        if self._wall is None or self._wall.done() and (self._wall.cancelled() or self._wall.exception() or self._wall.result()):
+            self._wall = self._background(fence.holds(self.home))
+
+    async def _walled(self):
+        """The hub's own port, for what runs behind the wall, which has to hold first."""
+        self.try_wall()
+        if why := await asyncio.shield(self._wall):
+            raise fence.NoFence(f"the sandbox does not hold: {why}")
+        return self.base_url.rpartition(":")[2]
+
+    async def run_command(self, agent_id, command, packages=False):
+        """A Turbo agent's own action: a command in its copy of the project, behind the wall (§10.4). Returns the end of what it printed, and how it ended."""
+        self._open()
+        a, launch = self.agent(agent_id), self.launches.get(agent_id)
+        if not self._boxed(a):
+            raise HubError("only an agent with Turbo has this, and only with the real AIs on")
+        if not isinstance(command, str) or not command.strip() or "\0" in command or type(packages) is not bool:
+            raise HubError("say which command to run")
+        allowed, reason = await self.request_permission(agent_id, "mcp__room__run", {"command": command, "packages": packages}, own=True)
+        if not allowed or launch.halted or launch.interrupting:
+            raise HubError(f"denied: {reason}" if not allowed else "the agent has been stopped or interrupted")
+        task = self._background(self._in_box(a, launch, command, packages))
+        launch.commands.add(task)
+        task.add_done_callback(launch.commands.discard)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():  # nobody waits for the answer any more
+                raise
+            raise HubError("the command was ended, because the agent was stopped or interrupted") from None
+        except fence.NoFence as e:
+            raise HubError(e) from None
+        except OSError as e:
+            raise HubError(f"the command could not be started: {e}") from None
+
+    async def _in_box(self, a, launch, command, packages):
+        """One command at a time: what one of them leaves running ends with it."""
+        async with launch.turn:
+            box, port = Path(os.path.realpath(self.home)) / "boxes" / str(a["id"]), await self._walled()
+            own = box / "home", box / "tmp"
+            git.own_folders(*own)
+            env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8", "HOME": str(own[0]), "TMPDIR": str(own[1])}
+            code, tail = await git.walled(command, env, a["worktree_path"], RUN_TIMEOUT, None if packages else await fence.listening(port),
+                                          (a["worktree_path"], *own), box / "rules", self.home, [Path(a["worktree_path"]).parent])
+        said = tail.kept.decode(errors="replace")
+        cut = tail.cut or len(said) > RUN_OUTPUT
+        return ("(The beginning is left out.)\n" if cut else "") + said[-RUN_OUTPUT:] + (
+            f"\n(Ended after {RUN_TIMEOUT // 60} minutes.)" if code is None else f"\n(Exit status {code}.)" if code else "" if said else "(It printed nothing.)")
+
+    async def bring_back(self, agent_id):
+        """Human action: give the project what an agent in the sandbox has committed, on a branch of that agent's. The human's files stay as they are."""
+        self._open()
+        a = self.agent(agent_id)
+        if not self._boxed(a) or not a["worktree_path"]:
+            raise HubError(f"{a['name']} has no copy of its own")
+        branch = self.branch(a)
+        try:
+            sha = await self._head(a)
+            if sha in (None, self.choices[agent_id]["box"]):
+                raise HubError(f"{a['name']} has not committed anything yet")
+            await git.set_branch(self.home, self._project(a["room_id"])[0], branch, sha)
+        except (git.GitError, OSError) as e:
+            raise HubError(str(e) if isinstance(e, git.GitError) else f"git could not read this room's project ({type(e).__name__})") from None
+        self._open()
+        self._system(a["room_id"], f"The work of {a['name']} up to commit {sha[:12]} is in your project now, on the branch {branch}. Your own files are "
+                                   "as they were until you merge that branch.")
+        return {"branch": branch, "commit": sha}
+
+    async def verify(self, room_id, ref=None, agent_id=None, shown=None, outside=False):
         """Have the hub run the room's commands on a commit. Returns {"run", "commit"} once that is on record.
 
         agent_id None means the human, whose call is its own approval: of the commands that were `shown`, and if the
         room has others by now, nothing runs. An agent's run waits for an approval. Either way the result comes
-        later, as a `test` message.
+        later, as a `test` message. On a Mac the run is behind the wall (§10.3), unless the human wants it `outside`.
         """
         self._open()
         self._room(room_id)
@@ -1398,8 +1758,11 @@ class Hub:
         own = a and ref in (None, "HEAD")
         if a and not own and ref.startswith(("HEAD", "@")):  # the project would read it as its own checkout
             raise HubError("of the refs that begin with HEAD or @, only HEAD itself can be used; name a branch or a commit")
+        box = a if a and self._boxed(a) else next((o for o in self._boxes(room_id) if ref in (b := self.branch(o), f"refs/heads/{b}")), None) if not a else None
         try:  # in the project's repository, never in the agent's worktree
-            sha = await (git.head(self.home, project, a["branch"]) if own else git.commit(self.home, project, ref))
+            sha = await (self._head(box, ref if a and not own else "HEAD") if box else self._head(a) if own else git.commit(self.home, project, ref))
+            if box and not a and sha and (there := await git.commit(self.home, project, ref)) and not await git.follows(self.home, project, there, sha):
+                raise git.GitError(f"{ref} names two commits: {there} in your project, and {sha} in the agent's copy. Enter the one that you mean")
         except (git.GitError, OSError) as e:
             raise HubError(str(e) if isinstance(e, git.GitError) else f"git could not read this room's project ({type(e).__name__})") from None
         self._open()
@@ -1419,7 +1782,7 @@ class Hub:
         run_id = self._write(
             "INSERT INTO test_runs(room_id, requested_by_agent_id, commit_sha, setup_command, command, state) "
             "VALUES (?,?,?,?,?,?)", (room_id, agent_id, sha, setup, tests, "waiting" if a else "queued")).lastrowid
-        run = self._runs[run_id] = Run(launch)
+        run = self._runs[run_id] = Run(launch, bool(outside and not a))
         run.task = self._background(self._carry_out(run_id, run, a, project, {
             "commit": sha, "setup_command": setup, "test_command": tests}))
         run.task.add_done_callback(lambda task: self._ended(run_id, run, task))
@@ -1444,7 +1807,9 @@ class Hub:
                     return "denied", stale
             run.begun = True
             self._write("UPDATE test_runs SET state='running', started_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (run_id,))
-            return await git.run(self.home, project, call["commit"], call["setup_command"], call["test_command"], VERIFY_TIMEOUT)
+            port = await self._walled() if fence.MAC and not run.outside else None
+            alone = bool(a) and self._boxed(a)  # nobody has looked at its tests, and its other commands reach none of the human's servers either
+            return await git.run(self.home, project, call["commit"], call["setup_command"], call["test_command"], VERIFY_TIMEOUT, port, alone)
 
     def _withdraw(self, launch, why):
         """What a launch waits for ends with it, or with its interrupt: also a run that has not begun.
@@ -1453,6 +1818,9 @@ class Hub:
             if run.launch is launch and not run.begun and run.stopped is None:
                 run.stopped, run.told = ("denied", why), False
                 run.task.cancel()
+        for task in launch.commands:
+            task.cancel()
+        self._job_over(launch, why)
 
     def _ended(self, run_id, run, task):
         """The task of a run is over, whatever ended it. This is the one place where that is given its name."""
@@ -1460,14 +1828,14 @@ class Hub:
         failure = None if task.cancelled() else task.exception()
         result = None if task.cancelled() or failure else task.result()
         if isinstance(result, git.Ended):
-            ending = result.state, None if result.state == "passed" else result.step
+            ending = result.state, ", ".join(filter(None, (result.step if result.state != "passed" else "", "outside the sandbox" if run.outside else ""))) or None
         elif run.stopped and (run.stopped == CANCELLED or not self.closing):
             result, ending = None, run.stopped
         elif self.closing or task.cancelled():
             result, ending, run.told = None, ("interrupted", "the hub was shut down"), False
         elif failure:
             log.error("verification %s could not be run: %s", run_id, scrub(repr(failure)))
-            ending = "error", type(failure).__name__
+            ending = "error", str(failure) if isinstance(failure, fence.NoFence) else type(failure).__name__
         else:
             result, ending = None, result
         self._best_effort(f"the end of verification {run_id}", self._finish, run_id, *ending, result, run.told)
@@ -1491,6 +1859,9 @@ class Hub:
             told = told and row["requested_by_agent_id"]
             if told:
                 self._write("INSERT INTO deliveries(message_id, agent_id) VALUES (?,?)", (message_id, told))
+        launch = self.launches.get(row["requested_by_agent_id"])
+        if launch and state not in ("passed", "failed", "timed out"):  # nothing was tested, and the next try would end the same way
+            self._job_over(launch, f"verification {run_id}: {state}")
         if told:
             self._deliver_soon(told)
 
@@ -1510,6 +1881,213 @@ class Hub:
         if run.stopped is None:
             run.stopped = CANCELLED
             run.task.cancel()
+
+    # ---- a task that an agent is kept going on (§10.1) ---------------------------------------
+
+    async def persist(self, agent_id, text, minutes=120):
+        """Human action: give an agent a task, and after each of its turns test what is new and tell it, until it is done or the time is up."""
+        self._open()
+        a, launch = self.agent(agent_id), self.launches.get(agent_id)
+        project, repository = self._project(a["room_id"])
+        if type(minutes) is not int or not 1 <= minutes <= LONGEST:
+            raise HubError(f"the time limit must be 1 to {LONGEST} minutes")
+        if not isinstance(text, str) or not text.strip():
+            raise HubError("say what the agent is to do")
+        if not repository:
+            raise HubError("this needs a git project: the agent's commits show how far it is")
+        if self._mode_of(a) == "read-only":
+            raise HubError(f"{a['name']} can only read, so it can never commit anything; give it another access first")
+        if launch is None or not launch.verified or launch.halted:
+            raise HubError(f"{a['name']} is not running; start it first")
+        if launch.job or a["state"] != "idle":
+            raise HubError(f"{a['name']} is still at work; wait until it is done, or interrupt it")
+        launch.job = job = {"tries": 0, "failed": 0, "until": time.time() + minutes * 60, "news": asyncio.Event(),  # before git is asked: a second press finds it
+                            "after": self.db.execute("SELECT coalesce(max(id), 0) FROM messages").fetchone()[0]}
+        try:
+            job["start"] = job["last"] = await self._head(a)
+            if launch.job is not job or launch.halted:
+                raise HubError("the agent has been stopped or interrupted")
+            job["clock"] = self._background(self._keep_on(launch, job))
+            tested = ": Agent Room then tests that commit and tells you the result" if self._tests(a["room_id"]) else ""
+            return await self.post(a["room_id"], None, [a["name"]], text + PERSISTENT.format(tested))
+        except BaseException as e:
+            self._job_over(launch)
+            if isinstance(e, (git.GitError, OSError)):
+                raise HubError(str(e) if isinstance(e, git.GitError) else f"git could not read this room's project ({type(e).__name__})") from None
+            raise
+
+    def _tests(self, room_id):
+        return self.db.execute("SELECT trim(test_command) FROM rooms WHERE id=?", (room_id,)).fetchone()[0]
+
+    async def _keep_on(self, launch, job):
+        """What drives a task: after each turn it sees to what comes next, until the task is over or the time is up.
+
+        It also looks unasked: a program can refuse a turn, git or the disk can fail for a moment, and a timer of asyncio's stands
+        still while a Mac sleeps, so the time is that of the clock on the wall."""
+        while (left := job["until"] - time.time()) > 0:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(job["news"].wait(), min(left, ROUND))
+            job["news"].clear()
+            try:
+                await self._go_on(launch, job)
+                job["failed"] = 0
+            except Exception as e:
+                log.error("the task of agent %s: %s", launch.agent_id, scrub(repr(e)))
+                job["failed"] += 1
+                if job["failed"] == 3:
+                    self._job_over(launch, str(e) if isinstance(e, (HubError, git.GitError)) else f"Agent Room could not go on ({type(e).__name__})")
+            if launch.job is not job:
+                return
+        self._job_over(launch, "the time is up")
+        with suppress(HubError):  # the page shows an agent that did not stop
+            await self.stop_agent(launch.agent_id, "the time for its task was up")
+
+    def _job_over(self, launch, why=None):
+        """In memory first, because an end may not depend on the database."""
+        job, launch.job = launch.job, None
+        if job and (clock := job.get("clock")) and clock is not asyncio.current_task():
+            clock.cancel()
+        if job and why:
+            self._best_effort("the end of a task", lambda: self._system(
+                (a := self.agent(launch.agent_id))["room_id"], f"{a['name']} no longer goes on by itself: {why}."))
+
+    async def _go_on(self, launch, job):
+        """Test what is new, ask once more for what is left, or end the task."""
+        a = self.agent(launch.agent_id)
+
+        def later():  # it has its next turn already, or gets one with the result that is still to come
+            return (launch.job is not job or launch.halted or self.agent(a["id"])["state"] != "idle" or launch.delivery and not launch.delivery.done()
+                    or self._tested(a["id"]))
+        self._settle_runs()
+        if later():
+            return
+        head = await self._head(a)
+        if later():
+            return
+        if head != job["last"]:
+            job["last"], job["tries"] = head, 0
+        tests, new = self._tests(a["room_id"]), head != job["start"]
+        row = new and self.db.execute(
+            "SELECT t.state FROM test_runs t JOIN rooms r ON r.id=t.room_id WHERE t.requested_by_agent_id=? AND t.commit_sha=? "
+            "AND t.command=r.test_command AND t.setup_command=r.setup_command ORDER BY t.id DESC", (a["id"], head)).fetchone()
+        if tests and new and not row:
+            await self.verify(a["room_id"], "HEAD", a["id"])
+        elif self._awaits(a, job["after"]):
+            pass
+        elif row and row[0] == "passed":
+            self._job_over(launch, f"FINISHED, the tests pass on its commit {head[:12]}. What it has not committed was not tested")
+        elif job["tries"]:
+            self._job_over(launch, "it did not take what it was told" if any(r["sender_kind"] != "agent" for r in self._queued(a["id"]))
+                           else "it has nothing more to commit, and " + (
+                "the tests do not pass" if row else "it committed nothing at all" if not new else "nothing was tested, because the room has no test command")
+                + ". Read its last message")
+        else:  # it may only have stopped early
+            with self._tx():
+                mid = self._system(a["room_id"], f"To {a['name']}: if anything is left to do, go on and commit it. If nothing is, if you need "
+                                                 "the human, or if it cannot be done, say so and end your turn without a new commit.")
+                self._write("INSERT INTO deliveries(message_id, agent_id) VALUES (?,?)", (mid, a["id"]))
+            job["tries"] = 1
+            self._deliver_soon(a["id"])
+
+    def _tested(self, agent_id):
+        """Whether a verification that this agent asked for has not ended yet, also one from before it was started again."""
+        return any(run.launch and run.launch.agent_id == agent_id for run in self._runs.values())
+
+    def _awaits(self, a, after):
+        """Whether another agent has got a message of this one's since the task began, and is at work: what it finds comes as its next turn.
+
+        An answer like "on it" does not count as the end of that. One that cannot take a turn, as in a paused room, holds nothing up."""
+        others = self.db.execute("SELECT id, state FROM agents o WHERE id<>? AND EXISTS (SELECT 1 FROM deliveries d JOIN messages m ON m.id=d.message_id "
+                                 "WHERE d.agent_id=o.id AND m.sender_agent_id=? AND m.id>?)", (a["id"], a["id"], after)).fetchall()
+        return any(state in ("starting", "running") or self._tested(o)
+                   or (launch := self.launches.get(o)) and launch.delivery and not launch.delivery.done() for o, state in others)
+
+    # ---- the human's own files and terminals (§9) ------------------------------------------
+
+    async def _file(self, do, room_id, agent_id, path, *more):
+        """One look at, or change of, a file of the room's project, or of an agent's own worktree. It is the human's, so no rule is asked.
+        Only the folders that no agent may name are closed here too: the page is not to become a way to a credential."""
+        self._open()
+        self._room(room_id)
+        root = (self._project(room_id)[0],)
+        if agent_id is not None:
+            a = self.agent(agent_id)
+            if a["room_id"] != room_id or not a["worktree_path"]:
+                raise HubError(f"agent {a['name']} has no folder of its own in this room yet")
+            root = str(Path(a["worktree_path"]).parents[2]), *Path(a["worktree_path"]).parts[-3:]  # so that no link leads there
+        away = partial(asyncio.get_running_loop().run_in_executor, self._disk)
+        if self._touches_protected([f"{await away(os.path.realpath, os.path.join(*root))}/{path}"]):
+            raise HubError("this is Agent Room's own folder, or one where a provider keeps its login: it is not opened here")
+        try:
+            return await away(do, root, path, *more)
+        except git.GitError as e:
+            raise HubError(e) from None
+        except OSError as e:
+            raise HubError(f"{path or root[-1]}: {e.strerror}") from None
+
+    async def list_folder(self, room_id, path="", agent_id=None):
+        """Human action: what is in a folder of the project."""
+        return await self._file(files.look, room_id, agent_id, path)
+
+    async def read_file(self, room_id, path, agent_id=None):
+        """Human action: a text file, and its version."""
+        return await self._file(files.read, room_id, agent_id, path)
+
+    async def save_file(self, room_id, path, text, version=None, agent_id=None):
+        """Human action: replace a file that is still the version that was read, or make a new one (no version)."""
+        return await self._file(files.save, room_id, agent_id, path, text, version)
+
+    def open_terminal(self, room_id, rows, cols):
+        """Human action: start their own shell in the project's folder. Returns its number.
+
+        Not in an agent's worktree: a shell whose prompt asks git would run there what the agent has put into its `.git`."""
+        self._open()
+        self._room(room_id)
+        self._size(rows, cols)
+        if len(self.terminals) >= TERMINALS:
+            raise HubError(f"{TERMINALS} terminals are open: close one first")
+        terminal = Terminal(rows, cols, self._ring)
+        number = next(self._numbers)
+        self.terminals[number] = terminal
+        terminal.room_id = room_id
+        terminal.task = self._background(terminal.run(self._project(room_id)[0]))  # so that close() ends it, and waits for that
+        return number
+
+    def _size(self, *size):
+        if any(type(n) is not int or not 0 < n <= 1000 for n in size):
+            raise HubError("a terminal has 1 to 1000 rows and columns")
+
+    def _terminal(self, terminal_id, ended=False):
+        terminal = self.terminals.get(terminal_id) if type(terminal_id) is int else None
+        if terminal is None or (terminal.master is None and not ended):
+            raise HubError("that terminal has ended")
+        return terminal
+
+    def _ring(self):
+        bell, self.bell = self.bell, asyncio.Event()
+        bell.set()
+
+    def type_terminal(self, terminal_id, text):
+        """Human action: what they typed or pasted."""
+        if not isinstance(text, str):
+            raise HubError("only text can be typed")
+        try:
+            self._terminal(terminal_id).type(text)
+        except git.GitError as e:
+            raise HubError(e) from None
+
+    def resize_terminal(self, terminal_id, rows, cols):
+        """Human action: the pane has another size."""
+        self._size(rows, cols)
+        self._terminal(terminal_id).resize(rows, cols)
+
+    async def close_terminal(self, terminal_id):
+        """Human action: end a terminal's shell and all that it has started, or take away one that has ended."""
+        terminal = self._terminal(terminal_id, ended=True)
+        terminal.task.cancel()
+        await asyncio.wait([terminal.task])
+        self.terminals.pop(terminal_id, None)
+        self._ring()
 
     # ---- permission broker (§9) -----------------------------------------------------------
 
@@ -1570,9 +2148,14 @@ class Hub:
         Order: hard denies, remembered denies, built-in allows, remembered allows. This is the one
         policy: permission requests and room tool calls are both judged here.
         """
+        walled = tool == "mcp__room__run"
+        if walled and not self._boxed(a):
+            return False, "only an agent with Turbo has this", "builtin"
+        if self._boxed(a) and tool not in ROOM and action != "verify":  # its program has no tools of its own, and gets none
+            return False, "an agent with Turbo does everything with the tool run of the room", "builtin"
         if action == "file_change" and a["permission_mode"] == "read-only":
             return False, "read-only agents cannot change files", "builtin"
-        if self._touches_protected(tool_input):
+        if not walled and self._touches_protected(tool_input):  # the wall holds, whatever a command's words are. Its own folders have such names
             return False, "touches Agent Room or provider credential storage", "builtin"
         if action in ("file_change", "file_read") and self._leads_to_protected(a, tool, tool_input):
             return False, "touches Agent Room or provider credential storage", "builtin"
@@ -1583,11 +2166,25 @@ class Hub:
         allowed = bool(rule) and rule["decision"] == "allow"
         if rule and not allowed:
             return False, "remembered rule", f"rule:{rule['id']}"
+        if walled:
+            return True, "Turbo", TURBO
         if tool in ROOM:
             return True, "room tool", "builtin"
         if allowed and REDACTED not in subject:  # a redacted subject no longer identifies one action
             return True, "remembered rule", f"rule:{rule['id']}"
+        if self._mode_of(a) == TURBO and not self._reserved(a, action, tool, subject, tool_input):
+            return True, "Turbo", TURBO
         return None
+
+    def _reserved(self, a, action, tool, subject, tool_input):
+        """Whether also a Turbo agent asks the human for this (§9)."""
+        if action == "mcp_tool" or REDACTED in subject:  # someone else's service, with the human's account there; a credential
+            return True
+        if action == "command":
+            text = re.sub(r"[\\'\"]", "", tool_input[ACTIONS[tool][1]])
+            return bool(RESERVED.search(text) or PRIVATE.search(text))
+        return (action in ("file_change", "file_read") and any(map(PRIVATE.search, self._leads(a, tool, tool_input)))
+                or action == "file_change" and any(map(SYSTEM.match, self._leads(a, tool, tool_input))))
 
     async def request_permission(self, agent_id, tool, tool_input, asking=None, own=False, held=None) -> tuple[bool, str]:
         """Block until the request is decided. Whatever cannot be classified, stored or decided is denied.
@@ -1669,7 +2266,7 @@ class Hub:
     async def _follow(self, agent_id, tool, tool_input, allowed=False):
         """Before a command may start: whoever is to end it has to see it come (§3). If nobody has allowed it yet, only a rule may."""
         launch = self.launches.get(agent_id)
-        if launch and launch.child and (_action(tool) or [""])[0] == "command" and (allowed or self._ruled_in(agent_id, tool, tool_input)):
+        if launch and launch.child and tool != "mcp__room__run" and (_action(tool) or [""])[0] == "command" and (allowed or self._ruled_in(agent_id, tool, tool_input)):
             await launch.child.follow()
 
     def _ruled_in(self, agent_id, tool, tool_input):
@@ -1763,13 +2360,16 @@ class Hub:
             raise
         del self.pending[rid]
         fut.set_result((allow, reason))  # only after the commit
+        if rule_id and allow:
+            self._best_effort(f"that rule {rule_id} is for the real programs", self._keep_rule, rule_id)  # if not, it is asked again after the next start
         if stale:
             raise HubError(f"request {rid} can no longer be allowed and was denied: {stale}")
         return rule_id
 
     def _not_everywhere(self, tool):
-        if tool == "verify":  # else agents' code would run unasked in every project that has the same commands
-            raise HubError("a verification can be allowed for an agent or a room, not everywhere")
+        """An allow keeps the words. The code behind them, such as that of `npm test`, is another in every project."""
+        if tool == "verify" or self.live and (_action(tool) or [""])[0] == "command":
+            raise HubError(f"a {'verification' if tool == 'verify' else 'command'} can be allowed for an agent or a room, not everywhere")
 
     def add_rule(self, scope, scope_id, tool, subject, decision):
         """Human action: an exact-match rule (§9), stored in the form requests are compared in.
@@ -1794,8 +2394,11 @@ class Hub:
             safe_tool, safe_subject = tool, _rule_subject(tool, subject)
             if decision == "allow" and REDACTED in safe_subject:
                 raise HubError("an allow rule must name one exact action; this one contains a credential or a redaction")
-        return self._write("INSERT INTO permission_rules(scope, scope_id, tool, subject, decision) VALUES (?,?,?,?,?)",
-                           (scope, scope_id, safe_tool, safe_subject, decision)).lastrowid
+        rule_id = self._write("INSERT INTO permission_rules(scope, scope_id, tool, subject, decision) VALUES (?,?,?,?,?)",
+                              (scope, scope_id, safe_tool, safe_subject, decision)).lastrowid
+        if decision == "allow":
+            self._best_effort(f"that rule {rule_id} is for the real programs", self._keep_rule, rule_id)
+        return rule_id
 
     def revoke_rule(self, rule_id):
         """Human action: put a remembered rule out of force. It is rescoped to an agent that cannot exist, so it
@@ -1807,6 +2410,14 @@ class Hub:
         self._write("UPDATE permission_rules SET scope='agent', scope_id=NULL WHERE id=?", (rule_id,))
         if not self._holds("permission_rules", rule_id, scope="agent", scope_id=None):
             raise sqlite3.IntegrityError("the rule is still in force on record")
+
+    def set_look(self, name):
+        """Human action: how the page looks, in every tab and from now on."""
+        self._open()
+        if name not in LOOKS:
+            raise HubError("no such look")
+        (self.home / "look").write_text(name)
+        self.look = name
 
     # ---- shutdown (§7) -----------------------------------------------------------------------
 

@@ -169,7 +169,8 @@ class Child:
             if not alive:
                 return self.BLIND if self._blind else ""
             if time.monotonic() > until:  # it cannot be killed: what `sudo` starts, for one, is another user's
-                self._commands = set()  # the human is told now, and nobody looks at these any more
+                if not self._stopping:  # a stop that has begun has to name them as well
+                    self._commands = set()  # the human is told now, and nobody looks at these any more
                 return ", ".join(f"{now[n].name} (process {n})" for n in alive)
             for sig in (signal.SIGSTOP, signal.SIGKILL):  # first they all stand still: a shell would go on with its next command
                 for n in alive:
@@ -199,7 +200,8 @@ class Child:
             except TimeoutError:
                 with suppress(ProcessLookupError):
                     proc.kill()
-                await proc.wait()
+                while proc.returncode is None:  # not wait(): in Python 3.13.14, which the app has, that waits for the end of stdout too, and a child of the CLI's may hold it
+                    await asyncio.sleep(0.05)
         if self._reader and not self._reader.done():  # a grandchild may hold stdout open: stop reading after a moment
             await asyncio.wait([self._reader], timeout=1)
             self._reader.cancel()

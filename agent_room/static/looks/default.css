@@ -71,6 +71,7 @@ nav, #rooms { gap: 4px; }
 .more { padding: 4px 12px 14px; font-size: 13px; }
 .buttons { margin-left: 0; }
 #simulated { font-size: 13px; line-height: 18px; color: var(--dim); }
+.side-foot #looks [aria-pressed=true] { background: rgba(255, 255, 255, .24); }
 .places { gap: 0; }
 .places button { padding: 0 16px; font-size: 14px; border-radius: 99px; }
 
@@ -173,6 +174,7 @@ summary:hover { background: var(--hover); }
 
 /* windows */
 dialog { --up: rgba(17, 40, 59, .92); width: calc(100% - 32px); padding: 26px; scroll-padding-top: 72px; }
+#new-agent .ends { margin-inline: -26px; padding-inline: 26px; -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
 .dialog-head { position: sticky; top: -25px; z-index: 1; margin: -25px -25px -10px; padding: 15px 25px 10px; border-radius: 29px 29px 0 0; background: var(--up); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }  /* Done stays in reach */
 @media (max-height: 776px) {
   dialog { padding-block: 18px; }

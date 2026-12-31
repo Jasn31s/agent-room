@@ -1,8 +1,8 @@
 /* How the page is laid out and how it works. Every color, corner and background is a variable or a rule of the look, which is
-   loaded after this: looks/default.css. Only fonts the system has.
+   loaded after this: looks/default.css, or the one that the human chose. Only fonts the system has.
 
-   Another look is another file like that one, with its pictures: a line in FILES (web.py), and its name and color scheme in
-   index.html. It sets the same variables. It may change sizes too, but the guards against an Allow by accident count on three
+   Another look is another file like that one, with its pictures: lines in FILES (web.py), its name in LOOKS (hub.py), and a
+   button in index.html. It sets the same variables. It may change sizes too, but the guards against an Allow by accident count on three
    things: .strip has 16px of padding or more and does not move or fade, and Deny and Allow take less than half of their row.
    Run tests.m3_ui with it. */
 :root {
@@ -52,6 +52,9 @@ input:not([type=radio], [type=checkbox]), select { width: 100%; height: 40px; pa
 #live { position: relative; display: flex; flex-wrap: wrap; height: 100vh; overflow-y: auto; }
 #live:disabled > :is(aside, main) { opacity: .55; }
 
+/* the panes of the Developer look: no other one shows them */
+#files, #grip, #code, #term, #views, #bar { display: none; }
+
 /* the sidebar */
 aside { flex: 1 1 264px; min-width: 0; max-height: calc(100vh - 16px); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; display: flex; flex-direction: column; gap: 20px; margin: 8px 0 8px 8px; padding: 12px 8px; border: 1px solid var(--line); border-radius: var(--r-side); background: var(--side); }
 aside > * { flex: none; }
@@ -82,6 +85,8 @@ aside .small { margin: 0 10px; }
 @media (min-width: 832px) { .row:has([data-mood=wait], [data-mood=off]) :is(.second, .doing) { display: inline; white-space: normal; } .row { text-wrap: pretty; } }  /* what it wants, or why it is off, in full */
 .row { display: flex; align-items: center; gap: 10px; width: 100%; height: auto; padding: 7px 10px 7px 8px; border: 0; border-radius: var(--r-row); font-weight: 400; text-align: left; }
 .row > :last-child { flex: 1; min-width: 0; }
+.access { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.access select { flex: none; width: 116px; height: 28px; padding: 0 8px; font-size: 13px; }
 .more { display: flex; flex-direction: column; gap: 10px; padding: 2px 10px 12px 52px; font-size: 12.5px; line-height: 18px; color: var(--dim); }
 .buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-left: -42px; }
 .agent > .error:not(:empty) { padding: 0 10px 10px; }
@@ -89,6 +94,10 @@ aside .small { margin: 0 10px; }
 .side-foot { margin-top: auto; }
 .side-foot .state { margin-left: auto; }
 .side-foot button { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; text-align: left; }
+#looks { display: flex; margin: 10px 8px 0; padding: 3px; border-radius: var(--r-button); background: var(--code); }
+.side-foot #looks button { flex: 1 1 auto; justify-content: center; height: 28px; padding: 0 6px; border-radius: var(--r-button); font-size: 12.5px; }
+.side-foot #looks [aria-pressed=true] { background: var(--sel); color: var(--ink); font-weight: 600; }
+.side-foot .error:not(:empty) { margin: 6px 10px 0; }
 #simulated { margin: 8px 10px 0; font-size: 12px; line-height: 16px; color: var(--faint); }
 
 /* the conversation */
@@ -193,6 +202,7 @@ main:has(#spacer:not([hidden])) #start { flex: 1 999 auto; }
 .strip .input { margin-top: 12px; }
 :is(.strip, .run) .input dd.main { margin-bottom: 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-panel); background: var(--code); font-size: 13.5px; line-height: 20px; }
 .how { margin-top: 4px; font-size: 12.5px; line-height: 18px; color: var(--faint); }
+.how strong { font-weight: 600; color: var(--ink); }
 :is(.redacted, .risk) { margin-top: 10px; padding: 8px 12px; border: 1px solid var(--waitline); border-radius: var(--r-panel); font-size: 13px; line-height: 18px; }
 .note { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; font-size: 13px; line-height: 18px; color: var(--dim); }
 .note input:not([type=radio]) { height: 38px; border-radius: var(--r-field); font-size: 14px; }
@@ -229,7 +239,9 @@ mark { padding: 0 2px; border-radius: var(--r-small); background: var(--bad); co
 .chip .face { --size: 20px; }
 :is(.chip, #programs label, #modes label, #what label) input { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 :is(.chip, #programs label, #modes label, #what label):has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-#send { margin-left: auto; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; }
+.until { margin-left: auto; }
+.until select { width: auto; max-width: 100%; height: 34px; padding: 0 8px; font-size: 13px; field-sizing: content; }
+#send { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; }
 #send .icon { width: 17px; height: 17px; stroke-width: 2.4; }
 #send:disabled { background: var(--sel); color: var(--dim); opacity: 1; }
 #composer .error:not(:empty) { margin: 8px 16px 0; }
@@ -266,12 +278,20 @@ dialog form > .error:empty { margin-top: -18px; }
 #programs label:has(:disabled) { opacity: .4; }
 #no-programs { margin-top: 6px; }
 dialog form > .tick { flex-direction: row; align-items: center; margin-top: -8px; }
-.tick input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+#new-agent { padding-bottom: 0; }
+#new-agent .ends { flex-wrap: wrap; position: sticky; bottom: 0; margin: 0 -22px; padding: 12px 22px 20px; background: var(--up); }  /* in a low window the form scrolls behind its buttons, and what went wrong stays in sight */
+#new-agent .error:not(:empty) { flex: 1 0 100%; }
+.pair { display: flex; gap: 12px; }
+.pair label { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 6px; }
+.pair .few { flex: 0 0 92px; }
+#brain .tick { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.tick input { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 :is(#modes, #what) { margin: 0 -8px; }
 :is(#modes, #what) legend { padding-left: 8px; }
 :is(#modes, #what) label { position: relative; display: grid; grid-template-columns: 1fr 16px; align-items: center; column-gap: 12px; margin-top: 2px; padding: 9px 12px 9px 8px; border-radius: var(--r-row); }
 :is(#modes, #what) label:hover { background: var(--hover); }
 :is(#modes, #what) label:has(:checked) { background: var(--sel); }
+#modes label:has(:disabled), #modes :disabled { background: none; color: var(--dim); cursor: default; }
 :is(#modes, #what) b { font-weight: 500; }
 :is(#modes, #what) span { grid-column: 1; font-size: 13px; line-height: 18px; color: var(--dim); }
 :is(#modes, #what) .icon { grid-area: 1 / 2 / span 2; stroke-width: 2.6; opacity: 0; }

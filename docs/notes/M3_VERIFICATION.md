@@ -10,14 +10,14 @@
 
 1. In the simulated UI at 1024×768, use **Add an agent** in the test harness room named `demo`. Select the authorized Codex `sim` account and strict mode. Enter `documentationintegrationreviewer` and add the agent. The form and hub both accept this 32-character name.
 2. Look at the left panel with its horizontal scroll position at zero. The name is cut off and “stopped” is out of view. The agent need not be running.
-3. Measure the elements in [the AC-13 test](tests/m3_ui.py#L902-L917). I ran that test method unchanged after adding the agent through the UI in a scratch subclass. At line 914, the list of overflowing elements was `['crew']`. The assertion expects `[]`.
+3. Measure the elements in [the AC-13 test](../../tests/m3_ui.py#L902-L917). I ran that test method unchanged after adding the agent through the UI in a scratch subclass. At line 914, the list of overflowing elements was `['crew']`. The assertion expects `[]`.
 
 | Element | Client width | Content width | Horizontal travel |
 |---|---:|---:|---:|
 | Document | 1024 px | 1024 px | 0 px |
 | Agents (`#crew`) | 231 px | 370 px | 139 px |
 
-The original case uses the one-letter name `c` and long message and command bodies. It passes. The measurement deliberately includes the panel as well as the document. At this viewport [the grid](agent_room/static/app.css#L147) gives the panel 232 px. [The heading](agent_room/static/app.css#L47-L54) has no way to break an uninterrupted name. I reproduced the overflow on both Chromium builds below.
+The original case uses the one-letter name `c` and long message and command bodies. It passes. The measurement deliberately includes the panel as well as the document. At this viewport [the grid](../../agent_room/static/app.css#L147) gives the panel 232 px. [The heading](../../agent_room/static/app.css#L47-L54) has no way to break an uninterrupted name. I reproduced the overflow on both Chromium builds below.
 
 A minimal reproduction from the repository root also failed at line 914. It seeds the same agent directly and runs the original test.
 
@@ -59,7 +59,7 @@ I checked [M3_PLAN.md at 9eb8885](https://github.com/smalllimez-oss/agent-room/b
 
 ## What the other port means for live use
 
-[The AC-2 fixture](tests/m3_ui.py#L240-L261) explicitly expects the cookie on the matching UI path and its absence on ordinary paths. The path is visible in browser history. Cookies have no port boundary. `HttpOnly` restricts script access, and `SameSite=Strict` does not separate these two ports. The [Origin check](agent_room/web.py#L93-L122) rejected the other page’s POST. Host and Origin supply no independent proof of human authority once a local program has the session cookie. I verified the fixture’s expectations without attempting to use a disclosed session.
+[The AC-2 fixture](../../tests/m3_ui.py#L240-L261) explicitly expects the cookie on the matching UI path and its absence on ordinary paths. The path is visible in browser history. Cookies have no port boundary. `HttpOnly` restricts script access, and `SameSite=Strict` does not separate these two ports. The [Origin check](../../agent_room/web.py#L93-L122) rejected the other page’s POST. Host and Origin supply no independent proof of human authority once a local program has the session cookie. I verified the fixture’s expectations without attempting to use a disclosed session.
 
 **Require independent proof before enabling live agents.** An unpredictable per-session secret in `sessionStorage`, validated by the hub in a custom header, would close the described cookie-only approval path under the stated history-and-navigation assumptions. It would leave the cookie disclosure itself in place. The storage origin includes the port, and the browser does not automatically attach that value to navigation.
 
@@ -67,11 +67,11 @@ I checked [M3_PLAN.md at 9eb8885](https://github.com/smalllimez-oss/agent-room/b
 - Require both values on every state-changing API request, including decisions, rules and token issuance. Keep the exact Origin and Host checks and restrict cross-origin access. Protect sensitive reads as well. Native `EventSource` cannot add a custom header, so account for that if protecting the change stream.
 - Preserve refresh and second-tab behavior deliberately. Storage is tab-scoped and a new sign-in must not strand an existing tab. Check missing, wrong and mismatched secrets, independent tabs, reload and invalidation after restart. Each new tab should use a trusted sign-in flow if it has no secret.
 
-This mitigates the stated case. It cannot isolate a browser from arbitrary code with the user's access to its profile, storage or running process. That remains a limit of [the §9 threat model](ARCHITECTURE.md#9-supervised-permissions).
+This mitigates the stated case. It cannot isolate a browser from arbitrary code with the user's access to its profile, storage or running process. That remains a limit of [the §9 threat model](../ARCHITECTURE.md#9-supervised-permissions).
 
 ## Baseline and scope of edits
 
-I compared every pre-existing path under `tests/` in every commit from the plan base `fb38e6d` to `c580552`. All 53 entries were identical at `fb38e6d` and `9eb8885`. Exactly one changed during M3, in `6f96f81`. [The closed-hub test](tests/remediation2_m1.py#L940-L966) added `interrupt_agent(a)` and `revoke_rule(1)` to the refused operations. Removing just those entries in an in-memory syntax tree comparison produced the original tree. Public-method equality and the `HubError` checks remain intact. The test passed.
+I compared every pre-existing path under `tests/` in every commit from the plan base `fb38e6d` to `c580552`. All 53 entries were identical at `fb38e6d` and `9eb8885`. Exactly one changed during M3, in `6f96f81`. [The closed-hub test](../../tests/remediation2_m1.py#L940-L966) added `interrupt_agent(a)` and `revoke_rule(1)` to the refused operations. Removing just those entries in an in-memory syntax tree comparison produced the original tree. Public-method equality and the `HubError` checks remain intact. The test passed.
 
 The three additions are `tests/m3_ui.py`, `tests/m3_demo.py` and `tests/m3_mutations.py`. Looking back one commit further to accepted M2 (`8bfb7bf`) also shows a comment-only edit to `tests/remediation_mutations.py` in `fb38e6d`. It predates M3. The adapter gate, fakes and fixtures are unchanged in M3.
 

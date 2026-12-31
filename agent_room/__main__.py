@@ -4,26 +4,41 @@
     python -m agent_room --live     the real Claude Code and Codex, for this one run (M5_PLAN.md, section 3)
     python -m agent_room doctor     whether they are ready for that
     python -m agent_room --app      for the Mac app (app/main.js): as without it, and the end of its input is the end of the app, so it quits
+    python -m agent_room --app --live   the same with the real programs, when the human has turned them on in the app's menu
 
 It keeps its data in AGENT_ROOM_HOME (default ~/.agent-room) and prints the address of the page.
 """
 import asyncio
 import os
 import signal
+import subprocess
 import sys
+import tempfile
 from contextlib import suppress
 from pathlib import Path
 
 from sse_starlette.sse import AppStatus
 
+from . import fence
 from .adapters import adapter_for
-from .doctor import ADMINISTRATOR, administrator, doctor
+from .doctor import ADMINISTRATOR, FOR_THE_APP, administrator, doctor, for_the_app
 from .hub import Hub, HubError
 from .server import serve
 
 
 def home():
     return Path(os.path.abspath(os.path.expanduser(os.environ.get("AGENT_ROOM_HOME") or "~/.agent-room")))
+
+
+def path():
+    """Where the human's own shell looks for programs. An app that is opened from Finder gets only the system's folders."""
+    with suppress(OSError, subprocess.TimeoutExpired), tempfile.TemporaryFile() as out:  # not a pipe: what its files leave running would hold it open
+        subprocess.run([os.environ.get("SHELL") or "/bin/sh", "-ilc", r'printf "\0%s\0" "$PATH"'], stdin=subprocess.DEVNULL,
+                       stdout=out, stderr=subprocess.DEVNULL, start_new_session=True, timeout=5)
+        out.seek(0)
+        if len(said := out.read().split(b"\0")) == 3 and said[1]:
+            return os.fsdecode(said[1])
+    return os.environ.get("PATH", os.defpath)
 
 
 def say(text):
@@ -34,6 +49,8 @@ def say(text):
 async def main(live=False, app=False):
     hub = Hub(home(), adapter_for, live)
     server, serving = await serve(hub)
+    if fence.MAC:
+        hub.try_wall()  # so that it is known what the human can choose
     quit_, loop = asyncio.Event(), asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):  # after serve(): instead of uvicorn's own handlers
         loop.add_signal_handler(sig, quit_.set)
@@ -49,7 +66,8 @@ async def main(live=False, app=False):
             if app:
                 quit_.set()
 
-    say("Agent Room. " + ("The real Claude Code and Codex are ON until you quit. They use your plan, and start when you press Start."
+    say("Agent Room. " + ("The real Claude Code and Codex are ON until you quit. They use the login that you have given them: with an API key every "
+                          "call costs money. They start when you press Start."
                           if live else "Only simulated agents can start. Live ones are off.") + "\n"
         "Enter prints another address. Ctrl-C stops every agent and quits.")
     address()
@@ -75,13 +93,20 @@ async def main(live=False, app=False):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["--live"], ["--app"], ["doctor"]):
+    args = sys.argv[1:]
+    if args not in ([], ["--live"], ["--app"], ["--app", "--live"], ["doctor"], *FOR_THE_APP):
         sys.exit("Usage: python -m agent_room [--live | doctor]")
-    if sys.argv[1:] == ["--live"] and administrator():
+    live, app = "--live" in args, "--app" in args
+    if live and administrator():
         sys.exit(ADMINISTRATOR)
     try:
-        if sys.argv[1:] == ["doctor"]:
+        if args == ["doctor"]:
             sys.exit(doctor(home()))
-        asyncio.run(main(live=sys.argv[1:] == ["--live"], app=sys.argv[1:] == ["--app"]))
+        if args in FOR_THE_APP:
+            sys.exit(print(for_the_app(home(), *args)))
+        # Without what begins in the folder that a program is in ("", ".", "node_modules/.bin"): that folder can be an agent's.
+        there = path() if app else os.environ.get("PATH", os.defpath)
+        os.environ["PATH"] = ":".join(filter(os.path.isabs, there.split(":"))) or os.defpath
+        asyncio.run(main(live, app))
     except HubError as e:
         sys.exit(str(e))

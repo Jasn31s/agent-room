@@ -1,271 +1,30 @@
-# agent-room
-Local multi-provider coding agent collaboration hub with native CLI adapters, MCP, shared messaging and supervised execution.
+<div align="center">
 
-- Design: [ARCHITECTURE.md](ARCHITECTURE.md)
-- Independent audit of milestone M1: [AUDIT_M1.md](AUDIT_M1.md)
-- What was corrected and how it was checked: [M1_REMEDIATION.md](M1_REMEDIATION.md)
-- Independent re-verification of that correction: [M1_REVERIFICATION.md](M1_REVERIFICATION.md)
-- The second correction: [M1_REMEDIATION_2.md](M1_REMEDIATION_2.md)
-- Independent re-verification of the second correction: [M1_REVERIFICATION_2.md](M1_REVERIFICATION_2.md)
-- The third correction: [M1_REMEDIATION_3.md](M1_REMEDIATION_3.md)
-- M1 follow-up (F1, F2): [M1_FOLLOWUP.md](M1_FOLLOWUP.md)
-- M2, the Claude Code, Codex and Antigravity adapters: [M2_PLAN.md](M2_PLAN.md), [M2_IMPLEMENTATION.md](M2_IMPLEMENTATION.md), [M2_REMEDIATION.md](M2_REMEDIATION.md), [M2_REMEDIATION_2.md](M2_REMEDIATION_2.md), [M2_REMEDIATION_3.md](M2_REMEDIATION_3.md), [M2_REMEDIATION_4.md](M2_REMEDIATION_4.md), [M2_REMEDIATION_4B.md](M2_REMEDIATION_4B.md), [M2_REMEDIATION_5.md](M2_REMEDIATION_5.md)
-- M3, the web UI: [M3_PLAN.md](M3_PLAN.md), [M3_IMPLEMENTATION.md](M3_IMPLEMENTATION.md), [M3_REMEDIATION.md](M3_REMEDIATION.md)
-- The redesign of the page: [REDESIGN_PLAN.md](REDESIGN_PLAN.md), [REDESIGN_REPORT.md](REDESIGN_REPORT.md), [screenshots](design/screenshots)
-- M4, worktrees and the verifier: [M4_PLAN.md](M4_PLAN.md), [M4_IMPLEMENTATION.md](M4_IMPLEMENTATION.md)
-- The M5 fixes, what the real programs need before a first chat: [M5_FIXES_PLAN.md](M5_FIXES_PLAN.md), [M5_FIXES_IMPLEMENTATION.md](M5_FIXES_IMPLEMENTATION.md)
-- M5, `doctor`, the switch for the real programs and the checklist for the Mac: [M5_PLAN.md](M5_PLAN.md)
-- Left for later, because V1 ships first: [AFTER_V1.md](AFTER_V1.md). What may come after V1: [V2_PLAN.md](V2_PLAN.md)
+# Agent Room
 
-**Status.** Milestone M1 (hub core, MCP endpoints, fake agents) is accepted at `1b4e33c` with the F1/F2
-follow-up (tag `m1-verified`). Milestone M2 adds the Claude Code, Codex and ACP (Antigravity) adapters,
-tested against simulated CLIs only, and is accepted at `8bfb7bf`. Milestone M3 adds the web UI, tested the same
-way. Milestone M4 gives each agent a git worktree of its own and lets the hub test a commit itself.
-The M5 fixes make the hub work with the real Claude Code and Codex, which has been tried offline.
-**The real programs are off unless you start Agent Room with `--live`.** Without it a
-profile's `binary_path` must be one of the simulated CLIs in `tests/fakes/`, and any other is refused
-before a process starts. `--live` has been tested with simulated programs only, and not on a Mac.
+A Mac app where Claude Code and Codex work on your project together. You decide what they may do.
 
-## Run it
+<a href="https://github.com/Jasn31s/agent-room/releases/latest/download/Agent-Room.dmg"><img src="docs/download.svg" alt="Download for Mac" height="56"></a>
 
-```bash
-uv run --locked python -m agent_room
-```
+For Macs with Apple silicon (M1 or newer)
 
-It keeps its data in `~/.agent-room` (or `AGENT_ROOM_HOME`) and prints the address of the page, which signs one
-tab in, once. Enter prints another address, for another tab or browser, and Ctrl-C stops every agent and quits. Like this, only
-simulated CLIs can start, and they follow a script. To see the page at work, run the demo and do what it prints:
+<img src="docs/room.webp" alt="A room with three agents. One of them asks to run a command, and waits for Allow or Deny." width="820">
 
-```bash
-uv run --locked python -m tests.m3_demo
-```
+</div>
 
-**As a Mac app,** without a terminal, on a Mac with Apple silicon. It is the same hub and page in a window of its own, on `~/.agent-room`, with
-the number of waiting requests on its icon in the Dock, and a notification when an agent needs you and the window is not in front. The real programs
-are off in it. Closing the window, or quitting, stops every agent, also those of the demo. A Codex Desktop session that you attached yourself
-goes on: end that in Codex.
+## Start
 
-1. Download the `.dmg`: on GitHub under Actions, Mac app, the newest run with a green tick, Artifacts. You have to be logged in to GitHub, which
-   keeps it for 90 days. Changes on `main` are not built by themselves: for a new one press Run workflow there, or build it yourself (below).
-2. Open it and drag Agent Room into Applications.
-3. Open Agent Room. macOS refuses, because no paid Apple account stands behind it. Press Done, then open System Settings, Privacy & Security,
-   scroll down and press Open Anyway. The warning comes back once more: this time open the app, and enter your Mac password. That is
-   needed once for each new version.
-4. Allow the notifications when it asks. If you missed that: System Settings, Notifications, Agent Room.
+1. Open the download and drag **Agent Room** into **Applications**.
+2. Open Agent Room. macOS stops it the first time. Press **Done**, then go to **System Settings → Privacy & Security** and press **Open Anyway**.
+   It asks once more: open it, and enter your Mac password.
+3. In the menu, choose **File → Open Demo Room**. The agents there are simulated, so it's free and needs no account.
 
-The window that opens can't start an agent yet, whatever its page says about accounts, because the real programs are off. To see it at
-work, choose Open Demo Room in the File menu.
+The real Claude Code and Codex are off until you [turn them on](docs/GUIDE.md#the-real-claude-code-and-codex). They need a standard Mac account, not an
+administrator's. Nobody has tried a real login from the app yet.
 
-A room's setup and tests find only macOS's own programs in the app, and those can be older than yours. For others begin each of the two commands with
-their folder, written out from the first `/`, for example `export PATH=/opt/homebrew/bin:$PATH; npm test`.
+## More
 
-To build it yourself, on a Mac with `uv` 0.11.21 or newer and Node 22, in a folder that iCloud does not sync, or macOS may refuse to sign it:
-
-```bash
-app/pack.sh && cd app && npm ci && npm run dmg
-```
-
-**With the real Claude Code and Codex,** on a Mac with Apple silicon, in a standard account of its own (M5_PLAN.md, section 4).
-First ask `doctor` what is missing. It prints the commands that install both programs and log them in, and it uses nothing of your plan:
-
-```bash
-uv run --locked python -m agent_room doctor
-```
-
-Then switch them on, for this one run:
-
-```bash
-uv run --locked python -m agent_room --live
-```
-
-On the page, add an account for each program under Accounts and approve it. Leave the CLI program and the settings directory empty: then
-it is what `doctor` has checked. "Failed to start (NotTheAcceptedProgram)" means that `doctor` has something to say.
-
-**Databases.** Agent Room has not been deployed, and V1 has one schema and no migrations. The hub
-creates its database in an empty directory and opens only a database with exactly that schema. A
-database written by an earlier revision of this repository, M3's included, is refused with an error
-that says so, and is left as it was: nothing is migrated, scrubbed or deleted. To go on, move the
-old directory aside or point `AGENT_ROOM_HOME` at a new one (ARCHITECTURE §7).
-
-## What a room changes for your own setup
-
-This counts with `--live`.
-
-**If your own Claude or Codex settings already allow something, an agent does it without asking you,** in every room, also in
-`read-only`. Three settings of Claude's do that in a way that is easy to miss. With `autoMemoryDirectory` it writes notes for later
-chats into that folder. With `disableAllHooks` a helper that you defined with `isolation: worktree` makes a worktree in the project.
-And `additionalDirectories` opens those folders for writing in `workspace`.
-
-**What does not work in a room.** Nothing of it is deleted:
-
-- The project's own settings do not count, neither what they allow nor what they forbid. So an agent can read a file even if the
-  project forbids that.
-- For Claude, the project's skills, commands and helpers do not work.
-- `CLAUDE.md` and `AGENTS.md` are not loaded by themselves. The hub tells the agent to read them.
-- For Claude, tool servers that you added with a plain `claude mcp add` do not work, because that adds them for one project only. Add
-  them again for the account that you use in the room: `CLAUDE_CONFIG_DIR=<its settings directory> claude mcp add --scope user …`.
-- Claude keeps no notes for later chats and does nothing in the background. Codex has no helpers and no ChatGPT connectors, and it
-  searches only OpenAI's own copy of the web.
-- `@file` in your message is only text.
-
-Claude asks before every web address and, in `workspace`, before every commit.
-
-**Stop and Interrupt also end the commands that the agent has started,** a test server too. If one may still be running, the page says
-which one, and that stays in the room. Some they can miss, and then the page says nothing. End those yourself:
-
-- A program in the background that works outside the agent's folder, for example after `cd /tmp && server &`.
-- What another program runs for the command: a Docker container, a service of the system, an app opened with `open`, or a window of a
-  `tmux` that was already there.
-- In a room without git, and after Interrupt with Codex, also some that ran without asking you (ARCHITECTURE, section 3).
-
-**Both can read your other files without asking,** also keys and passwords in them: Codex always, Claude in `workspace`. What they read
-goes to OpenAI or Anthropic.
-
-**A project can still start a program** in two ways that we know of:
-
-- Through its `.git` folder. Do not open a project that somebody sent you together with that folder.
-- Through a tool server of yours that starts with `npx` or `python -m`. Even a cloned project can put its own program in its place. For
-  one with `npx`, write `npx --prefix <a folder of yours> -y <name>`. For one with `python -m`, add `PYTHONSAFEPATH=1` to its `env`
-  (Python 3.11 or newer).
-
-Make a room on one project, not on a folder that holds several. In `workspace` an agent could change the branches of each of them.
-
-## Tests
-
-No vendor CLI, account or network access is needed, except for the last two commands, which work on Linux only. Run each from the
-repository root.
-
-```bash
-uv run --locked python -m unittest discover -s tests -t .
-```
-
-```bash
-uv run --locked python -m unittest -v tests.audit_m1
-```
-
-```bash
-uv run --locked python -m unittest -v tests.remediation_m1
-```
-
-```bash
-uv run --locked python -m unittest -v tests.reverification_m1
-```
-
-```bash
-uv run --locked python -m unittest -v tests.remediation2_m1
-```
-
-```bash
-uv run --locked python -m unittest -v tests.audit_m1_round2
-```
-
-```bash
-uv run --locked python -m unittest -v tests.remediation3_m1
-```
-
-```bash
-uv run --locked python -m unittest -v tests.remediation4_m1
-```
-
-```bash
-uv run --locked python -m unittest -v tests.m2_gate
-```
-
-```bash
-uv run --locked python -m unittest -v tests.m2_process
-```
-
-```bash
-uv run --locked python -m unittest -v tests.m2_contract
-```
-
-```bash
-uv run --locked python -m unittest -v tests.m2_e2e
-```
-
-```bash
-uv run --locked --group ui python -m unittest -v tests.m3_ui
-```
-
-```bash
-uv run --locked python -m unittest -v tests.m4_verify
-```
-
-```bash
-uv run --locked --group ui python -m unittest -v tests.m4_ui
-```
-
-```bash
-uv run --locked python -m unittest -v tests.m5_fixes
-```
-
-```bash
-uv run --locked --group ui python -m unittest -v tests.m5_live
-```
-
-```bash
-uv run --locked --group ui python -m unittest -v tests.mac_app
-```
-
-```bash
-uv run --locked python -m tests.superseded
-```
-
-```bash
-uv run --locked python -m tests.audit_mutations
-```
-
-```bash
-uv run --locked python -m tests.remediation_mutations
-```
-
-```bash
-uv run --locked --group ui python -m tests.m3_mutations
-```
-
-```bash
-uv run --locked --group ui python -m tests.m4_mutations
-```
-
-```bash
-uv run --locked python -m tests.m5_mutations
-```
-
-```bash
-uv run --locked python -m tests.real_programs fetch ~/real-programs
-```
-
-```bash
-uv run --locked python -m tests.real_programs ~/real-programs
-```
-
-The first is the baseline suite. The second, fourth and sixth are the independent auditor's suites,
-kept exactly as they were written. The third, fifth and seventh cover what the three corrections
-changed beyond those. The eighth covers F1 of the functional verification (M1_FOLLOWUP.md). The
-four M2 suites cover the live-connection gate, the CLI process and JSON-RPC client, each adapter
-against its simulated CLI, and the hub end to end with simulated Claude and Codex (M2_IMPLEMENTATION.md).
-`tests.m3_ui`, `tests.m4_ui`, `tests.m5_live` and `tests.mac_app` drive the page in a headless Chromium. They are the only suites that need the `ui` group, and
-Playwright's browser once: `uv run --locked --group ui playwright install chromium`.
-`tests.m4_verify` and `tests.m4_ui` need `git`, and use only repositories that they make in temporary folders.
-
-Ten of the auditor's tests build a database of an experimental schema and expect it to be upgraded.
-V1 now refuses such a database, so those ten cannot pass: `tests.reverification_m1` reports 2 errors
-and `tests.audit_m1_round2` reports 8, by design. `tests.superseded` names each of the ten with the
-test that replaces it, runs the three independent suites, and exits 0 only if exactly those ten do
-not pass.
-
-`tests.mac_app` tests the hub as the Mac app starts it. The app's window it tests only where the app's parts are: its first lines say how to get them.
-
-`tests.m5_fixes` has a test for each row of M5_FIXES_PLAN.md. `tests.m5_live` tests `doctor` and `--live`, with simulated programs in the
-place of the real ones.
-
-The five commands that end in `_mutations` change one fragment of the source in memory at a time and report which suite
-notices. `tests.remediation_mutations` runs every case against the thirteen M1 and M2 suites, which takes
-several hours; name cases to run some of them (`python -m tests.remediation_mutations G1a G1b`).
-`tests.m3_mutations` runs M3's 16 cases, `tests.m4_mutations` M4's 487 and `tests.m5_mutations` 293 for the M5 fixes (`MUTATION_JOBS=4` runs
-four suites at a time).
-
-`tests.real_programs` is the only test that starts the real Claude Code and Codex. Its first command downloads both with `npm` (about
-300 MB) and starts neither. The second needs `git`, `bwrap` (bubblewrap) and `socat`. It plays each row of the plan with them, with the
-correction and without it, in a space that has no network and none of this computer's logins, with made-up ones and a stand-in for
-their models. It refuses to run where it cannot make that space.
+- [Guide](docs/GUIDE.md): everything the app does, and what to watch out for
+- [Architecture](docs/ARCHITECTURE.md): how it works inside
+- [Tests](docs/TESTS.md): how to run them
+- [Notes](docs/notes): the plans, audits and reports of each step

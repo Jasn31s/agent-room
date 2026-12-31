@@ -868,7 +868,9 @@ class Fixes(M2Case):
                         ["Bash", "boxed", "done"], ["Bash", "boxed", "not done"], ["Bash", "asks", "deny", "not done"]])
                     self.assertEqual((mains(), (plain / ".git").exists()), (was, False))
                     self.assertEqual(self.settings(agent_id)["sandbox"], {
-                        "enabled": True, "autoAllowBashIfSandboxed": True, "filesystem": {"disabled": False, "denyWrite": [str(folder)]}})
+                        "enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
+                        "filesystem": {"disabled": False, "denyWrite": [str(folder)]},
+                        "credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}]}})
 
     async def test_a7_claude_writes_no_notes(self):
         odd = self.outside / "[work] a*b?! e\N{COMBINING ACUTE ACCENT}\\ "  # a rule is a pattern, and these mean something in it
@@ -926,6 +928,35 @@ class Fixes(M2Case):
                 await self.ends(agent_id)
                 self.assertTrue((self.here(agent_id) / "README.md").exists())
                 self.assertEqual(self.settings(agent_id)["sandbox"], {"autoAllowBashIfSandboxed": False})
+
+    async def test_a11_no_sandbox_no_command_and_no_connectors(self):
+        for mode in MODES:
+            agent_id = self.chat("claude", mode)
+            await self.begins(agent_id)
+            self.assertEqual((self.settings(agent_id)["sandbox"].get("failIfUnavailable"), self.settings(agent_id).get("disableClaudeAiConnectors")),
+                             (True if mode == "workspace" else None, True))
+
+    async def test_a12_a_command_has_no_key_and_a_commit_starts_no_hook(self):
+        put(self.outside, {"hooks/pre-commit": f"#!/bin/sh\n{self.mark('hook')}\n"})
+        (self.outside / "hooks/pre-commit").chmod(0o755)
+        sh(f"git config core.hooksPath {self.outside}/hooks", self.project)
+        for provider in ("claude", "codex"):
+            agent_id = self.chat(provider, "workspace")
+            await self.begins(agent_id, *turn(provider))
+            env = (await self.goes(agent_id))["env"]
+            subprocess.run(["git", *"-c user.name=t -c user.email=t@t commit -q --allow-empty -m x".split()], cwd=self.here(agent_id), env=env, check=True)
+            self.assertEqual(self.started(), [], provider)
+            kept_out = self.settings(agent_id)["sandbox"].get("credentials") if provider == "claude" else self.opening(agent_id)["config"].get("shell_environment_policy")
+            self.assertEqual(kept_out, {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}]} if provider == "claude" else {"exclude": ["AGENT_ROOM_TOKEN"]})
+
+    async def test_a12_no_auto_where_a_folder_is_called_like_a_pattern(self):
+        for n, sign in enumerate("*?[]"):
+            (folder := self.outside / f"a{sign}b").mkdir()
+            room = self.hub.create_room(f"odd-{n}", str(folder))
+            agent_id = self.chat("claude", "workspace", room=room)
+            self.script(agent_id, *turn("claude"))
+            self.assertIn("one of the signs * ? [ ] in its path", await self.refused(agent_id))
+            await self.begins(self.chat("claude", "strict", room=room))
 
     # ---- C: a chat that runs keeps running, and ends when it should --------------------------------
 
@@ -1387,6 +1418,28 @@ class Fixes(M2Case):
                 self.assertEqual(self.state(agent_id), "stopped" if button == "Stop" else "idle")
                 go.touch()
                 await self.comes(late.exists, True)  # and so it was
+
+    async def test_c8_a_stop_during_an_interrupt_names_it_too(self):
+        real, late = os.kill, self.outside / "late"
+
+        def kill(number, sig):
+            if sig in (signal.SIGSTOP, signal.SIGKILL):
+                raise PermissionError(1, "not yours")
+            real(number, sig)
+
+        away = self.away(late, "(__import__('time').sleep(1), 1)")
+        agent_id = await self.with_commands("codex", "Interrupt", f"cd {self.outside}; {away} >/dev/null 2>&1")
+        await until(Path(f"{late}-begun").exists)
+        await asyncio.sleep(1.5)  # its parent is gone, and nothing shows any more whose it is
+        with mock.patch("os.kill", kill), mock.patch.object(Child, "ENDS", 1.5):
+            first = asyncio.create_task(self.press(agent_id, "Interrupt"))
+            await asyncio.sleep(0.7)
+            said = await self.press(agent_id, "Stop")
+            await first
+        self.assertRegex(said or "", r"may still be running on this computer: .*\(process [0-9]+\)\.$")
+        self.assertEqual(self.warnings()[-1:], [said])
+        (self.outside / "go").touch()
+        await self.comes(late.exists, True)
 
     async def test_c8_the_hub_cannot_look(self):
         """Not at all, or not while the program lived that could have shown what it had started."""

@@ -25,6 +25,30 @@ ROOM_INSTRUCTIONS = (
     "with claim, why, evidence, assumptions and ask. If your folder has a CLAUDE.md or an AGENTS.md, read it "
     "before you start: it holds the project's rules."
 )
+LEAD = (
+    " You lead this room. When the work splits into parts that can be done side by side, add agents with the tool add_agents of the "
+    "MCP server `room` (mcp__room__add_agents), as many as the parts need and no more. Give each its own part with send_message, say "
+    "what it has to hand back, and look at that yourself before you tell the human that the work is done."
+)
+TURBO = (
+    " The human does not want to be asked about single steps. Decide yourself, take the careful way where there are several, and go on until "
+    "the work is done and checked. Without the human's word in this room do not spend money, publish or send anything, use a login or an "
+    "administrator's rights, or delete what you did not make: say at the end what you left out for that reason."
+)
+BOX = (
+    " You have no tools of your own for files, commands or the web. You work with the tool run of the MCP server `room` (mcp__room__run) alone: it "
+    "runs a shell command in your copy of the project and gives you what it printed. Read files with it, and write them, for example with a here "
+    "document or a short script. The copy is a git repository of its own, on a branch of yours, in a sandbox: a command there cannot reach the "
+    "internet, the human's other files or their logins. It can start servers of its own, which end with it. Dependencies you install with packages "
+    "set to true: that command reaches npm and PyPI and nothing else, most tools get only versions there that are some days old, and nothing can open a "
+    "port in it. So only install in it, and build and test in the next one. Begin by looking around: "
+    "`git log --oneline | head; ls`, and the CLAUDE.md or AGENTS.md there. Commit what you finish: the human, and the room's tests, get only what "
+    "is committed. The copies of the others with Turbo in this room are beside yours, and you can read them: `git fetch ../their-name HEAD`."
+)
+
+
+def instructions(choice):
+    return ROOM_INSTRUCTIONS + (LEAD if choice.get("lead") else "") + (TURBO if choice.get("turbo") else "") + (BOX if "box" in choice else "")
 
 
 def _caller(hub: Hub, ctx: Context):
@@ -76,6 +100,23 @@ def build_app(hub: Hub):
         with _answering("request_verification"):
             a = _caller(hub, ctx)
             return await hub.verify(a["room_id"], ref, a["id"])
+
+    @room.tool()
+    async def add_agents(name: str, ctx: Context, count: int = 1) -> dict:
+        """Only for an agent that the human made the lead of this room: add agents like yourself, with the same model, thinking level and
+        permissions. With a count above 1 they are called name-1, name-2 and so on. They start by themselves; what you send them with
+        send_message waits until then. Returns their names."""
+        with _answering("add_agents"):
+            return {"added": hub.add_agents(_caller(hub, ctx)["id"], name, count)}
+
+    @room.tool(structured_output=False)
+    async def run(command: str, ctx: Context, packages: bool = False) -> str:
+        """Only for an agent with Turbo that works in Agent Room's sandbox: run a shell command in your copy of the project. Returns the end of what
+        it printed, and its exit status if that is not 0. It has no internet. With packages it reaches npm and PyPI, but nothing can open a port or
+        reach a local server then: only install with it, and build and test in the next command. It gets no input, ends after 10 minutes, and what it
+        leaves running ends with it."""
+        with _answering("run"):
+            return await hub.run_command(_caller(hub, ctx)["id"], command, packages)
 
     gate = MCPServer("gate")
 

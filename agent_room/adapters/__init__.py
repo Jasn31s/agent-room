@@ -72,11 +72,15 @@ def command(binary, live) -> list:
     return [binary] if live else [sys.executable, binary]
 
 
+# A commit that the human allows leaves the sandbox, and an agent may have written the hook that git would then start.
+NO_HOOKS = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": os.devnull}
+
+
 def child_env(provider, run, config_dir, token, live=False) -> dict:
     """The whole environment of a CLI process: nothing is inherited but PATH (M2_PLAN.md, live-connection gate), or what is in real_env()."""
     if live:
-        return {**real_env(provider, config_dir), "AGENT_ROOM_TOKEN": token}
-    env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(run / "home"), "AGENT_ROOM_TOKEN": token}
+        return {**real_env(provider, config_dir), **NO_HOOKS, "AGENT_ROOM_TOKEN": token}
+    env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(run / "home"), **NO_HOOKS, "AGENT_ROOM_TOKEN": token}
     if CONFIG_VARS[provider]:
         env[CONFIG_VARS[provider]] = config_dir or str(run / "config")
     return env
@@ -101,11 +105,16 @@ def adapter_for(hub, agent):
         scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
     cwd = hub._workdir(agent)  # by its path: at a first start the worktree is made only after this
     project, repository = hub._project(agent["room_id"])
-    if repository:
+    if boxed := hub._boxed(agent):  # not in its copy: these programs run git where they are, and there git does what the agent has written
+        cwd, repository = Path(os.path.realpath(run)) / "empty", False
+        cwd.mkdir(mode=0o700, exist_ok=True)
+    if repository or boxed:
         cwd = Exact(cwd)
     module, name = CLASSES[agent["provider"]]
     adapter = getattr(importlib.import_module(f"{__name__}.{module}"), name)
     more = {"repository": project if repository else None} if name == "ClaudeAdapter" else {}
+    if name != "AcpAdapter":
+        more["choice"] = hub.choices.get(agent["id"], {})
     if live:
         more["live"] = True
     return adapter(binary=binary, run=run, config_dir=config_dir, cwd=cwd, **more)
