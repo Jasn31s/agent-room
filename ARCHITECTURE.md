@@ -1428,7 +1428,8 @@ and one test that starts the real Claude Code and Codex, offline and with made-u
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |
 | `tests.remediation_mutations` | one mutation per correction and per M2 rule, against the thirteen M1 and M2 suites |
 | `tests.m3_mutations`, `tests.m4_mutations`, `tests.m5_mutations` | the rules of M3, of M4 and of the M5 fixes, against their own suites |
-| `tests.real_programs` | the M5 fixes with the real Claude Code and Codex, each with its correction and without it. Linux only, in a space without a network |
+| `tests.fence_mutations` | what the hub does for the sandbox, one part taken away at a time, against `tests.fence` |
+| `tests.real_programs` | the M5 fixes and an agent with Turbo, with the real Claude Code and Codex, each with its correction and without it. Linux only, in a space without a network |
 
 Ten independent tests build a database of an experimental schema and expect it to be upgraded.
 Since V1 refuses such a database (§7) they cannot pass, and the auditor's files are not edited.
@@ -1462,12 +1463,14 @@ What runs in it is code that an agent wrote or chose, and nobody has looked at i
 rules that deny everything they do not name (`fence.sb`, `fence.py`). In them a program
 
 - changes the folders that were made for this command, and no other. It reads those, the system and the tools on this Mac (Homebrew, Xcode's command
-  line tools, `~/.nvm` and the like), but not the logins that some of them keep there. It can't read the rest of the home folder, the other place where macOS shows the same disk
-  (`/System/Volumes/Data`), or the hub's home. The rules name real paths, and a link that an earlier command left in the place of a folder is not followed;
+  line tools, `~/.nvm` and the like), but not the logins that some of them keep there. It can't read the rest of the home folder, the other place
+  where macOS shows the same disk (`/System/Volumes/Data`), or the hub's home. The rules name real paths, and a link that an earlier command left in
+  the place of a folder is not followed;
 - has one of three networks. **Tests** and an agent's commands can start servers and reach them, but no server that listened on this Mac already when
   the command began, no internet and no names. **Setup** and an agent's installs reach one port, the gate: a proxy that the
   hub opens for this command, which connects to port 443 of the package stores in `STORES` and to nothing else. Many sites can lie at the address of
-  a store, so it also reads the name that each connection asks for, and lets none through that names another or hides it. What only reads has none. A run that the human or an agent without Turbo asked for may use the servers on this Mac, a database for example, but not the hub;
+  a store, so it also reads the name that each connection asks for, and lets none through that names another or hides it. What only reads has none. A run that the
+  human or an agent without Turbo asked for may use the servers on this Mac, a database for example, but not the hub;
 - can't see, signal or debug the programs outside, can't use the keychain, and can't ask macOS to start something. For the last the launcher gives up its
   way to all of macOS's services before it starts the command, because launchd starts its jobs outside every sandbox.
 
