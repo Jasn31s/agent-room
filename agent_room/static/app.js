@@ -180,12 +180,10 @@ function button(label, run, props = {}) {
   const el = h("button", { type: "button", ...props }, label);
   el.onclick = async (event) => {
     if (el.busy) return;
-    const here = document.activeElement === el;
     el.busy = el.disabled = true;
     try { await run(el, event); } finally {
       el.busy = false;
       el.disabled = Boolean(el.off);
-      if (here && document.activeElement === document.body) el.focus({ preventScroll: true });  // the browser took it away with `disabled`
     }
   };
   return el;
@@ -346,7 +344,10 @@ function makeAgent(a) {
   const buttons = a.kind === "attached"
     ? { issue: on("issue_attach_token", "New token", showToken), revoke: on("revoke_attach_token", "Revoke token") }
     : { start: on("start_agent", "Start"), interrupt: on("interrupt_agent", "Interrupt"), stop: on("stop_agent", "Stop"),
-        bring: on("bring_back", "Bring its work back", ({ branch }) => put($("news"), `The work of ${a.name} is on the branch ${branch} now.`)),
+        bring: on("bring_back", "Bring its work back", ({ branch }) => {
+          put($("news"), `The work of ${a.name} is on the branch ${branch} now.`);
+          if (document.activeElement === document.body) setTimeout(() => buttons.bring.focus({ preventScroll: true }));  // it was off, and that took the keyboard away
+        }),
         confirm: on("confirm_stopped", "Confirm it exited") };
   const row = h("button", { type: "button", className: "row", onclick: () => { opened = opened === a.id ? null : a.id; renderAgents(); } },
     face(a.seat), h("span", {}, h("span", { className: "top" }, h("span", {}, a.name), h("span", { className: "state" })), h("span", { className: "second" }, h("span", { className: "on" }, PROVIDER[a.provider]), " ", h("span", { className: "doing" }))));
