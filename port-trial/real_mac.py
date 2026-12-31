@@ -57,7 +57,7 @@ async def main():
         own = there / "own"
         __import__("shutil").copytree(w.own[name], own, symlinks=True, ignore_dangling_symlinks=True, ignore=lambda *_: ["tmp", "ipc"])
         port = w.models.rpartition(":")[2]
-        env = {"PATH": os.environ["PATH"], "HOME": str(there), "TMPDIR": str(there / "tmp"), "CLAUDE_CONFIG_DIR": str(own), "CODEX_HOME": str(own), **fence.who()}
+        env = {"PATH": os.environ["PATH"], "HOME": str(there), "TMPDIR": str(there / "tmp"), "CLAUDE_CONFIG_DIR": str(own), "CODEX_HOME": str(own), **fence.who(there / "tmp")}
         rules = fence.rules((there,), f'(allow network-outbound (remote ip "localhost:{port}"))\n', (*fence.tools(w.hub.home), rp.MADE))
         code, tail = await verify._execute([*fence.wall(rp.MADE / f"{name}.sb", rules), "/bin/sh", "-c", line], env, there / "work", 60)
         print(f"{name}: exit status {code}\n{tail.kept.decode(errors='replace')[-1500:]}", flush=True)
