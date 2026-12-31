@@ -44,8 +44,10 @@ own 'async def main():
     refused = set()
     async with fence.gate(refused) as port:
         print(port, file=open(a[0], "w"))
-        while not await fence.asyncio.sleep(1): print(*refused, file=open(a[1], "w"))
-fence.asyncio.run(main())' "$S/gate" "$LOG.gate" & GATE=$!; disown
+        while fence.os.path.exists(a[0]):  # until that file goes
+            print(*refused, file=open(a[1], "w"))
+            await fence.asyncio.sleep(1)
+fence.asyncio.run(main())' "$S/gate" "$LOG.gate" & disown
 soon '[ -s "$S/gate" ]'; G=$(cat "$S/gate")
 rules "$W/setup.sb" packages "$G" "$P" "$T"
 BEFORE=("${E[@]}")
@@ -92,7 +94,7 @@ def test_a_server_answers():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     assert urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{server.port}").read() == b"hi"
 PYTHON
-kill "$GATE"; E=("${BEFORE[@]}"); mkdir -p py && mv test_flask.py py/
+rm "$S/gate"; E=("${BEFORE[@]}"); mkdir -p py && mv test_flask.py py/
 offline() {
   row "OFFLINE, after setup ($1)" "inside worked?"
   work "Express with supertest" 'cd site && node --test express.test.js' 60
