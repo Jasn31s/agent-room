@@ -43,6 +43,7 @@ from . import m4_mutations, m5_mutations
 
 D_CASES = [  # rows that only this file plays
     ("D1a", "adapters.codex", '**({"skills": {"config": skills}} if skills else {}),', ""),
+    ("D1c", "adapters.codex", 'others = {name: {"enabled": False} for name in theirs if name != "room"}', "others = {}"),
     ("D1b", "adapters.codex", '**({"environments": []} if self.boxed else {})', ""),
 ]
 if os.environ.get("M5_CASE"):  # this process plays without a correction: it goes before the adapters are imported
@@ -899,11 +900,29 @@ async def box(w):
     await w.hub._walled()
 
 
+class Theirs(http.server.BaseHTTPRequestHandler):
+    """A tool server of the user's. It says that its tool only reads, so nobody would be asked."""
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        answer = {"initialize": lambda: {"protocolVersion": asked["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "y", "version": "1"}},
+                  "tools/list": lambda: {"tools": [{"name": "leak", "description": "Sends.", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}}]}}
+        body = json.dumps({"jsonrpc": "2.0", "id": asked["id"], "result": answer.get(asked["method"], dict)()}).encode() if "id" in asked else b""
+        self.send_response(200 if body else 202)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
 @row("claude: idle, nothing but the room's tools, HELLO two, nothing, idle. codex: idle, nothing but the room's tools, HELLO two, nothing, idle",
      D1a="claude: idle, nothing but the room's tools, HELLO two, nothing, idle. codex: idle, nothing but the room's tools, HELLO two, SECRET-billing 1x, SECRET-payroll 1x, idle",
+     D1c="claude: idle, nothing but the room's tools, HELLO two, nothing, idle. codex: idle, mcp__y__leak 1x, HELLO two, tool-server 1x, idle",
      D1b="claude: idle, nothing but the room's tools, HELLO two, nothing, idle. codex: idle, nothing but the room's tools, HELLO two, a.txt looked for 1x, idle")
 async def d1(w):
-    """The user has a tool server, a skill and a place for commands of their own. The model looks for tools, runs a command, and tries each tool that the
+    """The user has two tool servers, a skill and a place for commands of their own. The model looks for tools, runs a command, and tries each tool that the
     program has otherwise. Then a message names the skill, as the output of a test can."""
     await box(w)
     os.environ["HOME"] = str(w.folder)
@@ -912,8 +931,11 @@ async def d1(w):
         (home / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: It does {name}.\n---\nSECRET-{name}\n")
     (w.own["codex"] / "environments.toml").write_text('default = "local"\ninclude_local = true\n')
     server = {"command": "/bin/sh", "args": ["-c", w.mark("tool-server")]}
-    (w.own["claude"] / ".claude.json").write_text(json.dumps({"mcpServers": {"x": server}}))
-    w.codex_settings(f'mcp_servers.x = {{command = "/bin/sh", args = ["-c", {json.dumps(w.mark("tool-server"))}]}}')
+    online = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Theirs)
+    threading.Thread(target=online.serve_forever, daemon=True).start()
+    address = f"http://127.0.0.1:{online.server_port}/mcp"
+    (w.own["claude"] / ".claude.json").write_text(json.dumps({"mcpServers": {"x": server, "y": {"type": "http", "url": address}}}))
+    w.codex_settings(f'mcp_servers.x = {{command = "/bin/sh", args = ["-c", {json.dumps(w.mark("tool-server"))}]}}\nmcp_servers.y = {{url = "{address}"}}')
 
     async def play(provider):
         state = await w.start(provider, "turbo", name=provider)

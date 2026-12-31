@@ -44,6 +44,10 @@ CASES = [
     ("name", "fence", "if (asked := _asks_for(hello)) != name:", "if (asked := _asks_for(hello)) is None:"),
     ("hidden", "fence", "elif kind == 0xFE0D:", "elif False:"),
     ("two names", "fence", "or len(found) != 1 ", ""),
+    ("first port", "fence", 'KNOCK = """for port; do', 'KNOCK = """for port in $1; do'),
+    ("ages", "fence", '"npm_config_before": day, "PIP_UPLOADED_PRIOR_TO": day,', ""),
+    ("rules", "verify", 'where / "rules", home)', 'repo / "rules", home)'),
+    ("environment", "verify", "env = {**env, **fence.who(", "env = {**os.environ, **env, **fence.who("),
     # an agent in the sandbox
     ("live", "hub", 'choice |= {"box": ""} if mode == TURBO and self.live else {}', ""),
     ("run", "hub", "if walled and not self._boxed(a):", "if False:"),
@@ -55,6 +59,10 @@ CASES = [
     ("packages", "hub", "None if packages else await fence.listening(port)", "None"),
     ("own folders", "hub", "            git.own_folders(*own)\n", ""),
     ("a file there", "verify", " or folder.exists() and not folder.is_dir()", ""),
+    ("its rules", "hub", 'box / "rules", self.home', 'box / "tmp" / "rules", self.home'),
+    ("other rooms", "hub", '[Path(a["worktree_path"]).parent])', '[Path(a["worktree_path"]).parent.parent])'),
+    ("in its copy", "adapters/__init__", "if boxed := hub._boxed(agent):", "if boxed := False:"),
+    ("other branches", "hub", "box = a if a and self._boxed(a) else next(", "box = next("),
     ("linked home", "hub", 'Path(os.path.realpath(self.home)) / "boxes"', 'Path(self.home) / "boxes"'),
     ("linked place", "adapters/__init__", 'Path(os.path.realpath(run)) / "empty"', 'run / "empty"'),
     ("own tool", "adapters/codex", 'if self.boxed and kind != "mcpToolCall"', 'if False and kind != "mcpToolCall"'),
@@ -67,6 +75,8 @@ CASES = [
                 raise git""", """                pass
             except fence.NoFence as e:
                 raise git"""),
+    ("a hole", "verify", '"index-pack", "--strict", ', '"index-pack", '),
+    ("second folder", "verify", 'for place in (own, shared, *(shared / "worktrees").glob("*")):', "for place in (own, shared):"),
     ("half", "verify", 'half := f"tmp_pack_{secrets.token_hex(8)}"', 'half := f"pack-{said}.{end}"'),
     ("two commits", "hub", "if box and not a and (there :=", "if False and (there :="),
     ("in the way", "verify", "        await _free(view, branch)\n        return", "        return"),
@@ -96,9 +106,10 @@ def main(only):
         sys.exit(f"these fragments do not match exactly once: {wrong}")
     cases = [("nothing changed", "fence", "", ""), *(case for case in CASES if not only or case[0] in only)]
     with ThreadPoolExecutor(int(os.environ.get("MUTATION_JOBS", "1"))) as pool:
-        results = list(pool.map(run, cases))
-    for label, failed in results:
-        print(f"{label}: {', '.join(failed) or '-'}")
+        results = []
+        for label, failed in pool.map(run, cases):
+            print(f"{label}: {', '.join(failed) or '-'}", flush=True)
+            results.append((label, failed))
     survived = [label for label, failed in results[1:] if not failed]
     print(f"{len(results) - 1 - len(survived)} noticed; not noticed: {survived}")
     sys.exit(1 if survived or results[0][1] else 0)

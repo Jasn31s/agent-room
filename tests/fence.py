@@ -8,9 +8,11 @@ import os
 import re
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -18,7 +20,7 @@ import httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
-from agent_room import fence, hub as hub_module, verify
+from agent_room import adapters, fence, hub as hub_module, verify
 from agent_room.adapters.codex import CodexAdapter
 from agent_room.hub import DB_NAME, Hub, HubError
 
@@ -86,6 +88,18 @@ class Rules(unittest.TestCase):
             text = fence.rules((home / "repo",), "", (home / "repo",))
         self.assertIn(f'(subpath "{home}/repo")', text)
         self.assertNotIn("private\"", text[len(fence.RULES.read_text()):])
+
+
+    def test_each_port_is_knocked_at(self):
+        with tempfile.TemporaryDirectory() as home:
+            nc = Path(home, "nc")  # nc -zv -G 2 HOST PORT
+            nc.write_text('#!/bin/sh\n[ $5 = 8765 ] && [ $4 = ::1 ] && echo "succeeded!" || { echo "Operation not permitted"; exit 1; }\n')
+            nc.chmod(0o755)
+            knock = fence.KNOCK.replace("/usr/bin/nc", str(nc))
+            self.assertNotEqual(knock, fence.KNOCK)
+            for ports, code, says in ((("5432", "1"), 0, ""), (("5432", "8765"), 1, "port 8765 of this Mac is not closed: succeeded!\n")):
+                done = subprocess.run(["/bin/sh", "-c", knock, "sh", *ports], capture_output=True, text=True)
+                self.assertEqual((done.returncode, done.stdout), (code, says))
 
 
 class Gate(unittest.IsolatedAsyncioTestCase):
@@ -172,12 +186,12 @@ class StandIn(Runs):
 
     def wall(self, *words, holds=None):
         """`holds`: what the look at the wall finds."""
-        self.looks, self.texts = [], []
+        self.looks, self.texts, self.files = [], [], []
 
         async def look(home):
             self.looks.append(home)
             return holds
-        for name, value in (("MAC", True), ("holds", look), ("KNOCK", "exit 0"), ("wall", lambda file, text: (self.texts.append(text), [*words])[1])):
+        for name, value in (("MAC", True), ("holds", look), ("KNOCK", "exit 0"), ("wall", lambda file, text: (self.texts.append(text), self.files.append(str(file)), [*words])[2])):
             patch = mock.patch.object(fence, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -199,7 +213,14 @@ class StandIn(Runs):
         self.assertNotIn('network-bind (local ip', setup)
         self.assertIn(f'(deny network-outbound (remote ip "localhost:{hub}")', tests)
         self.assertNotIn(f"localhost:{gate}", tests)
-        await self.ran()
+        with mock.patch.dict(os.environ, ANTHROPIC_API_KEY="secret"):
+            run = await self.ran("env | cut -d= -f1 | sort; echo $npm_config_before $PIP_UPLOADED_PRIOR_TO $UV_EXCLUDE_NEWER $npm_config_minimum_release_age $pnpm_config_minimum_release_age "
+                                 "$YARN_NPM_MINIMAL_AGE_GATE", "env | cut -d= -f1 | sort | tr '\\n' ' '")
+        *setup, ages, tests = run["output_tail"].splitlines()
+        day = f"{datetime.now(UTC) - timedelta(days=3):%Y-%m-%d}T00:00:00Z"
+        self.assertEqual(ages, f"{day} {day} {day} 4320 4320 4320")
+        self.assertEqual(sorted(set(tests.split()) - {"PWD", "SHLVL", "_", "OLDPWD"}), sorted(["HOME", "LANG", "LOGNAME", "PATH", "TMPDIR", "USER", "WALLED", "xcrun_db"]))
+        self.assertNotIn("ANTHROPIC_API_KEY", setup)
         self.assertEqual(self.looks, [self.hub.home])  # it is looked at once
 
     async def test_without_it_nothing_runs_and_the_human_reads_why(self):
@@ -340,8 +361,13 @@ class Boxed(Runs):
         self.assertEqual(said, f"yes {home}/home {home}/tmp []\none\n{self.worktree(agent)}\n")
         for closed in (int(self.hub.base_url.rpartition(":")[2]), 5432):
             self.assertIn(f'"localhost:{closed}"', self.texts[-1])
-        write = [line for line in self.texts[-1].splitlines() if "file-write*" in line and "subpath" in line]
-        self.assertEqual([line.split('"')[1] for line in write], [os.path.realpath(f) for f in (self.worktree(agent), home / "home", home / "tmp")])
+        write = [line.split('"')[1] for line in self.texts[-1].splitlines() if "file-write*" in line and "subpath" in line]
+        self.assertEqual(write, [os.path.realpath(f) for f in (self.worktree(agent), home / "home", home / "tmp")])
+        self.assertEqual([folder for folder in write if Path(os.path.realpath(self.files[-1])).is_relative_to(folder)], [])  # it cannot change its own rules
+        read, room = [line.split('"')[1] for line in self.texts[-1].splitlines() if line.startswith("(allow file-read* ") and '(subpath "' in line], Path(write[0]).parent
+        self.assertEqual([folder for folder in read if room.is_relative_to(folder)], [str(room)])  # the folders of this room's agents, and of no other
+        with mock.patch.dict(os.environ, ANTHROPIC_API_KEY="secret"):
+            self.assertNotIn("secret", await self.hub.run_command(agent, "env"))
         self.assertRegex(await self.hub.run_command(agent, "echo $HTTPS_PROXY", True), r"^http://127\.0\.0\.1:\d+\n$")
         self.assertNotIn("5432", self.texts[-1])
         self.assertEqual(await self.hub.run_command(agent, "false"), "\n(Exit status 1.)")
@@ -396,6 +422,15 @@ class Boxed(Runs):
         await self.hub.start_agent(agent)
         return agent
 
+    async def test_its_program_starts_in_an_empty_folder(self):
+        """Claude Code and Codex run git where they are, and in its copy git does what the agent has written."""
+        for provider in ("claude", "codex"):
+            agent = await self.boxed(provider, provider=provider)
+            with mock.patch.object(adapters, "real", lambda provider, path: "/bin/true"):
+                adapter = adapters.adapter_for(self.hub, self.hub.agent(agent))
+            self.assertEqual((str(adapter.cwd), type(adapter.cwd)), (f"{os.path.realpath(self.hub.home)}/run/{agent}/empty", adapters.Exact))
+            self.assertEqual(os.listdir(adapter.cwd), [])
+
     async def test_codex_is_stopped_if_it_has_a_tool_of_its_own_after_all(self):
         """Its settings switch each of them off, and it does not say which it has."""
         for boxed, kind, status, stops in ((True, "commandExecution", "failed", 1), (True, "webSearch", None, 1), (True, "fileChange", "declined", 0), (True, "mcpToolCall", "completed", 0),
@@ -437,8 +472,10 @@ class Boxed(Runs):
         await self.hub.run_command(agent, "git reset -q --hard ORIG_HEAD || git reset -q --hard HEAD@{1}; echo 4 > d.txt; git -c core.hooksPath= add d.txt; git -c core.hooksPath= commit -qm four")
         self.sh("git checkout -q room/code/t")
         await self.refused("is checked out", self.hub.bring_back(agent))
+        self.sh(f"git checkout -q main; git worktree add -q {self.outside}/second room/code/t")
+        await self.refused("is checked out", self.hub.bring_back(agent))
         self.assertEqual(self.refs(), before)
-        self.sh("git checkout -q main")
+        self.sh(f"git worktree remove {self.outside}/second")
         await self.hub.bring_back(agent)
         self.assertEqual(self.sh("git log --format=%s -1 room/code/t"), "four")
         self.assertEqual(list((self.hub.home / "new").iterdir()), [])
@@ -521,6 +558,15 @@ class Boxed(Runs):
                     await self.hub.bring_back(agent)
         self.assertEqual((objects(), self.refs().count("room/")), (before, 0))
 
+    async def test_a_history_with_a_hole_stays_in_the_copy(self):
+        """The project's git would trip over it, also when nobody asks for that branch."""
+        self.commit("echo 2 > a.txt")
+        agent = await self.boxed()
+        await self.hub.run_command(agent, "echo two > b.txt; git add .; git commit -qm two; echo 3 > b.txt; git commit -qam three; git rev-parse HEAD > .git/shallow")
+        await self.refused("", self.hub.bring_back(agent))
+        self.assertNotIn("room/", self.refs())
+        self.assertEqual(self.sh("git fsck --strict 2>&1; git gc -q 2>&1"), "")
+
     async def test_its_commits_can_be_tested(self):
         agent = await self.boxed()
         self.hub.set_commands(self.room, "cat b.txt")
@@ -532,6 +578,9 @@ class Boxed(Runs):
         self.assertEqual((run["state"], run["output_tail"]), ("passed", "two\n"))
         self.assertNotIn('"localhost:5432"', self.texts[-1])
         self.assertNotIn("room/", self.refs())  # nothing has come back
+        self.sh(f"git checkout -q -b other; echo private > b.txt; git add .; {GIT} commit -qm other; git checkout -q main")
+        for name in ("other", "refs/heads/other", self.sh("git rev-parse other")):  # it reads what a run prints, and has only its own copy
+            await self.refused("that is no commit", self.hub.verify(self.room, name, agent))
 
     async def test_stopping_and_interrupting_end_its_command(self):
         async def long_turn(fake, text):
