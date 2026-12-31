@@ -97,6 +97,15 @@ elif what == "own":  # a server of its own, and a request to it
         with socket.create_connection((a[1], s.getsockname()[1]), 5) as c:
             s.accept()[0].sendall(b"hello")
             assert c.recv(9) == b"hello"
+elif what == "pipe":  # the same with a file for an address
+    if os.path.lexists(a[0]):
+        os.unlink(a[0])
+    with socket.socket(socket.AF_UNIX) as s, socket.socket(socket.AF_UNIX) as c:
+        s.bind(a[0])
+        s.listen()
+        c.connect(a[0])
+        s.accept()[0].sendall(b"hello")
+        assert c.recv(9) == b"hello"
 elif what == "serve":  # for whoever comes, until it is ended
     with open(a[1], "w") as f:
         f.write(str(os.getpid()))

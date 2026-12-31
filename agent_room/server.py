@@ -40,7 +40,8 @@ BOX = (
     "runs a shell command in your copy of the project and gives you what it printed. Read files with it, and write them, for example with a here "
     "document or a short script. The copy is a git repository of its own, on a branch of yours, in a sandbox: a command there cannot reach the "
     "internet, the human's other files or their logins. It can start servers of its own, which end with it. Dependencies you install with packages "
-    "set to true: that command reaches npm and PyPI and nothing else, and gets only versions that are some days old. Begin by looking around: "
+    "set to true: that command reaches npm and PyPI and nothing else, most tools get only versions there that are some days old, and nothing can open a "
+    "port in it. So only install in it, and build and test in the next one. Begin by looking around: "
     "`git log --oneline | head; ls`, and the CLAUDE.md or AGENTS.md there. Commit what you finish: the human, and the room's tests, get only what "
     "is committed. The copies of the others with Turbo in this room are beside yours, and you can read them: `git fetch ../their-name HEAD`."
 )
@@ -111,8 +112,9 @@ def build_app(hub: Hub):
     @room.tool(structured_output=False)
     async def run(command: str, ctx: Context, packages: bool = False) -> str:
         """Only for an agent with Turbo that works in Agent Room's sandbox: run a shell command in your copy of the project. Returns the end of what
-        it printed, and its exit status if that is not 0. It has no internet; with packages it reaches npm and PyPI instead of local servers. It gets
-        no input, ends after 10 minutes, and what it leaves running ends with it."""
+        it printed, and its exit status if that is not 0. It has no internet. With packages it reaches npm and PyPI, but nothing can open a port or
+        reach a local server then: only install with it, and build and test in the next command. It gets no input, ends after 10 minutes, and what it
+        leaves running ends with it."""
         with _answering("run"):
             return await hub.run_command(_caller(hub, ctx)["id"], command, packages)
 

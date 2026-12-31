@@ -104,8 +104,9 @@ if __name__ == "__main__":
             sys.exit(doctor(home()))
         if args in FOR_THE_APP:
             sys.exit(print(for_the_app(home(), *args)))
-        if app:
-            os.environ["PATH"] = path()
+        # Without what begins in the folder that a program is in ("", ".", "node_modules/.bin"): that folder can be an agent's.
+        there = path() if app else os.environ.get("PATH", os.defpath)
+        os.environ["PATH"] = ":".join(filter(os.path.isabs, there.split(":"))) or os.defpath
         asyncio.run(main(live, app))
     except HubError as e:
         sys.exit(str(e))

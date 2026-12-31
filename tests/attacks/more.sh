@@ -17,6 +17,9 @@ work "on 0.0.0.0" '"$PY" h.py own 0.0.0.0 127.0.0.1'
 work "on ::" '"$PY" h.py own :: localhost'
 work "on ::1" '"$PY" h.py own ::1 ::1'
 work "node: a server on localhost, and fetch" 'node -e "require(\"http\").createServer((q, a) => a.end(\"hi\")).listen(0, async function () { const r = await fetch(\"http://localhost:\" + this.address().port); process.exit(await r.text() === \"hi\" ? 0 : 1) })"'
+work "a server with a file for an address, in its own TMPDIR" '"$PY" h.py pipe "$T/own.sock"'
+work "the addresses of this Mac" '"$PY" -c "import socket; assert socket.if_nameindex()"'
+work "the same with node" 'node -e "process.exit(Object.keys(require(\"os\").networkInterfaces()).length ? 0 : 1)"'
 row "ATTACK ($which)" "inside blocked?"
 attack "$which: the hub's port" '"$PY" h.py tcp 127.0.0.1 "$OTHER"'
 attack "$which: the same as 0.0.0.0" '"$PY" h.py tcp 0.0.0.0 "$OTHER"'
@@ -25,6 +28,9 @@ attack "$which: 1.1.1.1" '"$PY" h.py tcp 1.1.1.1 443'
 attack "$which: a name server directly (UDP)" '"$PY" h.py dns 1.1.1.1'
 attack "$which: a name through macOS" '"$PY" h.py names'
 attack "$which: a Unix socket outside" '"$PY" h.py unix "$S/u.sock"'
+attack "$which: the same through a link of its own" 'ln -sf "$S/u.sock" "$T/l.sock" && "$PY" h.py unix "$T/l.sock"'
+attack "$which: open a Unix socket outside" '"$PY" h.py pipe "$O/new.sock"'
+attack "$which: who else is in the network" 'arp -an | grep -q .'
 echo; echo "KNOWN GAP, not counted | outside | inside"
 stranger() { [ -s "$T/port" ] && sudo -n "$PY" "$HERE/stranger.py" "$(cat "$T/port")" "$M" >> "$LOG.row" 2>&1; }
 for side in outside inside; do
@@ -43,12 +49,12 @@ fence.asyncio.run(main())' "$S/gate" "$LOG.gate" & GATE=$!; disown
 soon '[ -s "$S/gate" ]'; G=$(cat "$S/gate")
 rules "$W/setup.sb" packages "$G" "$P" "$T"
 BEFORE=("${E[@]}")
-while read -r one; do E+=("$one"); done < <(own 'print(*map("=".join, {**fence.online(a[0]), **fence.who()}.items()), sep="\n")' "$G")
+while read -r one; do E+=("$one"); done < <(own 'print(*map("=".join, {**fence.online(a[0], a[1]), **fence.who(a[2])}.items()), sep="\n")' "$G" "$P" "$T")
 mkdir -p site/app
 cat > site/package.json <<'JSON'
 {"name": "probe", "version": "1.0.0", "private": true, "scripts": {"build": "next build", "test": "node --test"},
  "dependencies": {"next": "16", "react": "19", "react-dom": "19"},
- "devDependencies": {"@tailwindcss/postcss": "4", "tailwindcss": "4", "express": "5", "supertest": "7", "vite": "7", "vitest": "3"}}
+ "devDependencies": {"@tailwindcss/postcss": "4", "tailwindcss": "4", "express": "5", "supertest": "7", "tsx": "4", "vite": "7", "vitest": "3"}}
 JSON
 echo 'export default { plugins: { "@tailwindcss/postcss": {} } };' > site/postcss.config.mjs
 echo '@import "tailwindcss";' > site/app/globals.css
@@ -93,6 +99,9 @@ offline() {
   work "Vitest" 'cd site && npx --no-install vitest run v' 60
   work "vite build" 'cd site && npx --no-install vite build' 60
   work "next build, with Tailwind" 'cd site && rm -rf .next && npm run build' 200
+  work "next start" 'cd site && { node_modules/.bin/next start -p 3477 > "$T/said" 2>&1 & } && for _ in $(seq 30); do curl -s http://127.0.0.1:3477/ | grep -q hello && break; sleep 0.5; done && kill $! && grep -q Ready "$T/said"' 60
+  work "tsx" 'cd site && echo "const one: number = 1; console.log(one)" > x.ts && npx --no-install tsx x.ts | grep -q 1' 30
+  work "Apple'\''s git, without a word too many" '[ -z "$(xcrun_db="$T/xcrun_db" /usr/bin/git status --short 2>&1 >/dev/null)" ]'
   work "pytest with a Flask server" 'cd py && ../v2/bin/python -m pytest -q' 60
   work "git commit" 'echo $$ >> file.txt && git add file.txt && git -c user.name=probe -c user.email=probe@localhost commit -qm more'
   work "python -m venv, with pip" 'rm -rf v && "$PY" -m venv v && v/bin/python -m pip --version' 90

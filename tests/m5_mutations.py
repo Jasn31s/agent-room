@@ -29,7 +29,7 @@ UNASKED = '*(f"Edit(/{_literal(here)}/**/.claude/{name})" for name in UNASKED), 
 WORKSPACE = 'if mode == "workspace":\n        s["sandbox"]'
 BRIEFING = '"--append-system-prompt", instructions(self.choice)]'
 OFFERED = '"--tools", tools(mode, "box" in self.choice),'
-WEB = '"web_search": "disabled" if boxed else "cached",'
+WEB = '"web_search": "disabled" if self.boxed else "cached",'
 CHECK = 'if message.get("permissionMode") != REPORTED[PERMISSION_MODE[self.mode]]:'
 STATE = 'message.get("state") in ("queued", "started")'
 RUNNING = 'await self.emit({"type": "state", "state": "running"})'

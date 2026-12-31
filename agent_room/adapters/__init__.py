@@ -106,7 +106,7 @@ def adapter_for(hub, agent):
     cwd = hub._workdir(agent)  # by its path: at a first start the worktree is made only after this
     project, repository = hub._project(agent["room_id"])
     if boxed := hub._boxed(agent):  # not in its copy: these programs run git where they are, and there git does what the agent has written
-        cwd, repository = run / "empty", False
+        cwd, repository = Path(os.path.realpath(run)) / "empty", False
         cwd.mkdir(mode=0o700, exist_ok=True)
     if repository or boxed:
         cwd = Exact(cwd)

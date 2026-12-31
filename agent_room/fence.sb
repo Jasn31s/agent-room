@@ -31,15 +31,20 @@
   (subpath "/Library/Apple")
   (subpath "/Library/Developer")
   (subpath "/Library/Frameworks")
+  (subpath "/Library/Java")
   (regex #"^/Applications/Xcode[^/]*\.app(/|$)")
   (literal "/Library/Preferences/com.apple.dt.Xcode.plist") ; whether you have agreed to Xcode's licence
   (subpath "/opt/homebrew"))
-;; The whole disk is there a second time below /System, and Homebrew's servers keep their data below var.
+;; The whole disk is there a second time below /System. Homebrew's servers keep their data below var, and their logins and keys below etc.
 (deny file-read* file-test-existence
   (subpath "/System/Volumes/Data")
   (subpath "/opt/homebrew/var")
   (subpath "/usr/local/var")
+  (subpath "/opt/homebrew/etc")
+  (subpath "/usr/local/etc")
   (literal "/bin/launchctl"))
+(allow file-read* file-test-existence
+  (regex #"^/(opt/homebrew|usr/local)/etc/(gitconfig|ca-certificates|openssl(@[0-9.]+)?/(cert\.pem|certs|openssl\.cnf))(/|$)"))
 (allow file-read-metadata file-test-existence
   (literal "/etc")
   (literal "/tmp")
@@ -95,5 +100,6 @@
   (sysctl-name "kern.willshutdown")
   (sysctl-name "security.mac.lockdown_mode_state")
   (sysctl-name "sysctl.proc_cputype")
-  (sysctl-name "vm.loadavg"))
+  (sysctl-name "vm.loadavg")
+  (sysctl-name-prefix "net.routetable.0.0.3.")) ; the addresses of this Mac, which many servers print. Not its neighbours'
 (allow sysctl-write (sysctl-name "kern.grade_cputype") (sysctl-name "kern.tcsm_enable"))

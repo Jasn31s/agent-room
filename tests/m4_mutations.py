@@ -27,7 +27,7 @@ from . import m3_mutations, remediation_mutations as catalogue
 SUITE_TIMEOUT = 600  # seconds; unmutated, m4_verify takes about 105 alone, and m4_ui about 60
 JS = "static/app.js"
 # Fragments that several cases change.
-CHECKOUT = 'await _git("checkout", "--quiet", "--detach", sha, cwd=repo, limit=left())'
+CHECKOUT = 'await _git("checkout", "--quiet", "--detach", sha, cwd=repo, limit=left(), **theirs)'
 LOOK_UP = 'sha = await (self._head(box, ref if a and not own else "HEAD") if box else self._head(a) if own else git.commit(self.home, project, ref))'
 RUN_ENV = 'env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8",\n'
 GIT_ENV = 'env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": os.path.expanduser("~"), "LC_ALL"'
@@ -49,7 +49,7 @@ ASK = 'allowed, reason = await self.request_permission(a["id"], "verify", call, 
 SAID_NO = 'if not allowed:\n                return "denied", reason'
 STALE = 'if stale:\n                    return "denied", stale'
 COMMANDS = 'call["setup_command"], call["test_command"]'
-RUN = f'return await git.run(self.home, project, call["commit"], {COMMANDS}, VERIFY_TIMEOUT, closed)'
+RUN = f'return await git.run(self.home, project, call["commit"], {COMMANDS}, VERIFY_TIMEOUT, port, alone)'
 CANCELS = "            run.stopped = CANCELLED\n            run.task.cancel()"
 DELETES = "\n    delete(path)\n"
 WRITABLE = "if mode & 0o700 != 0o700:"
@@ -162,7 +162,7 @@ CASES = [
      'await _git("-c", f"core.hooksPath={shared}/hooks", f"--git-dir={view}", f"--work-tree={tree}", "checkout", "--quiet", base, "--", ".", cwd=tree,'),
     ("A5aa", "verify", CHECKOUT, CHECKOUT.replace("_git(", '_git("-c", f"include.path={_git_dirs(project)[1]}/config", "-c", "core.attributesFile=/dev/null", ', 1)),
     ("A5ab", "verify", CHECKOUT, CHECKOUT.replace("_git(", '_git("-c", f"include.path={_git_dirs(project)[1]}/config", "-c", "core.fsmonitor=false", ', 1)),
-    ("A5ac", "hub", "git.commit(self.home, project, ref)", 'git.commit(self.home, a["worktree_path"] if a else project, ref)'),
+    ("A5ac", "hub", "own else git.commit(self.home, project, ref)", 'own else git.commit(self.home, a["worktree_path"] if a else project, ref)'),
     ("A5ad", "hub", 'git.run(self.home, project, call["commit"]',
      'git.run(self.home, a["worktree_path"] if a else project, (a and await git.commit(self.home, a["worktree_path"], "HEAD")) or call["commit"]'),
     ("A5ae", "verify", '_execute(["/bin/sh", "-c", line], env, repo, left())', '_execute(["/bin/sh", "-c", line], {**os.environ, **env} if step == "setup" else env, repo, left())'),
@@ -177,14 +177,14 @@ CASES = [
     ("A5ak", "verify", CHECKOUT, CHECKOUT + '; await _git("config", "include.path", f"{_git_dirs(project)[1]}/config", cwd=repo, limit=left())'),
     ("A5al", "hub", LOOK_UP, "a or " + PLAIN_GIT % "project" + "\n            " + LOOK_UP),
     ("A5am", "verify", "return await _commit(_view(home, project), _checked_out(", "return await _commit(_git_dirs(project)[1], _checked_out("),
-    ("A5an", "verify", 'if line.strip():\n                if closed:', """await _git("config", *(("remote.origin.url", str(_view(home, project))) if step == "setup" else
+    ("A5an", "verify", 'if line.strip():\n                if port:', """await _git("config", *(("remote.origin.url", str(_view(home, project))) if step == "setup" else
                                   ("--unset", "remote.origin.url")), cwd=repo, limit=left())
-            if line.strip():\n                if closed:"""),
+            if line.strip():\n                if port:"""),
     ("A5ao", "verify", "base = await _commit(view, _checked_out(own))", 'base = await _commit(view, _checked_out(Path(os.environ.get("GIT_DIR", own))))'),
     ("A5ap", "verify", '_checked_out(_git_dirs(project)[1] / "worktrees" / _entry(branch))',
      '_checked_out(Path(os.environ.get("GIT_DIR") or _git_dirs(project)[1] / "worktrees" / _entry(branch)))'),
     ("A5aq", "verify", GIT_ENV, 'env = {**{k: v for k, v in os.environ.items() if not re.search("^GIT_|SECRET|TOKEN|KEY|PASS", k)}, "LC_ALL"'),
-    ("A5ar", "verify", '"-c", "core.splitIndex=false")', '"-c", "core.splitIndex=false", "-c", "core.attributesFile=/dev/null")'),
+    ("A5ar", "verify", '"-c", "core.splitIndex=false",', '"-c", "core.splitIndex=false", "-c", "core.attributesFile=/dev/null",'),
     ("A5as", "verify", GIT_ENV, GIT_ENV.replace('os.environ.get("PATH", os.defpath)', "os.defpath")),
     ("A5at", "hub", LOOK_UP, "a and not own and " + PLAIN_GIT % 'a["worktree_path"]' + "\n            " + LOOK_UP),
     ("A5au", "hub", RUN, 'a and await git._git("status", "--porcelain", cwd=a["worktree_path"], check=False)\n            ' + RUN),
@@ -268,7 +268,7 @@ CASES = [
     ("A5ch", "hub", RUN, RUN.replace("return ", "ended = ") + """
             await git._git("update-ref", f"refs/verified/{ended.state}", call["commit"], cwd=project)
             return ended"""),
-    ("A5ci", "verify", ', "-c", "core.splitIndex=false")', ")"),
+    ("A5ci", "verify", ', "-c", "core.splitIndex=false",', ","),
     ("A5cj", "verify", BASE, BASE.replace("own", "shared")),
     ("A5ck", "verify", "name = _checked_out(_git_dirs(project)[0])", "name = _checked_out(_git_dirs(project)[1])"),
     # AC-6 to AC-8: requests and approvals
@@ -382,7 +382,7 @@ CASES = [
     ("A7be", "hub", STILL_OPEN, STILL_OPEN.replace("{UNFINISHED}", "{UNFINISHED} AND created_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{VERIFY_TIMEOUT} seconds')")),
     ("A7bf", "hub", STILL_OPEN, STILL_OPEN.replace("self.db.execute", "(last := self.db.execute").replace("SELECT 1", "SELECT id").replace("fetchone():", "fetchone()) and not self._runs[last[0]].stopped:")),
     ("A7bg", "hub", STILL_OPEN, STILL_OPEN.replace("=? AND state", "=? AND command=? AND state").replace("(agent_id,)", "(agent_id, tests)")),
-    ("A7bh", "hub", "git.commit(self.home, project, ref))\n        except (git.GitError, OSError) as e:", "git.commit(self.home, project, ref))\n        except git.GitError as e:"),
+    ("A7bh", "hub", 'the one that you mean")\n        except (git.GitError, OSError) as e:', 'the one that you mean")\n        except git.GitError as e:'),
     ("A7bi", "hub", 'if not tests.strip():\n            raise HubError("the human has not set a test command for this room")', """while not tests.strip():
             await asyncio.sleep(0.2)
             setup, tests = self.db.execute("SELECT setup_command, test_command FROM rooms WHERE id=?", (room_id,)).fetchone()"""),
@@ -574,8 +574,12 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A9bx", "verify", "        os.close(held)\n", ""),
     ("A9by", "verify", """await _git("init", "--quiet", str(repo), cwd=where, limit=left())
             await _git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(_view(home, project)), sha, cwd=repo, limit=left())
+            # A filter of the user's own does what it is told in files that the commit can bring. Not where the commit is to stay in.
+            theirs = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"} if port else {}
             await _git("checkout", "--quiet",""", """await _git("init", "--quiet", f"--separate-git-dir={_view(home, project)}-copy", str(repo), cwd=where, limit=left())
             await _git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(_view(home, project)), sha, cwd=repo, limit=left())
+            # A filter of the user's own does what it is told in files that the commit can bring. Not where the commit is to stay in.
+            theirs = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"} if port else {}
             await _git("checkout", "--quiet", "--force","""),
     ("A9bz", "hub", RUN, """seen = self.db.execute("SELECT * FROM test_runs WHERE commit_sha=? AND setup_command=? AND command=? AND state='failed'",
                                    (call["commit"], call["setup_command"], call["test_command"])).fetchone()
@@ -628,7 +632,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     # AC-11 to AC-19: how a run ends
     ("A11a", "verify", "code = await process.wait()  #",  # it waits for the output to end; the hub lets go of its own end first
      "code = await process.wait(); os.dup2(stdin, stdout); await asyncio.wait([tail.closed], timeout=6)  #"),
-    ("A11b", "verify", '( (trap "" HUP; exec >/dev/null 2>&1; cat <&3; trap "kill -KILL 0" EXIT; {KILLER} $$) & ); exec', '(trap "" HUP; exec >/dev/null 2>&1; cat <&3; trap "kill -KILL 0" EXIT; {KILLER} $$) & exec'),
+    ("A11b", "verify", '( (cd /; trap "" HUP; exec >/dev/null 2>&1; cat <&3; trap "kill -KILL 0" EXIT; {KILLER} $$) & ); exec', '(cd /; trap "" HUP; exec >/dev/null 2>&1; cat <&3; trap "kill -KILL 0" EXIT; {KILLER} $$) & exec'),
     ("A11c", "verify", "await asyncio.to_thread(session.kill_all, spawning.result().pid)", "pass"),
     ("A11d", "session", "for _ in range(100):", "for _ in range(1):"),
     ("A12a", "verify", "                if code != 0:", '                if code != 0 and (code is None or step == "tests"):'),
@@ -807,7 +811,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
                 self.pending.pop(other).set_result((allow, reason))"""),
     ("A16", "hub", "            run.stopped = CANCELLED\n            run.task.cancel()", "            run.stopped = CANCELLED"),
     ("A17", "hub", """result, ending, run.told = None, ("interrupted", "the hub was shut down"), False""", """result, ending = None, ("cancelled", None)"""),
-    ("A18a", "verify", '( (trap "" HUP; exec >/dev/null 2>&1; cat <&3; trap "kill -KILL 0" EXIT; {KILLER} $$) & ); ', ""),
+    ("A18a", "verify", '( (cd /; trap "" HUP; exec >/dev/null 2>&1; cat <&3; trap "kill -KILL 0" EXIT; {KILLER} $$) & ); ', ""),
     ("A18b", "hub", "            self._settle_runs()\n            git.tidy(self.home)", "            git.tidy(self.home)"),
     ("A18c", "hub", """if told:
                 self._write("INSERT INTO deliveries""", """told = row["requested_by_agent_id"]
@@ -863,9 +867,9 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A22bk", JS, "  if (el.dataset.run === r.state) return;", ""),
     ("A22y", JS, 'const run = m.kind === "test" &&', "const run = false &&"),
     ("A22z", JS, "function verdict({ state: is, reason, exit_code: code }) {\n", 'function verdict({ state: is, reason, exit_code: code, output_tail: says }) {\n  if (/: passed/.test(says)) is = "passed";\n'),
-    ("A22aa", JS, 'reason === "setup" ? ["Setup failed", "bad", `exit status ${code}, so the tests did not run`] : ["Tests failed", "bad", `exit status ${code}`]', '["Tests failed", "bad", `exit status ${code}`]'),
-    ("A22ab", JS, ': ["Tests failed", "bad", `exit status ${code}`]', ': ["Tests failed", "bad"]'),
-    ("A22ac", JS, '"Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[reason]', '"Tests timed out", "bad"'),
+    ("A22aa", JS, 'step === "setup" ? ["Setup failed", "bad", `exit status ${code}, so the tests did not run${out}`] : ["Tests failed", "bad", `exit status ${code}${out}`]', '["Tests failed", "bad", `exit status ${code}`]'),
+    ("A22ab", JS, ': ["Tests failed", "bad", `exit status ${code}${out}`]', ': ["Tests failed", "bad"]'),
+    ("A22ac", JS, '"Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[step] + out', '"Tests timed out", "bad"'),
     ("A22ad", JS, '["Tests could not run", "bad", reason]', '["Tests failed", "bad", reason]'),
     ("A22ae", JS, 'reason === "denied by the human" ? "denied by you" : reason', "reason"),
     ("A22be", JS, ': reason === "remembered rule" ? "denied by a remembered rule" : reason]', ": reason]"),

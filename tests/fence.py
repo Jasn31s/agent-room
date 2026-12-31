@@ -7,6 +7,7 @@ import contextlib
 import os
 import re
 import socket
+import ssl
 import sys
 import tempfile
 import unittest
@@ -18,10 +19,19 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
 from agent_room import fence, hub as hub_module, verify
+from agent_room.adapters.codex import CodexAdapter
 from agent_room.hub import DB_NAME, Hub, HubError
 
 from .m4_verify import GIT, Repository, running
 from .util import ServerCase, until
+
+
+def hello(name):
+    """What a program says first when it wants to talk to this server in secret."""
+    there, here = ssl.MemoryBIO(), ssl.MemoryBIO()
+    with contextlib.suppress(ssl.SSLWantReadError):
+        ssl._create_unverified_context().wrap_bio(there, here, server_hostname=name).do_handshake()
+    return here.read()
 
 
 class Rules(unittest.TestCase):
@@ -34,7 +44,7 @@ class Rules(unittest.TestCase):
     def test_which_tools_can_be_read(self):
         with tempfile.TemporaryDirectory() as home:
             home = Path(os.path.realpath(home))
-            for folder in (".nvm/versions/node/v1/bin", ".local/bin", ".local/share/x", ".pyenv", ".cargo/bin", "mine/bin", 'odd"one', ".agent-room/bin"):
+            for folder in (".nvm/versions/node/v1/bin", ".local/bin", ".local/lib", ".local/share/x", ".pyenv", ".cargo/bin", "mine/bin", 'odd"one', ".agent-room/bin"):
                 (home / folder).mkdir(parents=True)
             node, python = home / ".nvm/versions/node/v1/bin/node", home / ".local/bin/python3"
             for tool in (node, python):
@@ -44,9 +54,28 @@ class Rules(unittest.TestCase):
             with mock.patch.dict(os.environ, HOME=str(home), PATH=f"{path}:/usr/bin:relative:/"):
                 found = [str(p.relative_to(home)) for p in fence.tools(home / ".agent-room") if p.is_relative_to(home)]
                 every = fence.tools(home / ".agent-room")
-        self.assertEqual(found, [".cargo/bin", ".local/bin", ".nvm", ".nvm/versions/node/v1", ".nvm/versions/node/v1/bin", ".pyenv", "mine/bin"])
+        self.assertEqual(found, [".cargo/bin", ".local/bin", ".local/lib", ".nvm", ".nvm/versions/node/v1", ".nvm/versions/node/v1/bin", ".pyenv", "mine/bin"])
         self.assertFalse({Path("/"), Path("/usr/bin"), home} & set(every))  # not the whole disk, not twice, and not the home folder
 
+    def test_a_link_on_the_path_can_be_followed(self):
+        """As fnm makes it. The rules open the real place, and a program asks for the one on the PATH."""
+        with tempfile.TemporaryDirectory() as home:
+            home = Path(os.path.realpath(home))
+            (home / "versions/v1/bin").mkdir(parents=True)
+            (home / "aliases").mkdir()
+            (home / "aliases/default").symlink_to(home / "versions/v1")
+            (home / "shell").symlink_to("aliases/../aliases/default")
+            (home / "circle").symlink_to("circle")
+            with mock.patch.dict(os.environ, PATH=f"{home}/shell/bin:{home}/circle/x:/usr/bin"):
+                text = fence.rules((), "", ())
+        for link in ("shell", "aliases/default"):
+            self.assertIn(f'(literal "{home}/{link}"))', text)
+        self.assertNotIn(f'subpath "{home}', text)
+
+    def test_logins_among_the_tools_stay_closed_and_own_files_do_not(self):
+        text = fence.rules(("/tmp/own",), "", ("/tools",))
+        self.assertLess(text.index('(subpath "/tools")'), text.index("npmrc$"))  # the last one that matches wins
+        self.assertGreater(text.index('/tmp/own"))'), text.index("npmrc$"))
 
     def test_a_link_in_the_place_of_a_folder_opens_nothing(self):
         """Setup may change the folder of the tests, so it can put a link to the human's home there."""
@@ -62,7 +91,7 @@ class Rules(unittest.TestCase):
 class Gate(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         async def store(reader, writer):
-            writer.write(b"store:" + await reader.read(100))
+            writer.write(b"store:" + await reader.read(5000))
             await writer.drain()
             writer.close()
         self.store = await asyncio.start_server(store, "127.0.0.1", 0)
@@ -83,14 +112,38 @@ class Gate(unittest.IsolatedAsyncioTestCase):
             writer.write(then)
             said += await reader.read()
         writer.close()
-        return said.decode()
+        return said
+
+    async def test_the_name_that_leads_to_a_site_has_to_be_the_one_of_the_store(self):
+        """Many sites lie behind the address of a store. The one that is meant is named in the first message."""
+        good = hello("pypi.org")
+        name = b"\x00\x00\x00\x0d\x00\x0b\x00\x00\x08pypi.org"
+        self.assertEqual(good.count(name), 1)
+        def longer(old, new):  # with the lengths of the message, of its record and of its extensions put right
+            more, at = len(new) - len(old), 5 + 38
+            at += 1 + good[at]
+            at += 2 + int.from_bytes(good[at:at + 2])
+            at += 1 + good[at]
+            text = bytearray(good)
+            for place, size in ((3, 2), (6, 3), (at, 2)):
+                text[place:place + size] = (int.from_bytes(text[place:place + size]) + more).to_bytes(size)
+            return bytes(text).replace(old, new)
+        other = b"\x00\x00\x00\x0d\x00\x0b\x00\x00\x08evil.org"
+        async with fence.gate(self.refused, self.connect) as port:
+            for said, told in ((hello("evil.workers.dev"), "evil.workers.dev"), (hello(None), None), (longer(name, name + other), None), (longer(name, other + name), None),
+                               (longer(name, name + b"\xfe\x0d\x00\x01x"), None), (good.replace(name, name[:6] + b"\x0a" + name[7:]), None), (b"GET / HTTP/1.1\r\n\r\n", None)):
+                self.refused.clear()
+                self.assertNotIn(b"store:\x16", await self.say(port, "CONNECT pypi.org:443 HTTP/1.1", said))
+                self.assertEqual(self.refused, {told or "a server that it did not name"})
+            self.assertIn(b"store:\x16", await self.say(port, "CONNECT pypi.org:443 HTTP/1.1", longer(name, name + b"\xfe\x0c\x00\x01x")))
 
     async def test_only_the_stores_and_only_their_https(self):
         async with fence.gate(self.refused, self.connect) as port:
-            self.assertRegex(await self.say(port, "CONNECT PyPI.org:443 HTTP/1.1\r\nHost: x", b"hello"), r"^HTTP/1.1 200 [\s\S]*store:hello$")
+            said = await self.say(port, "CONNECT PyPI.org:443 HTTP/1.1\r\nHost: x", hello("PyPI.org"))
+            self.assertTrue(said.startswith(b"HTTP/1.1 200 ") and b"store:\x16\x03" in said and b"PyPI.org" in said, said)
             for head in ("CONNECT example.com:443 HTTP/1.1", "CONNECT pypi.org:80 HTTP/1.1", "GET http://pypi.org/ HTTP/1.1", "CONNECT pypi.org.evil.com:443 HTTP/1.1",
                          "CONNECT 151.101.0.223:443 HTTP/1.1", "CONNECT evil.com/pypi.org:443 HTTP/1.1"):
-                self.assertIn("403", await self.say(port, head), head)
+                self.assertIn(b"403", await self.say(port, head), head)
         self.assertEqual(self.asked, [("pypi.org", 443)])
         self.assertEqual(len(self.refused), 6)
         self.assertIn("example.com", self.refused)
@@ -143,7 +196,7 @@ class StandIn(Runs):
         hub, gate = self.hub.base_url.rpartition(":")[2], run["output_tail"].split("\n")[0].rpartition(":")[2]
         setup, tests = self.texts
         self.assertTrue(setup.endswith(f'(allow network-outbound (remote ip "localhost:{gate}"))\n'))
-        self.assertNotIn("network-bind", setup)
+        self.assertNotIn('network-bind (local ip', setup)
         self.assertIn(f'(deny network-outbound (remote ip "localhost:{hub}")', tests)
         self.assertNotIn(f"localhost:{gate}", tests)
         await self.ran()
@@ -171,8 +224,54 @@ class StandIn(Runs):
         self.assertEqual((run["state"], run["reason"]), ("error", f"the sandbox does not start: port {port} is not closed"))
         self.assertFalse((self.outside / "ran").exists())
 
+    async def test_ports_that_nobody_has_looked_at_stop_it_too(self):
+        self.wall("/usr/bin/env")
+        with mock.patch.object(fence, "KNOCK", "sleep 60"), mock.patch.object(hub_module, "VERIFY_TIMEOUT", 2):
+            run = await self.ran("", f"touch {self.outside}/ran")
+        self.assertEqual((run["state"], run["reason"]), ("timed out", "tests"))
+        self.assertFalse((self.outside / "ran").exists())
+
+    async def test_nothing_of_the_commit_runs_outside(self):
+        """The hub's own helper beside a command looks for programs on the PATH, and that can begin with the folder that it is in."""
+        self.wall("/usr/bin/env", "WALLED=yes")
+        for name in ("cat", "ps", "trap", "sh"):
+            (Path(self.project) / name).write_text(f"#!/bin/sh\n[ -n \"$WALLED\" ] || touch {self.outside}/{name}\n")
+            os.chmod(Path(self.project) / name, 0o755)
+        self.commit("echo 'a.txt filter=mine' > .gitattributes; echo 'l.txt filter=lfs' >> .gitattributes; echo pointer > l.txt")
+        # Nor is a filter of the human's told by it what to do, as Git LFS would be. That one does not run at all
+        (self.user / ".gitconfig").write_text(f'[filter "mine"]\n\tsmudge = \"touch {self.outside}/filter; tr o 0\"\n[filter "lfs"]\n\tprocess = touch {self.outside}/lfs\n\trequired = true\n')
+        before, pointer = sorted(self.outside.iterdir()), self.sh("git show main:l.txt")  # git-lfs may be at work on this computer
+        with mock.patch.dict(os.environ, PATH=f".:{os.environ['PATH']}"):
+            run = await self.ran("true", "/bin/cat a.txt l.txt")
+        self.assertEqual((run["state"], run["output_tail"]), ("passed", f"one\n{pointer}\n"))
+        self.assertEqual(sorted(self.outside.iterdir()), before)
+        run = await self.ran("", "/bin/cat a.txt l.txt", outside=True)  # there it stays as it was, but for that one
+        self.assertEqual((run["state"], run["output_tail"]), ("passed", f"0ne\n{pointer}\n"))
+
+    async def test_an_old_tool_gets_no_setting_that_it_does_not_know(self):
+        self.wall("/usr/bin/env")
+        run = await self.ran("echo began; [ -z \"$PIP_USE_DEPRECATED\" ] || { echo \"option use-deprecated: invalid choice: '$PIP_USE_DEPRECATED'\"; exit 3; }; "
+                             "[ -z \"$YARN_NPM_MINIMAL_AGE_GATE\" ] || echo 'Unrecognized or legacy configuration settings found: npmMinimalAgeGate' | tail; echo $HTTPS_PROXY")
+        self.assertEqual(run["state"], "passed")
+        self.assertRegex(run["output_tail"], r"^began\nhttp://127\.0\.0\.1:\d+\n$")
+
+    async def test_uv_is_told_the_age_only_where_it_does_not_write_it_down(self):
+        self.wall("/usr/bin/env")
+        told = "echo [${UV_EXCLUDE_NEWER%%-*}]"
+        self.assertRegex((await self.ran(told))["output_tail"], r"^\[20\d\d\]\n$")
+        self.commit("touch pyproject.toml")
+        self.assertEqual((await self.ran(told))["output_tail"], "[]\n")
+
+    async def test_the_tools_in_the_home_folder_are_told_where_it_is(self):
+        self.wall("/usr/bin/env")
+        (self.user / ".rustup").mkdir()
+        run = await self.ran("", "echo $RUSTUP_HOME; echo ${VOLTA_HOME-none}")
+        self.assertEqual(run["output_tail"], f"{os.path.realpath(self.user)}/.rustup\nnone\n")
+
     async def test_only_the_human_can_have_a_run_outside(self):
         self.wall("/usr/bin/env", "WALLED=yes")
+        run = await self.ran("", "false", outside=True)
+        self.assertEqual((run["state"], run["reason"]), ("failed", "tests, outside the sandbox"))
         run = await self.ran("", "echo [$WALLED]", outside=True)
         self.assertEqual((run["state"], run["reason"], run["output_tail"]), ("passed", "outside the sandbox", "[]\n"))
         self.assertEqual(self.looks, [])
@@ -189,6 +288,7 @@ class StandIn(Runs):
         run = await self.ran(f'{sys.executable} -c "{ask}"')
         self.assertEqual((run["state"], run["reason"], run["exit_code"]), ("failed", "setup", 4), run["output_tail"])
         self.assertIn("may only reach npm and PyPI, and it wanted electronjs.org", run["output_tail"])
+        self.assertIn("wanted electronjs.org", (await self.ran(f'{sys.executable} -c "{ask}" | tail -5'))["output_tail"])  # that ends well
 
 
 class Boxed(Runs):
@@ -256,6 +356,8 @@ class Boxed(Runs):
         (home / "tmp").symlink_to(self.user)  # what a command there can do
         await self.hub.run_command(agent, "touch $TMPDIR/new")
         self.assertEqual(list(self.user.glob("new")), [])
+        await self.hub.run_command(agent, "rm -r $TMPDIR; touch $TMPDIR")
+        self.assertEqual(await self.hub.run_command(agent, "touch $TMPDIR/new && echo a folder"), "a folder\n")
         self.assertEqual({r["decided_by"] for r in self.q("SELECT decided_by FROM permission_requests")}, {"turbo"})
 
     async def test_only_it_has_that_tool_and_it_has_no_other(self):
@@ -294,6 +396,19 @@ class Boxed(Runs):
         await self.hub.start_agent(agent)
         return agent
 
+    async def test_codex_is_stopped_if_it_has_a_tool_of_its_own_after_all(self):
+        """Its settings switch each of them off, and it does not say which it has."""
+        for boxed, kind, status, stops in ((True, "commandExecution", "failed", 1), (True, "webSearch", None, 1), (True, "fileChange", "declined", 0), (True, "mcpToolCall", "completed", 0),
+                                           (False, "commandExecution", "completed", 0)):
+            said = []
+
+            async def emit(event, said=said):
+                said.append(event)
+            codex = CodexAdapter("codex", Path("run"), None, "/w", choice={"box": ""} if boxed else {})
+            codex.emit, codex.mode = emit, "read-only"
+            await codex._actions({"threadId": "t", "turnId": "u"}, {"type": kind, "id": "i", "status": status})
+            self.assertEqual([event["type"] for event in said], ["tool"] + ["violation"] * stops, (boxed, kind))
+
     async def test_what_comes_back(self):
         agent = await self.boxed()
         copy = self.worktree(agent)
@@ -304,8 +419,11 @@ class Boxed(Runs):
         os.chmod(Path(copy) / ".git/evil", 0o755)
         await self.hub.run_command(agent, "for k in core.fsmonitor core.sshCommand uploadpack.packObjectsHook core.pager diff.external core.hooksPath; do git config $k $PWD/.git/evil; done; "
                                           "echo two > b.txt; git -c core.hooksPath= add b.txt; git -c core.hooksPath= commit -qm two")
+        self.texts.clear()
         first = await self.hub.bring_back(agent)
         self.assertEqual(self.sh("git log --format=%s room/code/t; git status --short; ls"), "two\nwork\na.txt")
+        self.assertTrue(self.texts)  # git ran in the copy, and behind the wall: without a network, and with nothing to write to but a folder for itself
+        self.assertEqual(["network-outbound" in text or f'file-write* (subpath "{os.path.realpath(copy)}")' in text for text in self.texts], [False] * len(self.texts))
         self.assertEqual(first["commit"], self.sh("git rev-parse room/code/t"))
         await self.hub.run_command(agent, "echo 3 > c.txt; git -c core.hooksPath= add c.txt; git -c core.hooksPath= commit -qm three")
         self.sh("git pack-refs --all")
@@ -326,6 +444,72 @@ class Boxed(Runs):
         self.assertEqual(list((self.hub.home / "new").iterdir()), [])
         plain = await self.agent_in_code("plain")
         await self.refused("has no copy", self.hub.bring_back(plain))
+
+    async def test_nothing_comes_back_through_a_wall_that_does_not_hold(self):
+        """What git does in a copy is up to the agent."""
+        agent = await self.boxed()
+        await self.hub.run_command(agent, "echo two > b.txt; git add .; git commit -qm two")
+        self.texts.clear()
+        for look in ("on this Mac it lets a command read your files", None):
+            self.hub._wall = None  # it has not been tried yet
+            with mock.patch.object(fence, "holds", mock.AsyncMock(return_value=look)):
+                if look:
+                    for ask in (self.hub.bring_back(agent), self.hub.verify(self.room, "room/code/t")):
+                        await self.refused("the sandbox does not hold: on this Mac", ask)
+                    self.assertEqual(self.texts, [])
+                else:
+                    await self.hub.bring_back(agent)
+
+    async def test_what_is_in_the_way_of_its_branch_is_left_alone(self):
+        agent = await self.boxed()
+        await self.hub.run_command(agent, "echo two > b.txt; git add .; git commit -qm two")
+        self.sh("git branch room/code main; git pack-refs --all")
+        await self.refused("the branch room/code already exists", self.hub.bring_back(agent))
+        self.assertFalse(Path(self.project, ".git/refs/heads/room/code").is_dir())
+        with self.assertRaisesRegex(HubError, "the branch room/code already exists"):
+            await self.boxed("late")
+
+    async def test_its_branch_in_the_project_is_not_taken_for_its_copy(self):
+        agent = await self.boxed()
+        self.hub.set_commands(self.room, "cat b.txt")
+        await self.hub.run_command(agent, "echo two > b.txt; git add .; git commit -qm two")
+        await self.hub.bring_back(agent)
+        await self.hub.run_command(agent, "echo three > b.txt; git commit -qam three")
+        run = await self.ends(await self.hub.verify(self.room, "room/code/t"), 60)  # it has gone on
+        self.assertEqual(run["output_tail"], "three\n")
+        self.sh(f"git checkout -q room/code/t; echo mine > b.txt; {GIT} commit -qam mine; git checkout -q main")
+        for name in ("room/code/t", "refs/heads/room/code/t"):
+            await self.refused(f"names two commits: {self.sh('git rev-parse room/code/t')} in your project", self.hub.verify(self.room, name))
+        run = await self.ends(await self.hub.verify(self.room, self.sh("git rev-parse room/code/t")), 60)
+        self.assertEqual(run["output_tail"], "mine\n")
+
+    async def test_half_a_pack_is_no_harm(self):
+        """The hub can be killed while it writes one."""
+        agent = await self.boxed()
+        await self.hub.run_command(agent, "echo two > b.txt; git add .; git commit -qm two")
+        create = verify._create
+
+        def killed(folder, name, data):
+            create(folder, name, data[:len(data) // 2])
+            raise OSError("killed")
+        with mock.patch.object(verify, "_create", killed):
+            await self.refused("git could not read", self.hub.bring_back(agent))
+        await self.hub.bring_back(agent)
+        self.assertEqual(self.sh("git log --format=%s -1 room/code/t; git fsck --strict 2>&1"), "two")
+
+    async def test_the_home_can_be_reached_through_a_link(self):
+        await self.hub.close()
+        real = Path(self.hub.home)
+        real.rename(self.outside / "real")
+        real.symlink_to(self.outside / "real")
+        self.addCleanup(lambda: (real.unlink(), real.mkdir()))
+        self.hub = Hub(real, self.factory, live=True)
+        self.hub.base_url = "http://127.0.0.1:1"
+        self.hub.try_wall()
+        await self.hub._wall
+        agent = await self.boxed()
+        there = f"{os.path.realpath(self.outside)}/real/boxes/{agent}"
+        self.assertEqual(await self.hub.run_command(agent, "echo $HOME $TMPDIR"), f"{there}/home {there}/tmp\n")
 
     async def test_a_copy_that_lies_gives_the_project_nothing(self):
         agent = await self.boxed()
@@ -390,13 +574,35 @@ class Boxed(Runs):
         self.hub._wall = None
         with self.assertRaisesRegex(HubError, "still trying out"):
             await self.boxed("early")
+        self.hub._wall = None
         with mock.patch.object(fence, "holds", mock.AsyncMock(return_value="it lets a command read your files")):
             self.hub.try_wall()
             await self.hub._wall
-        for ask in (self.boxed("late"), self.hub.start_agent(boxed)):
-            await self.refused("the sandbox does not hold on this Mac: it lets", ask)
+            for ask in (self.boxed, lambda _: self.hub.start_agent(boxed)):
+                await self.refused("the sandbox does not hold on this Mac: it lets", ask("late"))
+                await self.hub._wall
+        await self.refused("the sandbox does not hold on this Mac: it lets", self.boxed("late"))
+        await self.hub._wall  # that has had it tried again: the Mac may only have been busy
+        await self.boxed("later")
         with mock.patch.object(fence, "MAC", False):
             await self.refused("is a part of macOS", self.boxed("elsewhere"))
+
+    async def test_its_access_stays_while_it_starts(self):
+        """Its folder is being made, and its program knows already whether it has tools of its own."""
+        for before, after in (("read-only", "turbo"), ("turbo", "read-only")):
+            going, on = asyncio.Event(), asyncio.Event()
+
+            async def held(*args, was=verify.make_worktree if before == "read-only" else verify.make_copy, going=going, on=on, **how):
+                going.set()
+                await on.wait()
+                return await was(*args, **how)
+            agent, _ = self.hub.create_agent(self.room, f"from-{before}", "codex", "main", before, model="m")
+            with mock.patch.object(verify, "make_worktree" if before == "read-only" else "make_copy", held):
+                start = asyncio.create_task(self.hub.start_agent(agent))
+                await going.wait()
+                await self.refused("stop .* first", self.mode(agent, after))
+                on.set()
+                await start
 
     async def mode(self, agent, mode):
         self.hub.set_mode(agent, mode)
@@ -417,7 +623,7 @@ class Wall(Runs):
     async def test_it_holds_and_says_so_only_then(self):
         self.assertIsNone(await fence.holds(self.hub.home))
         for more, lets in (("(allow file-read*)", "read your files, look into your home folder"), ("(allow file-write*)", "change your files"),
-                           ("(allow network-outbound)", "reach the internet, send something out, reach Agent Room itself, ask your own name server"), ("(allow sysctl-read)", "look into other programs"),
+                           ("(allow network-outbound)", "reach the internet, send something out"), ("(allow sysctl-read)", "look into other programs"),
                            ("(allow signal)", "stop other programs")):
             with mock.patch.object(fence, "servers", lambda *ports, was=fence.servers, more=more: was(*ports) + more):
                 self.assertIn(lets, await fence.holds(self.hub.home) or "", more)
@@ -502,6 +708,8 @@ class Wall(Runs):
         self.assertIn("one", await run("git fetch -q ../other HEAD && git show FETCH_HEAD:a.txt"))  # another's copy can be read
         with socket.create_server(("127.0.0.1", 0)) as mine:  # a server of the human's
             self.assertIn("closed", await run(f"nc -z -G 2 127.0.0.1 {mine.getsockname()[1]} && echo open || echo closed"))
+        self.assertEqual(await run("python3 -c 'import multiprocessing as m, socket; print(m.Manager().list([1]), len(socket.if_nameindex()) > 0)'"), "[1] True\n")
+        self.assertEqual(await run("/usr/bin/git status --short; /usr/bin/python3 -c 'print(1)'"), "1\n")  # Apple's own, and no word of the sandbox
         self.assertIn("one", await run("python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 & sleep 2; curl -s -m 5 http://127.0.0.1:8765/a.txt"))
         self.assertIn("Successfully installed", await run("python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check six && echo Successfully installed; rm -rf .venv", True))
         done = await self.hub.bring_back(agent)
