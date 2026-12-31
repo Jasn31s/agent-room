@@ -93,7 +93,7 @@ What the sandbox does not do:
   down, because it would write that into the project. An agent that a text has tricked can tell them otherwise, and could send your code out that way:
   Agent Room sees which store a program talks to, and not what it says there.
 - A command can start a server, and until it ends other devices in your network can reach that server.
-- Docker, Xcode, the iPhone simulator, browsers, web search and your own skills don't work in it.
+- Docker, Xcode, the iPhone simulator, browsers, web search and your own skills don't work in it. On macOS 27 `swift build` doesn't either.
 
 The room's tests run in the same sandbox, whoever asks for them. Those that you or an agent without Turbo ask for can also reach the servers on your Mac,
 such as a database, but not Agent Room. If yours need more than that, you can choose for one run to have it outside.
