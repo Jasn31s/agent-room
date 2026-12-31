@@ -1129,11 +1129,11 @@ register, receive a turn or overwrite a later one, however late its startup comp
 
   | Type | Tools | Subject |
   |---|---|---|
-  | `command` | Claude `Bash`, Codex `commandExecution` | always the JSON of the command line and every other field, except the known labels and defaults below |
+  | `command` | Claude `Bash`, Codex `commandExecution`, the room's `run` (§10.4) | always the JSON of the command line and every other field, except the known labels and defaults below |
   | `file_change` | Claude `Edit`, `Write`, `NotebookEdit`; Codex `fileChange` | the file path; a file that moves is two requests, one for each place |
   | `file_read` | Claude `Read`, `Glob`, `Grep` | the file path, or the whole input |
   | `network` | Claude `WebFetch`, `WebSearch` | the URL or the query |
-  | `mcp_tool` | any `mcp__server__tool` | the whole input |
+  | `mcp_tool` | any other `mcp__server__tool` | the whole input |
   | `verify` | none: only the hub asks this, for a verification (§10.1) | the room's two commands, without the commit |
 
   A tool that is not listed, a name that is not an identifier, an MCP name that does not give
@@ -1145,8 +1145,9 @@ register, receive a turn or overwrite a later one, however late its startup comp
   wider permission profile, network policy changes, and whatever Claude Code asks its host, on record as `host.<name>`) are denied by the
   adapter.
 - **Order:** hard denies, then remembered denies, then built-in allows, then remembered allows,
-  then the human. No rule overrides a hard deny. There are two: a file change by a `read-only`
-  agent, and any request that names Agent Room's home or a provider's credential storage. That
+  then the human. No rule overrides a hard deny. There are four: a file change by a `read-only`
+  agent, `run` for an agent that is not in the sandbox, every tool but the room's for one that is, and any request that names Agent Room's
+  home or a provider's credential storage. The last does not count for `run`, where the sandbox holds and not the words. That
   comparison walks every string in the request and ignores letter case, Unicode composition and
   how the home directory is written (`~`, `~user`, `$HOME`, an absolute path on either side of a
   symlink, repeated slashes); a path assembled at run time is left to the provider's sandbox, which
@@ -1304,7 +1305,7 @@ An agent saying "tests pass" is a claim. A `test_runs` row is a fact the hub pro
   judged again. Until then the run ends with its agent's launch or interrupt; after that it does not depend on it.
 - A name means a branch, a tag, a remote branch, a full SHA or the beginning of one (7 digits or more), exactly. The hub
   does not leave it to git's rules, because under those a tag called `main`, which any agent can make, comes before the
-  branch. A name that means two different things is refused, and so is one that is counted from another (`main~1`), or that
+  branch. A name that means two different things is refused, also when one is in the project and the other in an agent's copy (§10.4), and so is one that is counted from another (`main~1`), or that
   starts with `-`, even if a branch has that name.
 - Each run has a new folder in `verify/`, with a name that nobody can guess. So a process that outlived an earlier run does not
   find these files where its own were. On a Mac it could not reach them either (§10.3).
@@ -1312,6 +1313,9 @@ An agent saying "tests pass" is a claim. A `test_runs` row is a fact the hub pro
   because git does not check a borrowed object against its name, and an agent can swap those: a failing commit read
   `passed` that way (probed). What an agent could change is not there: tags, replacements and `.git/shallow`. A project
   without its whole history cannot be verified. `shortcut: all of the history, for every run; keep a copy when that is slow.`
+- The checkout takes no large files from Git LFS, which would go online for them to an address that the commit can name: placeholders stand there, as in
+  every folder that the hub fills. For a run in the sandbox it uses none of the human's git settings either, because a filter of theirs would do
+  what the commit tells it, outside.
 - Setup and tests run in it through `/bin/sh -c`, on a Mac in the hub's sandbox (§10.3). If that does not hold, nothing runs and the run ends as an
   `error` that says why. The human, and no agent, can have one run of their own outside it; its result says so. Each has a session of its own, no stdin, and as its environment `PATH`,
   `LANG` and an empty `HOME` and `TMPDIR`. Checkout, setup and tests share 900 seconds. Then every process of the session is
@@ -1458,24 +1462,30 @@ What runs in it is code that an agent wrote or chose, and nobody has looked at i
 rules that deny everything they do not name (`fence.sb`, `fence.py`). In them a program
 
 - changes the folders that were made for this command, and no other. It reads those, the system and the tools on this Mac (Homebrew, Xcode's command
-  line tools, `~/.nvm` and the like). It can't read the rest of the home folder, the other place where macOS shows the same disk
+  line tools, `~/.nvm` and the like), but not the logins that some of them keep there. It can't read the rest of the home folder, the other place where macOS shows the same disk
   (`/System/Volumes/Data`), or the hub's home. The rules name real paths, and a link that an earlier command left in the place of a folder is not followed;
 - has one of three networks. **Tests** and an agent's commands can start servers and reach them, but no server that listened on this Mac already when
   the command began, no internet and no names. **Setup** and an agent's installs reach one port, the gate: a proxy that the
-  hub opens for this command, which connects to port 443 of the package stores in `STORES` and to nothing else. What only reads has none. A run that the human or an agent without Turbo asked for may use the servers on this Mac, a database for example, but not the hub;
+  hub opens for this command, which connects to port 443 of the package stores in `STORES` and to nothing else. Many sites can lie at the address of
+  a store, so it also reads the name that each connection asks for, and lets none through that names another or hides it. What only reads has none. A run that the human or an agent without Turbo asked for may use the servers on this Mac, a database for example, but not the hub;
 - can't see, signal or debug the programs outside, can't use the keychain, and can't ask macOS to start something. For the last the launcher gives up its
   way to all of macOS's services before it starts the command, because launchd starts its jobs outside every sandbox.
 
-It gets the environment that a run has always had: `PATH`, `LANG`, an own `HOME` and `TMPDIR`, and a user name.
+It gets the environment that a run has always had: `PATH`, `LANG`, an own `HOME` and `TMPDIR`, and a user name; and where the tools of the human's home
+are that would look for themselves in `HOME`. With the gate also what sends the package tools there. Of that an old pip or Yarn does not know everything
+and stops: the hub sees its words and starts the whole line once more without it.
+
+**Which ports are in use** `netstat` says, but on macOS 27 it does not tell a program about the others. There the hub tries to have each port for
+itself, which takes a few seconds: one that it can't have is in use (`fence.listening`).
 
 **macOS leaves some denies out.** With `(remote ip "localhost:*")` allowed and `(remote ip "localhost:P")` denied, macOS 15, 26 and 27 let a
 program connect to nine out of ten ports P, depending on the number. Tried on GitHub's Macs, the form in `servers()` (allowed as `tcp` and `udp`,
 denied as `ip`) closed each of 210 ports. Nobody at Apple promises that. So before each command the hub starts `KNOCK` behind the very same rules: it
-tries each port that has to be closed, and if macOS doesn't refuse one, the command is not run.
+tries each port that has to be closed, and if macOS doesn't refuse one, or there is no time left to try, the command is not run.
 
 **The hub attacks it at every start** (`fence.holds`), in the background: from inside it tries to read, write and link the human's files, to go online,
 to reach the hub, to look into and signal another process and to reach launchd. Only "not permitted" counts as held. Until that has been so,
-no run starts and Turbo is off, and the page says why.
+no run starts, nothing comes back from a copy and Turbo is off, and the page says why. Whoever wants one of these has it tried again.
 
 What it is not:
 
@@ -1491,9 +1501,11 @@ What it is not:
 ### 10.4 An agent with Turbo and a real program
 
 Its program (Claude Code or Codex) runs as every other does, with the human's login, because it has to reach its maker. What it can do itself is taken from
-it: Claude Code starts with `--tools ""` and `--strict-mcp-config`, Codex with each of its own tools switched off, without web search and without the
-MCP servers of the human's. Both start in an empty folder and not in the project. At the start the hub compares what the program reports with that. Whatever
-it asks the broker for is denied. It has the six room tools, and `run` is the one that does the work.
+it: Claude Code starts with `--tools ""` and `--strict-mcp-config`, Codex with its own tools switched off, without web search, without the human's
+MCP servers and skills, and with no place where a command or an edit could take place. (Else a `$name` in a message, which can be what a test printed, would
+have Codex itself read that skill's file into the conversation.) Both start in an empty folder and not in the project. Claude Code says at each turn which tools
+it has, and one too many ends it. Codex does not say it: `apply_patch` is still offered and has nowhere to work, and a command, an edit or a search of its
+own that it reports ends it. Whatever either asks the broker for is denied. It has the six room tools, and `run` is the one that does the work.
 
 - **Its copy** (`verify.make_copy`) is a repository of its own, in `~/.agent-room-worktrees/<room>/<agent>/`. It has the history of the commit that the project
   has checked out, on the branch `room/<room>/<agent>`, and nothing else of the project: no other branch, no remote, no settings, no

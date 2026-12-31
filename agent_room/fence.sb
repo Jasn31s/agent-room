@@ -36,15 +36,17 @@
   (literal "/Library/Preferences/com.apple.dt.Xcode.plist") ; whether you have agreed to Xcode's licence
   (subpath "/opt/homebrew"))
 ;; The whole disk is there a second time below /System. Homebrew's servers keep their data below var, and their logins and keys below etc.
+;; There a program may ask for a file by its name: else it reads "not permitted" for one that does not exist, and many say so each time.
 (deny file-read* file-test-existence
   (subpath "/System/Volumes/Data")
   (subpath "/opt/homebrew/var")
   (subpath "/usr/local/var")
-  (subpath "/opt/homebrew/etc")
-  (subpath "/usr/local/etc")
   (literal "/bin/launchctl"))
-(allow file-read* file-test-existence
-  (regex #"^/(opt/homebrew|usr/local)/etc/(gitconfig|ca-certificates|openssl(@[0-9.]+)?/(cert\.pem|certs|openssl\.cnf))(/|$)"))
+(deny file-read-data file-read-xattr
+  (subpath "/opt/homebrew/etc")
+  (subpath "/usr/local/etc"))
+(allow file-read-data file-read-xattr
+  (regex #"^/(opt/homebrew|usr/local)/etc/(gitconfig|gitattributes|fonts|ca-certificates|openssl(@[0-9.]+)?/(cert\.pem|certs|openssl\.cnf))(/|$)"))
 (allow file-read-metadata file-test-existence
   (literal "/etc")
   (literal "/tmp")
