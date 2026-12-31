@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, xcode-27]
+        os: [xcode-27]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -26,7 +26,5 @@ jobs:
       - run: python3 -u port-trial/nettop.py
       - run: uv run --locked python -u port-trial/swift.py
         if: always()
-      - run: uv run --locked python -u port-trial/xc.py
-        if: always() && matrix.os == 'macos-15'
-      - run: uv run --locked python -u port-trial/walk.py
-        if: always() && matrix.os == 'macos-15'
+      - run: uv run --locked --group ui python -m unittest -v tests.fence
+        if: always()

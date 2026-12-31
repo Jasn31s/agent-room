@@ -41,3 +41,7 @@ out = run("/usr/bin/nettop", "-L", "1", "-n", "-x").stdout
 print("a connection whose server is gone:", [l for l in out.splitlines() if f":{port}" in l], port in {int(m[1]) for m in NETTOP.finditer(out)})
 a.close(); c.recv(1); c.close(); out = run("/usr/bin/nettop", "-L", "1", "-n", "-x").stdout; print("just gone:", [l for l in out.splitlines() if f":{port}" in l])
 # a sandbox may not have it
+# the names of socket files in netstat
+import tempfile
+d = tempfile.mkdtemp(dir="/tmp"); u = socket.socket(socket.AF_UNIX); os.chdir(d); u.bind("x\ntcp4 0 0 a.8765 b LISTEN"); u.listen()
+print("netstat and a name:", [l for l in run("/usr/sbin/netstat", "-an").stdout.splitlines() if "8765" in l])
