@@ -71,13 +71,30 @@ others stop the agent first.
 
 - **Read only** and **Limited** ask before anything that could change something.
 - **Auto** works in the project without asking, and asks before it goes online or changes something elsewhere.
-- **Turbo** is for simulated agents only, for now. With the real AIs on you can't choose it, and an agent that has it goes back to Auto: for them it
-  comes with the sandbox. It asks only before it spends money, publishes, deletes outside the project, or uses a login, another machine, a connected service or an
-  administrator's rights. Agent Room knows these by their words, so a script can get past it. Use it where you could bear to lose something: in a
-  project that is also on GitHub, and best in a macOS account of its own.
+- **Turbo** asks you nothing. With the real AIs on, it works in a sandbox, in its own copy of the project (below), and only on a Mac, with Claude Code
+  or Codex, in a project with git. A simulated agent has no sandbox: it asks before it spends money, publishes, deletes outside the project, or uses
+  a login, another machine, a connected service or an administrator's rights.
 
 When you allow a command, it can usually do whatever you can do yourself; the request says so. "Every time" goes by the words of the command: a script
 that it runs can be another one tomorrow. What you allow that way while the real AIs are off counts only for simulated agents.
+
+**Turbo in the sandbox.** Such an agent has one tool, which runs a command. macOS keeps that command out of your files, your logins, your keychain,
+the internet, Agent Room and every server that already runs on your Mac. Agent Room attacks its own sandbox each time it starts, and if one attack
+gets through, Turbo stays off and the page says why. The agent's copy has the history of the commit that your project is on, and your name for its
+commits. It doesn't get what you haven't committed, your other branches, or what you commit later. "Bring its work back" in the agent's row puts
+what it has committed on a branch of your project, such as `room/myproject/a`. Your own files don't change until you merge that branch.
+
+What the sandbox does not do:
+
+- The AI's maker sees the code that the AI reads, as always.
+- What the agent wrote can do harm once you run it yourself, or push it to where something runs it. Look at it first, or run it under Tests.
+- To install packages a command may reach npm and PyPI, and nothing else. npm, pip, uv, pnpm and Yarn are told there to take no version that is younger
+  than three days. An agent that a text has tricked can tell them otherwise, and could send your code out that way: Agent Room sees which store a
+  program talks to, and not what it says there.
+- A command can start a server, and until it ends other devices in your network can reach that server.
+- Docker, Xcode, the iPhone simulator, browsers and web search don't work in it.
+
+The room's tests run in the same sandbox, whoever asks for them. If yours need more than that, you can choose for one run to have it outside.
 
 **A project from GitHub.** In New room you can choose a folder, or paste the address of a public project on GitHub, GitLab or the like. Agent Room then gets
 it, with all of its history, and puts it into `Agent-Room` in your home folder, as `github.com+owner+project`. If you press Cancel meanwhile, it comes

@@ -1681,7 +1681,7 @@ class Hub:
             raise HubError("say which command to run")
         allowed, reason = await self.request_permission(agent_id, "mcp__room__run", {"command": command, "packages": packages}, own=True)
         if not allowed or launch.halted or launch.interrupting:
-            raise HubError(reason if not allowed else "the agent has been stopped or interrupted")
+            raise HubError(f"denied: {reason}" if not allowed else "the agent has been stopped or interrupted")
         task = self._background(self._in_box(a, launch, command, packages))
         launch.commands.add(task)
         task.add_done_callback(launch.commands.discard)
@@ -1795,8 +1795,10 @@ class Hub:
                     return "denied", stale
             run.begun = True
             self._write("UPDATE test_runs SET state='running', started_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (run_id,))
-            port = await self._walled() if fence.MAC and not run.outside else None
-            return await git.run(self.home, project, call["commit"], call["setup_command"], call["test_command"], VERIFY_TIMEOUT, port)
+            closed = [await self._walled()] if fence.MAC and not run.outside else None
+            if closed and a and self._boxed(a):  # nobody has looked at these tests, and its other commands reach none of the human's servers either
+                closed = await fence.listening(*closed)
+            return await git.run(self.home, project, call["commit"], call["setup_command"], call["test_command"], VERIFY_TIMEOUT, closed)
 
     def _withdraw(self, launch, why):
         """What a launch waits for ends with it, or with its interrupt: also a run that has not begun.

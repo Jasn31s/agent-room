@@ -48,7 +48,7 @@ ASK = 'allowed, reason = await self.request_permission(a["id"], "verify", call, 
 SAID_NO = 'if not allowed:\n                return "denied", reason'
 STALE = 'if stale:\n                    return "denied", stale'
 COMMANDS = 'call["setup_command"], call["test_command"]'
-RUN = f'return await git.run(self.home, project, call["commit"], {COMMANDS}, VERIFY_TIMEOUT, port)'
+RUN = f'return await git.run(self.home, project, call["commit"], {COMMANDS}, VERIFY_TIMEOUT, closed)'
 CANCELS = "            run.stopped = CANCELLED\n            run.task.cancel()"
 DELETES = "\n    delete(path)\n"
 WRITABLE = "if mode & 0o700 != 0o700:"
