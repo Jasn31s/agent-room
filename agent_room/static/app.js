@@ -202,8 +202,9 @@ const MODE = {  // in a few words, and in full
   "read-only": ["can't edit files", "Can't edit files, but a command you allow can still change them. Asks before any command that could change something. Reads this project without asking. Codex can also read your files outside it without asking."],
   "strict": ["asks before changes", "Asks before anything that could change something. Reads this project without asking. Codex can also read your files outside it without asking."],
   "workspace": ["edits files in this project", "Edits files and runs commands in this project without asking. Asks before it changes your files outside the project, and before a command goes online. Can read your files outside the project without asking."],
-  "turbo": ["decides by itself", "Works without asking you, also online and outside this project, with your rights on this Mac. Still asks before it spends money, publishes, deletes, or uses a login, your connected services or an administrator's rights. Agent Room knows these by their words, so one can slip through. Only for simulated agents: for the real AIs it comes with the sandbox."],
+  "turbo": ["decides by itself", "Works without asking you, also online and outside this project, with your rights on this Mac. Still asks before it spends money, publishes, deletes, or uses a login, your connected services or an administrator's rights. Agent Room knows these by their words, so one can slip through. With the real AIs on, Turbo works in a sandbox instead."],
 };
+const BOXED = "Works without asking you, in a sandbox: on its own copy of the project, without the internet, your other files or your logins. It can install packages from npm and PyPI that are at least three days old. What it commits comes into your project only when you bring it back.";
 const MODELS = {  // what the dialog offers besides the program's own choice. shortcut: written down here; ask the programs when a list goes out of date
   claude: { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" },
   codex: { "gpt-6.3-astra": "GPT-6.3-Astra", "gpt-6.2-sol": "GPT-6.2-Sol", "gpt-6.2-astra": "GPT-6.2-Astra", "gpt-6.1-sol": "GPT-6.1-Sol", "gpt-6.1-terra": "GPT-6.1 Terra" },
@@ -237,9 +238,10 @@ function render(next) {
   if (state.live) {
     put($("simulated"), "The real Claude Code and Codex are on. They use the login you gave them. With an API key every call costs money.");
     put($("binary-help"), "Leave this and the settings directory empty to use the program and login that doctor checks.");
-    const turbo = $("modes").querySelector("[value=turbo]");
-    turbo.disabled = true;  // the hub refuses it
-    put(turbo.parentElement.querySelector("span"), "Comes with the sandbox. With the real AIs on, no agent can have it yet.");
+    const turbo = $("modes").querySelector("[value=turbo]"), why = state.no_turbo;
+    turbo.disabled = Boolean(why);  // the hub refuses it
+    if (why && turbo.checked) turbo.form.elements.mode.value = "workspace";
+    put(turbo.parentElement.querySelector("span"), why ? `Not now: ${why}.` : BOXED);
   }
   renderLook();
   renderCards(state.requests.filter((r) => r.waiting));
@@ -318,6 +320,8 @@ function stateOf(a) {
 
 function workplace(a) {
   if (a.kind === "attached") return "Works in the folder that you opened it in.";
+  if ("box" in a) return a.branch ? `Works in the sandbox, on its own copy of the project. "Bring its work back" puts what it has committed on the branch ${a.branch} of your project. Your files stay as they are until you merge that.`
+    : "Gets its own copy of the project when it first starts.";
   if (a.branch) return `Works on a branch of its own, ${a.branch}.`;
   return here().repository ? "Gets a branch of its own when it first starts." : "Shares the project folder with you and with the others here.";
 }
@@ -340,10 +344,11 @@ function makeAgent(a) {
   const buttons = a.kind === "attached"
     ? { issue: on("issue_attach_token", "New token", showToken), revoke: on("revoke_attach_token", "Revoke token") }
     : { start: on("start_agent", "Start"), interrupt: on("interrupt_agent", "Interrupt"), stop: on("stop_agent", "Stop"),
+        bring: on("bring_back", "Bring its work back"),
         confirm: on("confirm_stopped", "Confirm it exited") };
   const row = h("button", { type: "button", className: "row", onclick: () => { opened = opened === a.id ? null : a.id; renderAgents(); } },
     face(a.seat), h("span", {}, h("span", { className: "top" }, h("span", {}, a.name), h("span", { className: "state" })), h("span", { className: "second" }, h("span", { className: "on" }, PROVIDER[a.provider]), " ", h("span", { className: "doing" }))));
-  const access = a.kind !== "attached" && h("select", { ariaLabel: `Access of ${a.name}` }, ...[...$("modes").querySelectorAll("label")].map((el) => h("option", { value: el.firstElementChild.value, disabled: el.firstElementChild.disabled }, `${el.querySelector("b").textContent}${el.firstElementChild.disabled ? " (with the sandbox)" : ""}`)));
+  const access = a.kind !== "attached" && h("select", { ariaLabel: `Access of ${a.name}` }, ...[...$("modes").querySelectorAll("label")].map((el) => h("option", { value: el.firstElementChild.value }, el.querySelector("b").textContent)));
   if (access) access.onchange = async () => {
     if (!await act("set_mode", { agent_id: a.id, mode: access.value }, error)) access.value = access.dataset.now;
   };
@@ -363,13 +368,18 @@ function updateAgent(el, a) {
   const access = el.querySelector(".access select");
   if (access && access.dataset.now !== a.mode) {
     access.value = access.dataset.now = a.mode;
-    put(el.querySelector(".can"), MODE[a.mode][1]);
+    put(el.querySelector(".can"), "box" in a ? BOXED : MODE[a.mode][1]);
+  }
+  for (const option of access?.options ?? []) {  // with the real AIs on, one with a copy of its own keeps Turbo, and one without never gets it
+    const turbo = option.value === "turbo";
+    enable(option, !(turbo && state.no_turbo) && !(a.branch && ("box" in a || state.live) && turbo !== ("box" in a)));
   }
   el.classList.toggle("open", open);
   el.querySelector(".row").ariaExpanded = String(open);
   el.querySelector(".more").hidden = !open;
-  const { start, interrupt, stop, confirm, revoke } = el.buttons;
+  const { start, interrupt, stop, bring, confirm, revoke } = el.buttons;
   if (revoke) return enable(revoke, a.has_token);
+  bring.hidden = !("box" in a && a.branch);
   enable(start, !a.launched && !lost && ["stopped", "refused"].includes(a.state));
   enable(interrupt, a.state === "running");
   enable(stop, a.launched);

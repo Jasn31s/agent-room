@@ -105,7 +105,10 @@ def adapter_for(hub, agent):
         scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
     cwd = hub._workdir(agent)  # by its path: at a first start the worktree is made only after this
     project, repository = hub._project(agent["room_id"])
-    if repository:
+    if boxed := hub._boxed(agent):  # not in its copy: these programs run git where they are, and there git does what the agent has written
+        cwd, repository = run / "empty", False
+        cwd.mkdir(mode=0o700, exist_ok=True)
+    if repository or boxed:
         cwd = Exact(cwd)
     module, name = CLASSES[agent["provider"]]
     adapter = getattr(importlib.import_module(f"{__name__}.{module}"), name)

@@ -6,9 +6,11 @@ import asyncio
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from playwright.async_api import expect
 
+from agent_room import fence
 from agent_room.hub import AT_ONCE, TEAM, Hub, HubError
 
 from .m2_util import scenario, substitutions, write_scenario
@@ -164,7 +166,7 @@ class Turbo(ServerCase):
             with self.subTest(mode), self.assertRaises(HubError):
                 self.hub.set_mode(agent_id, mode)
 
-    async def test_with_the_real_programs_on_nobody_has_it(self):
+    async def test_with_the_real_programs_on_nobody_has_it_outside_the_sandbox(self):
         lead = await self.one("lead", lead=True, model="opus")
         self.hub.create_agent(self.room, "plain", "codex", "main", "turbo")
         await self.hub.close()
@@ -173,9 +175,10 @@ class Turbo(ServerCase):
         self.assertEqual({r[0] for r in self.q("SELECT permission_mode FROM agents")}, {"workspace"})
         self.assertEqual([r[0].split(",")[0] for r in self.q("SELECT body FROM messages ORDER BY id DESC LIMIT 2")][::-1],
                          ["lead went back from Turbo to Auto", "plain went back from Turbo to Auto"])
-        for ask in (lambda: self.hub.set_mode(lead, "turbo"), lambda: self.hub.create_agents(self.room, "new", "claude", "main", "turbo", 2)):
-            with self.assertRaisesRegex(HubError, "comes with the sandbox"):
-                ask()
+        with mock.patch.object(fence, "MAC", False):  # tests/fence.py has the rest
+            for ask in (lambda: self.hub.set_mode(lead, "turbo"), lambda: self.hub.create_agents(self.room, "new", "claude", "main", "turbo", 2)):
+                with self.assertRaisesRegex(HubError, "needs the sandbox"):
+                    ask()
         await self.hub.start_agent(lead)
         self.assertTrue(await self.asked(lead, "Bash", {"command": "make"}))
         self.hub.add_agents(lead, "part")
@@ -320,11 +323,10 @@ class Page(UiCase):
         self.hub.create_agent(self.room, "c", "codex", "sim", "workspace")
         form = await self.open("Add an agent")
         await expect(form.get_by_role("radio", name="Turbo")).to_be_disabled()
-        await self.seen(form, "Comes with the sandbox.")
+        await self.seen(form, "Not now: with the real AIs on, Turbo needs the sandbox, and that is a part of macOS.")
         await self.press(form, "Cancel")
         await self.open_row("c")
-        await expect(self.agent_box("c").locator("option[disabled]")).to_have_text("Turbo (with the sandbox)")
-        self.assertLess((await self.agent_box("c").locator(".access").bounding_box())["height"], 40)  # its long name leaves "Access" its room
+        await expect(self.agent_box("c").locator("option[disabled]")).to_have_text("Turbo")
 
     async def test_a_command_of_the_real_programs_is_everywhere_only_to_deny(self):
         a = await self.launch("a", "codex")

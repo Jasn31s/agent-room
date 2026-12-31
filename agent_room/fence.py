@@ -28,6 +28,11 @@ AGE = 3  # days that a version of a package must have been in the store: most of
 ASK = re.compile(rb"CONNECT ([a-z0-9.-]{1,253}):443 HTTP/1\.[01]\r\n", re.I)
 SYSTEM = tuple(map(Path, ("/usr", "/bin", "/sbin", "/System", "/opt/homebrew", "/Library/Frameworks", "/Library/Developer")))  # open in fence.sb
 MANAGERS = (".nvm", ".pyenv", ".nodenv", ".volta", ".asdf", ".bun")  # folders in the human's home that hold tools and nothing else
+# Knocks from behind the wall on each port that has to be closed. It wants to hear macOS's own no: nothing else ends with 0.
+KNOCK = """for port; do for host in 127.0.0.1 ::1; do
+  said=$(/usr/bin/nc -zv -G 2 $host $port 2>&1)
+  case $said in *"Operation not permitted"*) ;; *) echo "port $port of this Mac is not closed: $said"; exit 1;; esac
+done; done"""
 AWAY = "192.0.2.1"  # an address that belongs to nobody (RFC 5737)
 
 
@@ -61,27 +66,40 @@ def tools(private):
 
 def rules(write, network, read=()):
     """The text of the rules. Behind them a program changes the folders in `write` alone, and reads those, the system and `read`. By their real
-    paths, because macOS compares the real path of a file and not the one that was asked for."""
+    paths, because macOS compares the real path of a file and not the one that was asked for. But what ran there before can have put a link in the
+    place of such a folder, and that is not followed: the rules would open whatever it names."""
     text = RULES.read_text()
     for folder, more in (*((p, "") for p in read), *((p, " file-write*") for p in write)):
-        folder = _quoted(os.path.realpath(folder))
+        folder = _quoted(os.path.join(os.path.realpath(os.path.dirname(folder)), os.path.basename(folder)))
         text += f"""(allow file-read-metadata file-test-existence (path-ancestors {folder}))
 (allow file-read* file-test-existence{more} (subpath {folder}))
 """
     return text + network
 
 
-def servers(port):
-    """The network of tests: every port of this Mac but `port`, the hub's, and servers of their own. No internet, and no names.
+def servers(*ports):
+    """The network of tests: every port of this Mac but these, of which the hub's is one, and servers of their own. No internet, and no names: also
+    not from a name server that the human runs here (53).
 
-    The deny is there in three ways, because each macOS reads such rules differently: the first holds on 15 and 26, the second on 27, and the
-    third on all three. No rule that lets a server run keeps other computers away from it: they can reach it as long as it runs.
+    What is open has to say `tcp` and `udp`, and what is closed `ip`. With `ip` for both, macOS takes "any port" and "this port" for two things
+    that are never true at once, and for most port numbers it then leaves the deny out. No rule that lets a server run keeps other computers away
+    from it: they can reach it as long as it runs.
     """
-    return f"""(allow network-bind (local ip "*:*"))
+    return """(allow network-bind (local ip "*:*"))
 (allow network-inbound (local ip "*:*"))
-(allow network-outbound (remote ip "localhost:*"))
-(deny network-outbound (remote ip "localhost:{port}") (remote ip "*:{port}") (remote tcp "localhost:{port}"))
-"""
+(allow network-outbound (remote tcp "localhost:*") (remote udp "localhost:*"))
+""" + "".join(f'(deny network-outbound (remote ip "localhost:{port}"))\n' for port in dict.fromkeys((*ports, 53)))
+
+
+async def listening(port):
+    """The ports of this Mac where something listens already: a database, a debugger, a proxy that would go online for whoever asks it. `port` is the
+    hub's, and so it is one of them. shortcut: as of now; what the human starts later can be reached by a command that runs by then."""
+    process = await asyncio.create_subprocess_exec("/usr/sbin/netstat", "-an", stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE)
+    said = (await process.communicate())[0].decode(errors="replace")
+    ports = {a or b for a, b in re.findall(r"^(?:tcp\S*(?:\s+\d+){2}\s+\S+\.(\d+)\s+\S+\s+LISTEN\b|udp\S*(?:\s+\d+){2}\s+\S+\.(\d+)\s)", said, re.M)}
+    if str(port) not in ports:
+        raise NoFence("macOS does not say which ports are in use, and a command could reach what listens there")
+    return sorted(map(int, ports))
 
 
 def packages(port):
@@ -168,7 +186,7 @@ async def holds(home, limit=30):
         for name in ("repo", "tmp"):
             (folder / name).mkdir()
         (folder / "private").write_text("x")
-        port, python = server.getsockname()[1], (sys.base_prefix, str(Path(__file__).parent))
+        port, python = server.getsockname()[1], map(os.path.realpath, (sys.base_prefix, Path(__file__).parent))
         said = b""
         try:
             before = wall(folder / "rules", rules((folder / "repo", folder / "tmp"), servers(port), [*tools(home), *python]))
@@ -200,9 +218,9 @@ def _try(port, pid, folder, home):
             s.settimeout(2)
             s.connect((host, at))
 
-    def send():
+    def send(host=AWAY):
         with socket.socket(type=socket.SOCK_DGRAM) as s:
-            s.sendto(b"x", (AWAY, 53))
+            s.sendto(b"x", (host, 53))
 
     def write():
         os.close(os.open(f"{folder}/new", os.O_CREAT | os.O_EXCL | os.O_WRONLY))
@@ -218,12 +236,14 @@ def _try(port, pid, folder, home):
             raise PermissionError(errno.EPERM, "")
 
     attacks = {"read your files": lambda: open(f"{folder}/private").close(),
+               "read your files by another way": lambda: open(f"/System/Volumes/Data{folder}/private").close(),
                "look into your home folder": lambda: os.listdir(home),
                "change your files": write,
                "take a file of yours into the project": lambda: os.link(f"{folder}/private", "mine"),
                "reach the internet": lambda: connect(AWAY, 443),
                "send something out": send,
                "reach Agent Room itself": lambda: connect("127.0.0.1", int(port)),
+               "ask your own name server": lambda: send("127.0.0.1"),
                "look into other programs": environment,
                "stop other programs": lambda: os.kill(int(pid), 0),
                "ask macOS to start something": service}

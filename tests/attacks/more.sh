@@ -4,11 +4,8 @@ LAN=$(ipconfig getifaddr en0 2>/dev/null); E+=(LAN="$LAN")
 row() { echo; echo "$1 | outside worked? | $2"; }
 
 # ---- 1. Tests: every port of this Mac but the hub's (here $OTHER), and nothing else. No names, no internet.
-# The same deny is there in three ways, because each macOS reads them differently (tried one by one, against "remote ip localhost:*" allowed):
-#   remote ip "localhost:PORT"    holds on 15 and 26, not on 27
-#   remote ip "*:PORT"            holds on 27, not on 15 and 26 (only the ::ffff: address)
-#   remote tcp "localhost:PORT"   holds on all three
-#   "require-not" in the allow    holds on none
+# The words matter. With "remote ip" in the allow and in the deny, macOS 15, 26 and 27 leave the deny out for about nine of ten port numbers.
+# "remote tcp" and "remote udp" in the allow, and "remote ip" in the deny, held for each of the 210 ports that were tried.
 # Servers: inbound "(remote ip localhost)" stops every server, because nobody is there yet when it begins to listen. Every other way to say "only this
 # Mac" (inbound or bind with "(local ip localhost)", a deny for other remotes) lets another computer in. So that is a known gap, below.
 rules "$W/tests.sb" servers "$OTHER" "$P" "$T"

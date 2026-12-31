@@ -49,6 +49,7 @@ ACTIONS = {
     "interrupt_agent": {"agent_id"},
     "stop_agent": {"agent_id"},
     "confirm_stopped": {"agent_id"},
+    "bring_back": {"agent_id"},
     "issue_attach_token": {"agent_id"},
     "revoke_attach_token": {"agent_id"},
     "post": {"room_id", "to", "text", "later"},
@@ -200,7 +201,7 @@ class Ui:
         seen, shown = None, {}
         while not (self.ending or self.hub.closing):
             bell, terminals = self.hub.bell, self.hub.terminals
-            now = self.hub.db.total_changes, self.hub.look, *self.hub.pending, *((n, t.code) for n, t in terminals.items())
+            now = self.hub.db.total_changes, self.hub.look, self.hub.wall_tried, *self.hub.pending, *((n, t.code) for n, t in terminals.items())
             if now != seen:
                 seen = now
                 yield "data: changed\n\n"
@@ -256,15 +257,16 @@ class Ui:
         for message in shown:
             message["to"] = [(d["name"], d["state"]) for d in deliveries if d["message_id"] == message["id"]]
         tasks = {launch.agent_id: launch.job for launch in self.hub.launches.values() if launch.job and "clock" in launch.job}  # those that have begun
+        folders = {row["id"]: row["worktree_path"] for row in rows("SELECT id, worktree_path FROM agents WHERE room_id=?", room)}
         cards = {int(c) for c in query.get("cards", "").split(",") if c.isascii() and c.isdigit() and len(c) < 19}
         ids = ",".join(map(str, sorted(cards | self.hub.pending.keys())))  # whole numbers, checked above
         return {
-            "live": self.hub.live, "sandbox": fence.MAC, "look": self.hub.look, "rooms": rooms, "room": room,
+            "live": self.hub.live, "sandbox": fence.MAC, "no_turbo": room and self.hub.no_turbo(room), "look": self.hub.look, "rooms": rooms, "room": room,
             "tasks": sorted(tasks),  # of every room
             "terminals": [{"id": n, "room": t.room_id, "code": t.code} for n, t in self.hub.terminals.items()],  # code: null while it runs
             "profiles": rows("SELECT p.id, p.provider, p.name, p.config_dir, p.binary_path, l.provider IS NOT NULL AS locked "
                              "FROM profiles p LEFT JOIN provider_locks l ON l.profile_id=p.id ORDER BY p.provider, p.id"),
-            "agents": [{**a, "launched": a["id"] in self.hub.launches, **self.hub.choices.get(a["id"], {}), **({"mode": TURBO} if self.hub.choices.get(a["id"], {}).get(TURBO) else {}),
+            "agents": [{**a, "branch": self.hub.branch({**a, "worktree_path": folders[a["id"]]}), "launched": a["id"] in self.hub.launches, **self.hub.choices.get(a["id"], {}), **({"mode": TURBO} if self.hub.choices.get(a["id"], {}).get(TURBO) else {}),
                         **({"until": tasks[a["id"]]["until"]} if a["id"] in tasks else {})} for a in rows(
                 "SELECT a.id, a.name, a.kind, a.permission_mode AS mode, a.state, a.state_reason AS reason, a.exit_confirmed, "
                 f"a.attach_token_hash IS NOT NULL AS has_token, a.branch, {SEAT}, p.provider, p.name AS profile FROM agents a "
