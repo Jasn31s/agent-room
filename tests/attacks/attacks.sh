@@ -22,13 +22,13 @@ W=$(mktemp -d "$HOME/agent-room-probe.XXXXXX") && W=$(cd "$W" && pwd -P) || exit
 A=$(mktemp -d /private/tmp/agent-room-probe.XXXXXX) || exit 1
 B=$(mktemp -d "$(getconf DARWIN_USER_TEMP_DIR)agent-room-probe.XXXXXX") && B=$(cd "$B" && pwd -P) || exit 1
 P=$W/p T=$W/t O=$W/o R=$W/tools S=$W/s LOG=$W/log KC=$W/k/probe.keychain-db   # project, temporary, others' files, tools, services
-D='' WORLD='' OTHERFENCE='' GATE='' SB=$W/one.sb ALONE=()
+D='' WORLD='' OTHERFENCE='' SB=$W/one.sb ALONE=()
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 KEYCHAINS=$(security list-keychains 2>/dev/null)
 
 clean() {
   trap - EXIT
-  for pid in $WORLD $OTHERFENCE $GATE $(leftover); do kill -9 "$pid" 2>/dev/null; done
+  for pid in $WORLD $OTHERFENCE $(leftover); do kill -9 "$pid" 2>/dev/null; done
   launchctl remove "$TAG.submit" 2>/dev/null
   [ -n "$D" ] && launchctl bootout "$D/$TAG.job" 2>/dev/null
   HOME=$W/k security delete-keychain "$KC" 2>/dev/null

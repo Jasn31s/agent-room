@@ -23,5 +23,5 @@ jobs:
         with:
           persist-credentials: false
       # 3: nothing got through, but an attack does not work outside either. GitHub's Macs have no IPv6.
-      - run: tests/attacks/attacks.sh 2>&1 | tee result.txt; code=${PIPESTATUS[0]}; { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; [ "$code" = 3 ] || exit "$code"
+      - run: set +e; tests/attacks/attacks.sh 2>&1 | tee result.txt; code=${PIPESTATUS[0]}; { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; [ "$code" = 3 ] || exit "$code"
         shell: bash
