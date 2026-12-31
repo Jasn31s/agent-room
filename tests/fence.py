@@ -36,7 +36,7 @@ def hello(name):
     return here.read()
 
 
-class Rules(unittest.TestCase):
+class Rules(unittest.IsolatedAsyncioTestCase):
     def test_a_folder_with_a_sign_that_ends_the_text_is_refused(self):
         for name in ('a"b', "a\\b", "a\nb"):
             with self.assertRaises(fence.NoFence):
@@ -89,6 +89,41 @@ class Rules(unittest.TestCase):
         self.assertIn(f'(subpath "{home}/repo")', text)
         self.assertNotIn("private\"", text[len(fence.RULES.read_text()):])
 
+
+    async def test_which_ports_are_in_use(self):
+        before = """Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)
+tcp4       0      0  192.168.1.2.49160      140.82.112.22.443      ESTABLISHED
+tcp4       0      0  127.0.0.1.8765         *.*                    LISTEN
+tcp46      0      0  *.3000                 *.*                    LISTEN
+tcp6       0      0  ::1.5432               *.*                    LISTEN
+tcp4       0      0  127.0.0.1.8000         127.0.0.1.49161        TIME_WAIT
+udp4       0      0  *.5353                 *.*
+udp6       0      0  fe80::1%lo0.123        *.*
+udp4       0      0  192.168.1.2.51000      1.2.3.4.443
+"""
+        macos27 = """time,,interface,state,bytes_in,bytes_out,
+04:15:50.677469,postgres.1,,,0,0,
+04:15:50.676862,tcp4 127.0.0.1:8765<->*:*,,Listen,,,
+04:15:50.676862,tcp4 *:3000<->*:*,,Listen,,,
+04:15:50.676830,tcp6 ::1.5432<->*.*,,Listen,,,
+04:15:50.674689,udp4 *:5353<->*:*,lo0,,0,3593,
+04:15:50.674689,udp6 fe80::1%lo0.123<->*.*,lo0,,0,3593,
+04:15:50.676440,tcp4 192.168.64.5:62591<->17.253.5.152:443,en0,Established,7634,2559,
+04:15:50.676440,udp4 192.168.64.5:51000<->17.253.5.152:443,en0,,7634,2559,
+"""
+        with tempfile.TemporaryDirectory() as home:
+            for number, texts in enumerate(((before, ""), ("Active Multipath Internet connections\n", macos27), ("", ""))):
+                programs = []
+                for (pattern, *_), text in zip(fence.PORTS, texts, strict=True):
+                    said = Path(home, f"{number}{len(programs)}")
+                    said.write_text(text)
+                    programs.append((pattern, "/bin/cat", str(said)))
+                with mock.patch.object(fence, "PORTS", programs):
+                    if any(texts):
+                        self.assertEqual(await fence.listening("8765"), [123, 3000, 5353, 5432, 8765])
+                    with self.assertRaisesRegex(fence.NoFence, "does not say which ports"):  # not the hub's, so it does not name them all
+                        await fence.listening("8766")
 
     def test_each_port_is_knocked_at(self):
         with tempfile.TemporaryDirectory() as home:
@@ -186,12 +221,18 @@ class StandIn(Runs):
 
     def wall(self, *words, holds=None):
         """`holds`: what the look at the wall finds."""
-        self.looks, self.texts, self.files = [], [], []
+        self.looks, self.texts = [], []
 
         async def look(home):
             self.looks.append(home)
             return holds
-        for name, value in (("MAC", True), ("holds", look), ("KNOCK", "exit 0"), ("wall", lambda file, text: (self.texts.append(text), self.files.append(str(file)), [*words])[2])):
+
+        def wall(file, text):
+            self.texts.append(text)
+            for folder in re.findall(r'file-write\* \(subpath "(.*)"\)', text):  # else a command could change the rules of the next one
+                self.assertFalse(Path(os.path.realpath(file)).is_relative_to(folder), folder)
+            return [*words]
+        for name, value in (("MAC", True), ("holds", look), ("KNOCK", "exit 0"), ("wall", wall)):
             patch = mock.patch.object(fence, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -247,10 +288,9 @@ class StandIn(Runs):
 
     async def test_ports_that_nobody_has_looked_at_stop_it_too(self):
         self.wall("/usr/bin/env")
-        with mock.patch.object(fence, "KNOCK", "sleep 60"), mock.patch.object(hub_module, "VERIFY_TIMEOUT", 2):
-            run = await self.ran("", f"touch {self.outside}/ran")
-        self.assertEqual((run["state"], run["reason"]), ("timed out", "tests"))
-        self.assertFalse((self.outside / "ran").exists())
+        with mock.patch.object(fence, "KNOCK", "sleep 60"), mock.patch.object(hub_module, "VERIFY_TIMEOUT", 2), mock.patch.object(verify, "_execute", wraps=verify._execute) as started:
+            run = await self.ran()
+        self.assertEqual((run["state"], run["reason"], sum("/bin/sh" in call.args[0] for call in started.call_args_list)), ("timed out", "tests", 1))  # to knock, and no more
 
     async def test_nothing_of_the_commit_runs_outside(self):
         """The hub's own helper beside a command looks for programs on the PATH, and that can begin with the folder that it is in."""
@@ -289,6 +329,14 @@ class StandIn(Runs):
         for folder in ("a/backend", "."):
             self.commit(f"git rm -rq --ignore-unmatch a; mkdir -p {folder}; touch {folder}/pyproject.toml")
             self.assertEqual((await self.ran(told))["output_tail"], "[]\n")
+
+    async def test_apples_tools_know_what_they_have_found_out_for_the_human(self):
+        self.wall("/usr/bin/env")
+        (self.user / "xcrun_db").write_text("known")
+        with mock.patch.object(os, "confstr", lambda name: str(self.user)):
+            run = await self.ran(f"cat $xcrun_db; rm -r $TMPDIR; ln -s {self.outside} $TMPDIR", "true")
+        self.assertEqual((run["state"], run["output_tail"]), ("passed", "known"))
+        self.assertFalse((self.outside / "xcrun_db").exists())
 
     async def test_the_tools_in_the_home_folder_are_told_where_it_is(self):
         self.wall("/usr/bin/env")
@@ -370,7 +418,6 @@ class Boxed(Runs):
             self.assertIn(f'"localhost:{closed}"', self.texts[-1])
         write = [line.split('"')[1] for line in self.texts[-1].splitlines() if "file-write*" in line and "subpath" in line]
         self.assertEqual(write, [os.path.realpath(f) for f in (self.worktree(agent), home / "home", home / "tmp")])
-        self.assertEqual([folder for folder in write if Path(os.path.realpath(self.files[-1])).is_relative_to(folder)], [])  # it cannot change its own rules
         read, room = [line.split('"')[1] for line in self.texts[-1].splitlines() if line.startswith("(allow file-read* ") and '(subpath "' in line], Path(write[0]).parent
         self.assertEqual([folder for folder in read if room.is_relative_to(folder)], [str(room)])  # the folders of this room's agents, and of no other
         with mock.patch.dict(os.environ, ANTHROPIC_API_KEY="secret"):
@@ -774,6 +821,8 @@ class Wall(Runs):
         with socket.create_server(("127.0.0.1", 0)) as mine:  # a server of the human's
             self.assertIn("closed", await run(f"nc -z -G 2 127.0.0.1 {mine.getsockname()[1]} && echo open || echo closed"))
         self.assertEqual(await run("python3 -c 'import multiprocessing as m, socket; print(m.Manager().list([1]), len(socket.if_nameindex()) > 0)'"), "[1] True\n")
+        self.sh("/usr/bin/git --version; /usr/bin/python3 --version")  # outside: what macOS finds out then is known here
+        self.assertEqual(await run("rm $xcrun_db; true"), "(It printed nothing.)")
         self.assertEqual(await run("/usr/bin/git status --short; /usr/bin/python3 -c 'print(1)'"), "1\n")  # Apple's own, and no word of the sandbox
         self.assertIn("one", await run("python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 & sleep 2; curl -s -m 5 http://127.0.0.1:8765/a.txt"))
         self.assertIn("Successfully installed", await run("python3 -m venv .venv && .venv/bin/pip install -q --disable-pip-version-check six && echo Successfully installed; rm -rf .venv", True))

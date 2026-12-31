@@ -1475,12 +1475,13 @@ rules that deny everything they do not name (`fence.sb`, `fence.py`). In them a 
 - can't see, signal or debug the programs outside, can't use the keychain, and can't ask macOS to start something. For the last the launcher gives up its
   way to all of macOS's services before it starts the command, because launchd starts its jobs outside every sandbox.
 
-It gets the environment that a run has always had: `PATH`, `LANG`, an own `HOME` and `TMPDIR`, and a user name; and where the tools of the human's home
+It gets the environment that a run has always had: `PATH`, `LANG`, an own `HOME` and `TMPDIR`, a user name and a copy of what Apple's `xcrun`
+has found out for the human (else Apple's git looks for Xcode again, for seconds); and where the tools of the human's home
 are that would look for themselves in `HOME`. With the gate also what sends the package tools there. Of that an old pip or Yarn does not know everything
 and stops: the hub sees its words and starts the whole line once more without it.
 
-**Which ports are in use** `netstat` says, but on macOS 27 it does not tell a program about the others. There the hub tries to have each port for
-itself, which takes a few seconds: one that it can't have is in use (`fence.listening`).
+**Which ports are in use** `netstat` says, but on macOS 27 it does not tell a program about the others. There `nettop` does (`fence.listening`). The hub
+knows that it listens itself: a list without its own port is not believed, and without a list no command of a Turbo agent runs.
 
 **macOS leaves some denies out.** With `(remote ip "localhost:*")` allowed and `(remote ip "localhost:P")` denied, macOS 15, 26 and 27 let a
 program connect to nine out of ten ports P, depending on the number. Tried on GitHub's Macs, the form in `servers()` (allowed as `tcp` and `udp`,
@@ -1500,6 +1501,7 @@ What it is not:
 - No rule lets a server run and keeps other computers from it. While a command runs, others in the same network can reach a server that it opens.
 - A server that the human starts after a command has begun can be reached by that command.
 - A process that leaves its session (`setsid`) outlives the run. It is still held, but by the rules of a folder that is gone.
+- A command can find out whether a file with a given name exists anywhere, but not read it or list a folder: macOS says "no such file" for a missing one.
 - Files of other agents and of the hub below a folder that is on the hub's `PATH` can be read.
 
 ### 10.4 An agent with Turbo and a real program

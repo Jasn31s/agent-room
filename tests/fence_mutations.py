@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 CASES = [
     # the wall around test runs
-    ("wall", "verify", '_execute([*wall, "/bin/sh", "-c", line], env, cwd, left(), out=out)\n        for', '_execute(["/bin/sh", "-c", line], env, cwd, left(), out=out)\n        for'),
+    ("wall", "verify", '_execute([*wall, "/bin/sh", "-c", line], env, cwd, left(), out=out)\n        while', '_execute(["/bin/sh", "-c", line], env, cwd, left(), out=out)\n        while'),
     ("knock", "verify", "if code:  # else its exit", "if False:  # else its exit"),
     ("holds", "hub", "if why := await asyncio.shield(self._wall):", "if False:"),
     ("once", "hub", "or self._wall.exception() or self._wall.result()", "or self._wall.exception()"),
@@ -27,10 +27,10 @@ CASES = [
     ("filter", "verify", "if port else {}", "if False else {}"),
     ("lfs", "verify", """,
        "-c", "filter.lfs.process=", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.clean=", "-c", "filter.lfs.required=false")""", ")"),
-    ("old tool", "verify", "if name in env and words in tail.kept:", "if False:"),
+    ("old tool", "verify", "if n in env and words in tail.kept), None)", "if False), None)"),
     ("piped", "verify", "    if refused:  # whatever", "    if code and refused:  # whatever"),
     ("said", "hub", '"outside the sandbox" if run.outside else ""', '"outside the sandbox" if run.outside and result.state == "passed" else ""'),
-    ("uv", "fence", 'if (Path(cwd) / "pyproject.toml").exists() else', "if False else"),
+    ("uv", "fence", 'if any(next(Path(cwd).glob(deep + "pyproject.toml"), None) for deep in ("", "*/", "*/*/")) else', "if False else"),
     ("homes", "fence", "for folder, name in MANAGERS.items() if name and (home / folder).is_dir()", "for folder, name in {}.items()"),
     ("links", "fence", "for link in sorted(links)),", "for link in ()),"),
     ("logins", "fence", '(regex #"/etc/npmrc$")', ""),
@@ -50,6 +50,10 @@ CASES = [
     ("ages", "fence", '"npm_config_before": day, "PIP_UPLOADED_PRIOR_TO": day,', ""),
     ("rules", "verify", 'where / "rules", home)', 'repo / "rules", home)'),
     ("environment", "verify", "env = {**env, **fence.who(", "env = {**os.environ, **env, **fence.who("),
+    ("macOS 27", "fence", '         (r"(?:tcp|udp)[46]', '         (r"(?:nothing)'),
+    ("uv deeper", "fence", '("", "*/", "*/*/")', '("",)'),
+    ("remembered", "verify", '_remembered(Path(env["TMPDIR"]))', "pass"),
+    ("remembered through a link", "verify", "folder = _open(tmp.parent, tmp.name)", "folder = _open(tmp)"),
     # an agent in the sandbox
     ("live", "hub", 'choice |= {"box": ""} if mode == TURBO and self.live else {}', ""),
     ("run", "hub", "if walled and not self._boxed(a):", "if False:"),
@@ -80,7 +84,7 @@ CASES = [
     ("a hole", "verify", '"index-pack", "--strict", ', '"index-pack", '),
     ("second folder", "verify", 'for place in (own, shared, *(shared / "worktrees").glob("*")):', "for place in (own, shared):"),
     ("half", "verify", 'half := f"tmp_pack_{secrets.token_hex(8)}"', 'half := f"pack-{said}.{end}"'),
-    ("two commits", "hub", "if box and not a and (there :=", "if False and (there :="),
+    ("two commits", "hub", "if box and not a and sha and (there :=", "if False and (there :="),
     ("in the way", "verify", "        await _free(view, branch)\n        return", "        return"),
     ("in its way", "verify", "await _free(view, branch)  # else its work could not be brought back", "pass"),
     ("starting", "hub", "or self.live and TURBO in (mode, self._mode_of(a)))", ")"),

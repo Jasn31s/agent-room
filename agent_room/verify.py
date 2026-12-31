@@ -722,6 +722,17 @@ def own_folders(*folders):
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
+def _remembered(tmp):
+    """What xcrun has found out for the human, for Apple's git and clang behind the wall: else they look again there, for seconds and with complaints."""
+    with suppress(OSError, ValueError, GitError):
+        known = Path(os.confstr(65537), "xcrun_db").read_bytes()  # _CS_DARWIN_USER_TEMP_DIR
+        folder = _open(tmp.parent, tmp.name)  # a command can have put a link there
+        try:
+            _create(folder, "xcrun_db", known)
+        finally:
+            os.close(folder)
+
+
 async def walled(line, env, cwd, limit, closed, write, rules, home, read=(), out=None):
     """_execute() a line behind the wall (§10.3), where it changes the folders in `write` alone, and reads those, `read` and this Mac's tools.
     It reaches the servers on this Mac but those on the ports in `closed`, with None the package stores, and with () nothing. `rules` is where the
@@ -735,6 +746,7 @@ async def walled(line, env, cwd, limit, closed, write, rules, home, read=(), out
     async with fence.gate(refused) if closed is None else nullcontext() as gate:  # it closes with the line: another one could reach it
         network = fence.packages(gate) if closed is None else fence.servers(*closed) if closed else ""
         wall = fence.wall(rules, fence.rules(write, network, (*fence.tools(home), *read)))
+        _remembered(Path(env["TMPDIR"]))
         env = {**env, **fence.who(env["TMPDIR"]), **(fence.online(gate, cwd) if closed is None else {})}
         code, tail = await _execute([*wall, "/bin/sh", "-c", fence.KNOCK, "sh", *map(str, closed or ())], env, cwd, left())
         if code is None:  # nobody knows yet whether they are closed

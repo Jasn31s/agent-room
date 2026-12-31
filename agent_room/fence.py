@@ -5,7 +5,6 @@ This file is also a program, for which Python alone must be enough:
 
     python -I fence.py PROGRAM ARGUMENT...    start a program that has no way to the services of macOS
     python -I fence.py --try ...              from inside the wall: say what gets through it
-    python -I fence.py --ports FAMILY KIND    say which ports are in use
 """
 import asyncio
 import ctypes
@@ -35,6 +34,9 @@ KNOCK = """for port; do for host in 127.0.0.1 ::1; do
   said=$(/usr/bin/nc -zv -G 2 $host $port 2>&1)
   case $said in *"Operation not permitted"*) ;; *) echo "port $port of this Mac is not closed: $said"; exit 1;; esac
 done; done"""
+# How macOS tells which ports hear whoever asks. Not the end of a connection that a program has with somebody far away, as browsers have many.
+PORTS = ((r"^(?:tcp\S*(?:\s+\d+){2}\s+\S+\.(\d+)\s+\S+\s+LISTEN\b|udp\S*(?:\s+\d+){2}\s+\S+\.(\d+)\s+\*\.\*)", "/usr/sbin/netstat", "-an"),
+         (r"(?:tcp|udp)[46] \S*[:.](\d+)<->\*[:.]\*,()", "/usr/bin/nettop", "-L", "1", "-n", "-x"))  # on macOS 27 the first names no other program's
 # Of what online() sets, what an older pip (before 24.2) and Yarn (before 4.10) do not know. They say this then, and do nothing.
 UNKNOWN = {"PIP_USE_DEPRECATED": b"invalid choice: 'legacy-certs'", "YARN_NPM_MINIMAL_AGE_GATE": b"settings found: npmMinimalAgeGate"}
 AWAY = "192.0.2.1"  # an address that belongs to nobody (RFC 5737)
@@ -122,38 +124,12 @@ def servers(*ports):
 async def listening(port):
     """The ports of this Mac where something listens already: a database, a debugger, a proxy that would go online for whoever asks it. `port` is the
     hub's, and so it is one of them. shortcut: as of now; what the human starts later can be reached by a command that runs by then."""
-    async def said(*argv):
-        process = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE)
-        return (await process.communicate())[0].decode(errors="replace")
-
-    # Not the end of a connection that a program has with somebody far away, as browsers have many: that hears nobody else.
-    found = re.findall(r"^(?:tcp\S*(?:\s+\d+){2}\s+\S+\.(\d+)\s+\S+\s+LISTEN\b|udp\S*(?:\s+\d+){2}\s+\S+\.(\d+)\s+\*\.\*)", await said("/usr/sbin/netstat", "-an"), re.M)
-    ports = {int(a or b) for a, b in found}
-    if int(port) not in ports:  # macOS 27 does not tell a program of others' any more, but one that is in use cannot be had
-        try:
-            ports = {p for tried in await asyncio.gather(*(said(sys.executable, "-I", __file__, "--ports", family, kind) for family in ("4", "6") for kind in ("tcp", "udp")))
-                     for p in json.loads(tried)}
-        except ValueError:
-            ports = set()
-    if int(port) not in ports:
-        raise NoFence("macOS does not say which ports are in use, and a command could reach what listens there")
-    return sorted(ports)
-
-
-def _in_use(family, kind):
-    """The ports of this Mac that cannot be had, because somebody has them."""
-    taken = []
-    for port in range(1, 1 << 16):
-        with socket.socket(socket.AF_INET6 if family == "6" else socket.AF_INET, socket.SOCK_STREAM if kind == "tcp" else socket.SOCK_DGRAM) as s:
-            if family == "6":
-                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-            try:
-                s.bind(("", port))
-            except OSError as e:
-                if e.errno not in (errno.EADDRINUSE, errno.EACCES):
-                    raise
-                taken.append(port)
-    return taken
+    for pattern, *argv in PORTS:
+        process = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, cwd="/")
+        ports = {int(a or b) for a, b in re.findall(pattern, (await process.communicate())[0].decode(errors="replace"), re.M)}
+        if int(port) in ports:
+            return sorted(ports)
+    raise NoFence("macOS does not say which ports are in use, and a command could reach what listens there")
 
 
 def packages(port):
@@ -361,8 +337,6 @@ def _try(port, pid, folder, home):
 if __name__ == "__main__":
     if sys.argv[1] == "--try":
         print(json.dumps(_try(*sys.argv[2:])))
-    elif sys.argv[1] == "--ports":
-        print(json.dumps(_in_use(*sys.argv[2:])))
     else:
         # A copy of launchctl gets through the rules and could have macOS start a job that is installed already. What has no way to macOS's
         # services has no way to that one, and all that it starts has none either.
