@@ -38,6 +38,25 @@ function run([what, ...args]) {
 }
 """
 
+SANDBOX = """
+import asyncio, os, socket, sys
+from pathlib import Path
+from agent_room import fence, verify
+
+async def main(home):
+    print("holds:", await fence.holds(home))
+    for name in ("repo", "tmp"):
+        (home / name).mkdir()
+    env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "HOME": str(home / "tmp"), "TMPDIR": str(home / "tmp")}
+    line = f'git init -q . && echo x > a && git add a && git status --short; cat "{sys.argv[2]}"; echo "read it: $?"'
+    with socket.create_server(("127.0.0.1", 0)) as hub:
+        closed = await fence.listening(hub.getsockname()[1])
+        code, tail = await verify.walled(line, env, home / "repo", 60, closed, (home / "repo", home / "tmp"), home / "rules", home)
+    print(tail.kept.decode())
+
+asyncio.run(main(Path(sys.argv[1])))
+"""
+
 
 def ax(*args, check=True):
     done = subprocess.run(["osascript", "-l", "JavaScript", "-e", SCRIPT, *args], capture_output=True, text=True, timeout=120)
@@ -98,6 +117,18 @@ def install(dmg):
     sealed(APP)
 
 
+def sandbox():
+    """The app's own Python puts a command into the sandbox, with the PATH that a program opened from the Dock has, and it holds."""
+    with tempfile.TemporaryDirectory(dir=Path.home()) as folder:
+        home, secret = Path(folder) / "hub", Path(folder) / "secret"
+        home.mkdir()
+        secret.write_text("SECRET")
+        done = subprocess.run([PYTHON, "-I", "-c", SANDBOX, home, secret], capture_output=True, text=True, timeout=120,
+                              env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(Path.home())})
+        print(done.stdout, done.stderr)
+        assert done.stdout.startswith("holds: None\n") and "A  a\n" in done.stdout and "read it: 1" in done.stdout and "SECRET" not in done.stdout
+
+
 def start(home):
     """Open the app as Finder does, and wake up the third of the demo's agents."""
     subprocess.run([PYTHON, "-I", "-c", PREPARE, home], check=True)
@@ -130,6 +161,7 @@ def program():
 
 def main(dmg):
     install(dmg)
+    sandbox()
     for name, end in ENDS.items():
         with tempfile.TemporaryDirectory() as folder:
             start(Path(folder) / "hub")
