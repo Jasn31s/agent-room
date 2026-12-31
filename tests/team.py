@@ -331,7 +331,7 @@ class Page(UiCase):
         await expect(self.agent_box("c").locator("option[disabled]")).to_have_text("Turbo")
 
     async def test_an_administrators_account_needs_git(self):
-        self.hub.live = self.hub.only_turbo = True
+        self.hub.needs_git = True  # also while the real AIs are off
         full, empty = Path(self.dir, "full"), Path(self.dir, "empty")
         for folder in (full, empty):
             folder.mkdir()
@@ -346,6 +346,7 @@ class Page(UiCase):
         await self.press(form, "Create room")
         await expect(form).to_be_hidden()
         self.assertEqual([tuple(r) for r in self.q("SELECT project_path, repository FROM rooms WHERE name='new'")], [(str(empty), 1)])
+        self.hub.live = self.hub.only_turbo = True
         for why, said in ((None, "They work in a sandbox"), ("that is why", "Not now: that is why.")):
             with self.subTest(why), mock.patch.object(self.hub, "no_turbo", lambda room, why=why: why):
                 await self.page.reload()

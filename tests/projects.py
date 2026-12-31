@@ -144,9 +144,12 @@ class Get(Repository, HubCase):
 
 
     async def test_an_empty_folder_becomes_a_project(self):
-        empty, full = self.outside / "empty", self.outside / "full"
-        for folder in (empty, full):
+        empty, full, begun = (self.outside / name for name in ("empty", "full", "begun"))
+        for folder in (empty, full, begun):
             folder.mkdir()
+        self.sh(f"git init -q {begun}; git config --file {self.user}/.gitconfig commit.gpgsign true; git config --file {self.user}/.gitconfig gpg.program false")
+        await self.hub.get_project(str(begun))  # as after a commit that failed
+        self.assertEqual(self.sh(f"git -C {begun} log --format=%s"), "Start")
         (empty / ".DS_Store").touch()  # Finder's
         (full / ".env").touch()
         for _ in range(2):
@@ -155,6 +158,9 @@ class Get(Repository, HubCase):
         await verify.make_copy(self.hub.home, str(empty), self.hub.home / "worktrees" / "x", "x", lambda base: None)  # an agent can begin there
         await self.refused(str(full), "has files but no git")
         self.assertFalse((full / ".git").exists())
+        self.sh(f"git init -q {full}")
+        await self.refused(str(full), "has files but no commit")
+        await self.refused(str(full / "gone"), f"there is no folder {full}/gone$")
         with mock.patch.object(Path, "home", lambda: empty.parent):
             await self.refused(str(empty.parent), "your home folder")
 

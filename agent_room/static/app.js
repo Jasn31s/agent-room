@@ -246,8 +246,8 @@ function render(next) {
     if (modes.find((el) => el.checked).disabled) turbo.form.elements.mode.value = state.only_turbo ? "turbo" : "workspace";
     put(turbo.parentElement.querySelector("span"), why ? `Not now: ${why}.` : BOXED);
     put($("only-turbo"), state.only_turbo ? ONLY_TURBO : "");
-    $("needs-git").hidden = !state.only_turbo;
   }
+  $("needs-git").hidden = !state.needs_git;
   const ready = state.profiles.some((p) => p.locked && !p.binary_path);  // the app has turned the real ones on before
   $("turn-on").hidden = $("real").hidden ||= state.live;
   put($("real"), ready ? "Turn on the real AIs" : "Connect a real AI");
@@ -517,7 +517,7 @@ for (const form of document.querySelectorAll("form[data-action]")) {
     if (form.busy) return;
     const mine = form.busy = new AbortController();
     const action = form.dataset.action, error = form.querySelector(".error"), given = Object.fromEntries(new FormData(form));
-    if (given.project_path && (state.only_turbo || !given.project_path.startsWith("/"))) {  // an address: this can take minutes. Or a folder that may need git
+    if (given.project_path && (state.needs_git || !given.project_path.startsWith("/"))) {  // an address: this can take minutes. Or a folder that may need git
       put(form.querySelector(".solid"), "Getting the project…");
       freeze(form, true);
       const got = await act("get_project", { address: given.project_path }, error, mine.signal);

@@ -62,8 +62,9 @@ def settings(mode, closed, here, git, boxed=False):
          "env": {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"}}  # what ends in the background starts turns that nobody asked for
     if mode == "workspace":
         s["sandbox"] = {"enabled": True, "failIfUnavailable": True,  # else commands run without it when it cannot start
-                        "autoAllowBashIfSandboxed": True, "filesystem": {"disabled": False, "denyRead": [KEYCHAINS], "denyWrite": [git]},
-                        "credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}]}}  # a command is not the agent
+                        "autoAllowBashIfSandboxed": True, "filesystem": {"disabled": False, "denyWrite": [git]},
+                        "credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}],  # a command is not the agent
+                                        "files": [{"path": KEYCHAINS, "mode": "deny"}]}}  # not denyRead: an allowRead of the user's own would lift that
     if boxed:  # the program itself is outside: it starts no hook of the user's with what the AI wrote, and tells no names of files from a home folder with git
         s |= {"disableAllHooks": True, "includeGitInstructions": False}
     return s

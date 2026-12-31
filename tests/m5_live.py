@@ -415,6 +415,14 @@ case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served
         hub.lock_provider("claude", "own")
         doctor.approve(hub, "claude")
         self.assertEqual(approved("claude"), [("personal", "", "")])
+        hub.add_profile("claude", "another", "")  # the same login. An agent belongs to one of them
+        hub.lock_provider("claude", "another")
+        doctor.approve(hub, "claude")
+        self.assertEqual(approved("claude"), [("another", "", "")])
+        hub.lock_provider("claude", "own")
+        with mock.patch.object(hub, "_unconfirmed", lambda provider: ["a"]), self.assertRaisesRegex(HubError, "not been confirmed stopped"):
+            doctor.approve(hub, "claude")
+        self.assertEqual(approved("claude"), [])  # and not the one that the box did not name
         hub.add_profile("codex", "personal", "", "/usr/local/bin/codex")
         doctor.approve(hub, "codex")
         self.assertEqual(approved("codex"), [("personal-real", "", "")])

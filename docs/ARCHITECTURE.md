@@ -643,7 +643,7 @@ provider; for Antigravity the hub also refuses a second stored profile.
   and then into the Keychain: for Codex by `codex login --with-api-key`; for Claude as an item of Agent Room's, which the `apiKeyHelper` in that profile's settings
   reads with macOS's own `security`. Claude Code puts that before a login, so a new login with a plan takes both away. What runs with the human's rights and
   outside a sandbox can read the item, as it can Claude Code's own login. A command in `workspace` runs unasked in Claude Code's own sandbox, which leaves the Keychain open: so the
-  hub closes `~/Library/Keychains` there (`denyRead`). Codex's sandbox is tried with it on GitHub's Macs too (`tests.mac_app_packed`).
+  hub closes `~/Library/Keychains` there, as a credential, which no `allowRead` of the human's own lifts. Codex's sandbox is tried with it on GitHub's Macs too (`tests.mac_app_packed`).
 - The UI shows each profile's rate-limit state from the provider's own events.
 - Known caveat from the Claude Code docs: two *Console* sign-ins without an API key are not kept apart by
   `CLAUDE_CONFIG_DIR`. Subscription logins and API keys are.
@@ -1544,7 +1544,8 @@ own that it reports ends it. Whatever either asks the broker for is denied. It h
   - It starts the hub with `--app`: only simulated agents can start in it. (An attached session, §3.4, is not
     started by the hub, so it can join, and the app cannot stop it.) With `--live` too it starts the hub only after Turn On, which closes the
     app and opens it again for that one run. Nothing of that is stored but the accounts: Turn On names the programs that the human has signed in to, and the hub adds and approves
-    for each the account that `doctor` checks (`approve`), because that is the one whose payer the box has named. Another one can be approved on the page after that.
+    for each the account that `doctor` checks (`approve`), because that is the one whose payer the box has named. If it can't be approved yet, because a crash has left an agent, none is.
+    Another one can be approved on the page after that.
   - **Connecting a real AI** (`ais.js`) does what `doctor`'s commands do, for somebody without a terminal: `doctor --json`, `install` and `sign-in`, all in `doctor.py`.
     The menu Real AIs asks for it, and so can the page, under Accounts. What opens then is the app's own: its boxes, and a window for an API key (§6). So the page, and what agents
     write into it, can ask, but can press nothing and never has the key. It installs only a package that has the known SHA-256 as a whole, so
@@ -1589,7 +1590,7 @@ own that it reports ends it. Whatever either asks the broker for is denied. It h
 - **In an account that administers the Mac** a real AI works only with Turbo, in the sandbox (§10.4): the hub makes, changes to and starts nothing else there
   (`only_turbo`). With the other three modes every file and key of the account can be read, and a command that the human allows has the rights of the
   account (threat model, §9), so those are for a standard one, best one of their own. Turbo needs git: an empty folder gets it by itself when a room is made for it there (`verify.begin`), and one with files is
-  refused, because only the human knows which of those an AI may see.
+  refused, because only the human knows which of those an AI may see. In the Mac app that is so also while the real AIs are off (`needs_git`).
 - `uv run --locked python -m agent_room doctor` checks for each of the two: the file, by the same SHA-256, and the login, by the
   program's own `auth status` or `login status`, which ask no model. It prints the command that repairs what is missing, and never the
   program's answer. It looks in Agent Room's home (§2), where the hub looks if a profile names no program and no config dir.

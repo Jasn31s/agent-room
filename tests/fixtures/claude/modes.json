@@ -152,6 +152,12 @@
        "name": "AGENT_ROOM_TOKEN",
        "mode": "deny"
       }
+     ],
+     "files": [
+      {
+       "path": "~/Library/Keychains",
+       "mode": "deny"
+      }
      ]
     },
     "autoAllowBashIfSandboxed": true,

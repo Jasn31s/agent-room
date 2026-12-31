@@ -221,9 +221,14 @@ def _claude_key(folder, key):
 
 def approve(hub, provider):
     """The human has signed in to this program in the Mac app and turned it on there, so its account is added and approved, also in the place of another
-    one: the app's box has said which one pays."""
-    known = hub.db.execute("SELECT name, binary_path, config_dir FROM profiles WHERE provider=?", (provider,)).fetchall()
-    name = next((one["name"] for one in known if not one["binary_path"] and not one["config_dir"]), None)
+    one: the app's box has said which one pays. That other one is no longer approved even if this one can't be yet, because a crash has left an agent."""
+    known = hub.db.execute("SELECT p.name, p.binary_path, p.config_dir, l.provider IS NOT NULL AS approved FROM profiles p "
+                           "LEFT JOIN provider_locks l ON l.profile_id=p.id WHERE p.provider=? ORDER BY approved DESC, p.id", (provider,)).fetchall()
+    one = next((one for one in known if not one["binary_path"] and not one["config_dir"]), None)
+    if one and one["approved"]:
+        return
+    hub.db.execute("DELETE FROM provider_locks WHERE provider=?", (provider,))
+    name = one and one["name"]
     if not name:
         name = "personal" if "personal" not in [one["name"] for one in known] else "personal-real"
         hub.add_profile(provider, name)

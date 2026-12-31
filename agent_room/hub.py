@@ -508,6 +508,7 @@ class Hub:
         _private_home(self.home)
         self._lock = _own(self.home)
         self.adapter_factory, self.live, self.only_turbo = adapter_factory, live, live and only_turbo
+        self.needs_git = only_turbo  # also while the real AIs are off: the Mac app turns them on later, and a room is what it was when it was made
         self.base_url = ""            # set by the server once it listens
         kept = self.home / "look"     # not in the database: that has one schema, and an existing one must still open
         look = kept.read_text(errors="replace") if kept.is_file() else ""  # a damaged file must not keep the hub from starting
@@ -792,7 +793,7 @@ class Hub:
         try:
             if address.startswith("/"):
                 _one_project(address, HubError)
-                return await git.begin(address)
+                return await git.begin(self.home, address)
             return await git.clone(self.home, address, os.path.expanduser(PROJECTS))
         except (git.GitError, OSError) as e:
             raise HubError(str(e) if isinstance(e, git.GitError) else f"the project could not be stored ({type(e).__name__})") from None

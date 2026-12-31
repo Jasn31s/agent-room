@@ -180,7 +180,9 @@ def keys():
         assert not [path for path in home.rglob("*") if path.is_file() and any(key.encode() in path.read_bytes() for key in KEYS.values())]
         helper = json.loads((home / "claude" / "settings.json").read_text())["apiKeyHelper"]
         auto = settings("workspace", [], folder, f"{folder}/.git")
-        opened = {**auto, "sandbox": {**auto["sandbox"], "filesystem": {"disabled": False}}}
+        opened = {**auto, "sandbox": {**auto["sandbox"], "credentials": {}}}
+        own = json.loads((home / "claude" / "settings.json").read_text())
+        (home / "claude" / "settings.json").write_text(json.dumps({**own, "sandbox": {"filesystem": {"allowRead": ["~/Library/Keychains"]}}}))  # it must not lift it
         got = []
         for given in (auto, opened):
             came.clear()

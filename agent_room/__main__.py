@@ -48,10 +48,10 @@ def say(text):
 
 
 async def main(live=False, app=False, accounts=()):
-    alone = live and administrator()
+    alone = (live or app) and administrator()
     hub = Hub(home(), adapter_for, live, only_turbo=alone)
     for provider in accounts:
-        with suppress(HubError):  # an agent that a crash has left holds the old one: then the human approves it on the page
+        with suppress(HubError):  # an agent that a crash has left holds the old one: then the human approves this one on the page
             approve(hub, provider)
     server, serving = await serve(hub)
     if fence.MAC:
@@ -73,7 +73,7 @@ async def main(live=False, app=False, accounts=()):
 
     say("Agent Room. " + ("The real Claude Code and Codex are ON until you quit. They use the login that you have given them: with an API key every "
                           "call costs money. They start when you press Start."
-                          if live else "Only simulated agents can start. Live ones are off.") + "\n" + (f"{ADMINISTRATOR}\n" if alone else "") +
+                          if live else "Only simulated agents can start. Live ones are off.") + "\n" + (f"{ADMINISTRATOR}\n" if hub.only_turbo else "") +
         "Enter prints another address. Ctrl-C stops every agent and quits.")
     address()
     try:

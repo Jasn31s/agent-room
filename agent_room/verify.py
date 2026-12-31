@@ -360,15 +360,21 @@ async def clone(home, address, into):
     return folder
 
 
-async def begin(folder):
-    """Make an empty folder a project with git, so that agents can have copies of it. One with files in it is left to the human: they know which of
-    those an AI may see. Returns it."""
-    if not os.path.lexists(os.path.join(folder, ".git")):
-        if set(os.listdir(folder)) - {".DS_Store"}:
-            raise GitError("that folder has files but no git, and here each real AI works on a copy that git makes. Choose an empty folder, or enter this "
-                           "in Terminal, in that folder: git init && git add . && git commit -m Start. What you commit, the AIs can read")
-        await _git("init", "--quiet", cwd=folder)
-        await _git("-c", "user.name=Agent Room", "-c", "user.email=agent-room@localhost", "commit", "--quiet", "--allow-empty", "-m", "Start", cwd=folder)
+async def begin(home, folder):
+    """See to it that agents can have copies of this folder, and return it. An empty one becomes a project with git. One with files but no commit is left
+    to the human: they know which of those an AI may see."""
+    if not os.path.isdir(folder):
+        raise GitError(f"there is no folder {folder}")
+    there = os.path.lexists(os.path.join(folder, ".git"))
+    if there and await commit(home, folder, "HEAD"):
+        return folder
+    if set(os.listdir(folder)) - {".DS_Store", ".git"}:
+        raise GitError(f"that folder has files but {'no commit' if there else 'no git'}, and here each real AI works on a copy that git makes. Choose an empty folder, "
+                       "or enter this in Terminal, in that folder: git init && git add . && git commit -m Start. What you commit, the AIs can read")
+    if not there:
+        await _git("init", "--quiet", "--template=", cwd=folder)
+    await _git("-c", "user.name=Agent Room", "-c", "user.email=agent-room@localhost", "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty",
+               "-m", "Start", cwd=folder)
     return folder
 
 
