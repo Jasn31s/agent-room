@@ -1,0 +1,24 @@
+# A trial, not a part of the app: which ports does a deny rule keep closed?
+name: Port trial
+on:
+  push:
+    branches: [claude/optimistic-pascal-skbpnq]
+permissions:
+  contents: read
+concurrency:
+  group: port-trial
+  cancel-in-progress: true
+jobs:
+  ports:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 port-trial/port.py
+      - run: /usr/sbin/netstat -an | head -60

@@ -2,7 +2,7 @@
 name: Sandbox trial
 on:
   push:
-    branches: [claude/optimistic-pascal-skbpnq]
+    branches: [none]
 permissions:
   contents: read
 concurrency:
