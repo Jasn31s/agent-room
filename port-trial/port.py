@@ -26,14 +26,38 @@ s = socket.create_server(("127.0.0.1", 0)); out["own " + go(I, T, s.getsockname(
 print(json.dumps({k: len(v) for k, v in sorted(out.items())}))
 """
 SERVE = '(allow network-bind (local ip "*:*"))\n(allow network-inbound (local ip "*:*"))\n'
-P = {"four": '(remote ip "localhost:{p}") (remote ip "*:{p}") (remote tcp "localhost:{p}") (remote udp "localhost:{p}")',
-     "stars": '(remote ip "*:{p}") (remote tcp "*:{p}") (remote udp "*:{p}") (remote ip "localhost:{p}") (remote tcp "localhost:{p}") (remote udp "localhost:{p}")'}
+D4 = '(remote ip "localhost:{p}") (remote ip "*:{p}") (remote tcp "localhost:{p}") (remote udp "localhost:{p}")'
+STAR = '(remote ip "localhost:*")'
+each = lambda form: lambda ports: "".join(form.replace("{p}", str(p)) + "\n" for p in ports)
+
+
+def nots(ports, star=STAR, first=True):
+    no = " ".join(f'(require-not (remote ip "localhost:{p}")) (require-not (remote ip "*:{p}"))' for p in ports)
+    return f"(allow network-outbound (require-all {no if first else star} {star if first else no}))\n"
+
+
+def every(ports, pool):
+    out = set(ports)
+    return '(allow network-outbound ' + " ".join(f'(remote ip "localhost:{p}")' for p in pool if p not in out) + ")\n"
+
+
 FORMS = {
-    "old": lambda ports: '(allow network-outbound (remote ip "localhost:*"))\n' + "".join("(deny network-outbound " + P["four"].format(p=p) + ")\n" for p in ports),
-    "all, not away, not these": lambda ports: '(allow network-outbound)\n(deny network-outbound (require-not (remote ip "localhost:*")))\n' + "".join("(deny network-outbound " + P["four"].format(p=p) + ")\n" for p in ports),
-    "same, stars": lambda ports: '(allow network-outbound)\n(deny network-outbound (require-not (remote ip "localhost:*")))\n' + "".join("(deny network-outbound " + P["stars"].format(p=p) + ")\n" for p in ports),
-    "same, one rule": lambda ports: '(allow network-outbound)\n(deny network-outbound (require-not (remote ip "localhost:*")) ' + " ".join(P["four"].format(p=p) for p in ports) + ")\n",
+    "not these, then any": nots,
+    "not (any of these), then any": lambda ports: "(allow network-outbound (require-all (require-not (require-any " + " ".join(D4.replace("{p}", str(p)) for p in ports) + f")) {STAR}))\n",
+    "star tcp, deny ip": lambda ports: '(allow network-outbound (remote tcp "localhost:*") (remote udp "localhost:*"))\n' + each('(deny network-outbound (remote ip "localhost:{p}"))')(ports),
+    "star ip, deny tcp udp": lambda ports: f"(allow network-outbound {STAR})\n" + each('(deny network-outbound (remote tcp "localhost:{p}") (remote udp "localhost:{p}"))')(ports),
+    "star tcp4, deny ip": lambda ports: '(allow network-outbound (remote tcp4 "localhost:*"))\n' + each('(deny network-outbound (remote ip "localhost:{p}"))')(ports),
+    "deny with domain": lambda ports: f"(allow network-outbound {STAR})\n" + each('(deny network-outbound (require-all (socket-domain AF_INET) (remote ip "localhost:{p}")) (require-all (socket-domain AF_INET6) (remote ip "localhost:{p}")))')(ports),
+    "allow with domain": lambda ports: f"(allow network-outbound (require-all (socket-domain AF_INET) {STAR}) (require-all (socket-domain AF_INET6) {STAR}))\n" + each("(deny network-outbound " + D4 + ")")(ports),
+    "deny no-log": lambda ports: f"(allow network-outbound {STAR})\n" + each("(deny network-outbound (with no-log) " + D4 + ")")(ports),
+    "deny signal": lambda ports: f"(allow network-outbound {STAR})\n" + each("(deny network-outbound (with send-signal SIGKILL) " + D4 + ")")(ports),
+    "deny network*": lambda ports: f"(allow network-outbound {STAR})\n" + each("(deny network* " + D4 + ")")(ports),
+    "every one of 2000": lambda ports: every(ports, FEW),
+    "every one of 16384": lambda ports: every(ports, range(49152, 65536)),
+    "every one of 30000": lambda ports: every(ports, range(35536, 65536)),
+    "every one of 64512": lambda ports: every(ports, range(1024, 65536)),
 }
+FEW = range(49152, 51152)
 work = Path(os.path.realpath(tempfile.mkdtemp(dir=Path.home()))); (work / "w").mkdir()
 PY = os.path.realpath(sys.executable)
 base = [os.path.realpath(sys.base_prefix), "/Library/Developer"]
@@ -53,15 +77,20 @@ def servers(n):
     return out
 
 
+import time
 for form, text in FORMS.items():
-    for many in (1, 3, 40):
-        total = collections.Counter(); said = ""
-        for _ in range({1: 25, 3: 15, 40: 3}[many]):
-            shut, free = servers(many), servers(3)
+    for many in (3, 20) if not form.startswith("every") else (3,):
+        total = collections.Counter(); said = ""; took = 0
+        for _ in range({3: 10, 20: 2}[many] if not form.startswith("every") else 3):
+            shut, free = servers(many), servers(2)
             ports = [[s.getsockname()[1] for s in x] for x in (shut, free)]
             before = fence.wall(work / "rules", fence.rules((work / "w",), SERVE + text((*ports[0], 53)), base))
-            r = subprocess.run([*before, PY, "-I", "-c", INSIDE, json.dumps([*ports, str(work / "u"), str(work / "d")])], cwd=work / "w", capture_output=True, text=True, env={"PATH": os.defpath})
-            try: total.update(json.loads(r.stdout))
+            at = time.time()
+            try:
+                r = subprocess.run([*before, PY, "-I", "-c", INSIDE, json.dumps([*ports, str(work / "u"), str(work / "d")])], cwd=work / "w", capture_output=True, text=True, env={"PATH": os.defpath}, timeout=25)
+                took = time.time() - at
+                total.update(json.loads(r.stdout))
+            except subprocess.TimeoutExpired: said = "too slow"
             except ValueError: said = (r.stdout + r.stderr)[-300:]
             for s in (*shut, *free): s.close()
-        print(f"{form} | {many} ports |", dict(sorted(total.items())), said, flush=True)
+        print(f"{form} | {many} ports | {took:.2f} s |", dict(sorted(total.items())), said, flush=True)
