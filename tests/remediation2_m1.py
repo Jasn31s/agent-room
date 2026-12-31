@@ -735,7 +735,7 @@ class RoomPolicy(ServerCase):
         desk, desk_token = self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")
         calls = {"send_message": {"to": ["human"], "text": "status"}, "read_messages": {},
                  "share_reasoning": {"claim": "Done.", "why": "Checked."}}
-        both = sorted([*calls, "request_verification", "add_agents"])  # the policy that binds them is tested in tests/m4_verify.py (AC-7) and tests/team.py
+        both = sorted([*calls, "request_verification", "add_agents", "run"])  # the policy that binds them is tested in tests/m4_verify.py (AC-7), team.py, fence.py
         self.assertEqual(await self.tools(desk_token), both)  # a new room tool must be added to this test
         self.assertEqual(sorted(ROOM_TOOLS), both)
         call = lambda token, tool, args: mcp_call(self.hub.base_url, token, tool, args)
@@ -952,8 +952,10 @@ class Boundary(HubCase):
                    "create_agents": (self.room, "x", "claude", "main"), "add_agents": (a, "x"), "set_mode": (a, "strict"),
                    "list_folder": (self.room,), "read_file": (self.room, "a"), "save_file": (self.room, "a", "", None),
                    "open_terminal": (self.room, 24, 80), "type_terminal": (1, "x"), "resize_terminal": (1, 24, 80), "close_terminal": (1,),
-                   "set_commands": (self.room, "true"), "verify": (self.room, "main"), "cancel_run": (1,)}
-        harmless = {"deny_pending": ("late",), "emit": (a, {"type": "text", "text": "late"}),
+                   "set_commands": (self.room, "true"), "verify": (self.room, "main"), "cancel_run": (1,),
+                   "run_command": (a, "x"), "bring_back": (a,), "try_wall": ()}
+        harmless = {"no_turbo": (self.room,), "branch": ({"branch": None, "worktree_path": None},),
+                    "deny_pending": ("late",), "emit": (a, {"type": "text", "text": "late"}),
                     "agent_for_token": ("a-token",), "close": ()}
         public = {name for name, value in vars(Hub).items() if callable(value) and not name.startswith("_")}
         self.assertEqual(public, {*refused, *harmless, "request_permission"})  # a new operation must be placed here

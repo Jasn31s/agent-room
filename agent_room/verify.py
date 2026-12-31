@@ -697,6 +697,14 @@ def _shown(tails, where):
     return text[EDGE if cut else 0:][-OUTPUT:]  # the rest of a secret at the edge is not recognized, so it goes too
 
 
+def own_folders(*folders):
+    """What a command behind the wall needs beside its work. One that an earlier command made a link instead is a folder again: nothing would work there."""
+    for folder in folders:
+        if folder.is_symlink():
+            folder.unlink()
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+
 async def walled(line, env, cwd, limit, closed, write, rules, home, read=(), out=None):
     """_execute() a line behind the wall (§10.3), where it changes the folders in `write` alone, and reads those, `read` and this Mac's tools.
     It reaches the servers on this Mac but those on the ports in `closed`, with None the package stores, and with () nothing. `rules` is where the
