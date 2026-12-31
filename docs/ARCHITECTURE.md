@@ -1,16 +1,16 @@
 # Agent Room V1 — Architecture
 
-Status: 2026-12-21. M1 is implemented. It failed an independent audit ([AUDIT_M1.md](AUDIT_M1.md)),
-was corrected ([M1_REMEDIATION.md](M1_REMEDIATION.md)), failed re-verification
-([M1_REVERIFICATION.md](M1_REVERIFICATION.md)), was corrected again
-([M1_REMEDIATION_2.md](M1_REMEDIATION_2.md)), failed re-verification a second time
-([M1_REVERIFICATION_2.md](M1_REVERIFICATION_2.md)) and has been corrected a third time
-([M1_REMEDIATION_3.md](M1_REMEDIATION_3.md)), which also removed the migration of experimental
+Status: 2026-12-21. M1 is implemented. It failed an independent audit ([AUDIT_M1.md](notes/AUDIT_M1.md)),
+was corrected ([M1_REMEDIATION.md](notes/M1_REMEDIATION.md)), failed re-verification
+([M1_REVERIFICATION.md](notes/M1_REVERIFICATION.md)), was corrected again
+([M1_REMEDIATION_2.md](notes/M1_REMEDIATION_2.md)), failed re-verification a second time
+([M1_REVERIFICATION_2.md](notes/M1_REVERIFICATION_2.md)) and has been corrected a third time
+([M1_REMEDIATION_3.md](notes/M1_REMEDIATION_3.md)), which also removed the migration of experimental
 databases (§7). It passed independent functional acceptance at `1b4e33c`; the two follow-ups that review raised
-(F1, F2) are addressed in [M1_FOLLOWUP.md](M1_FOLLOWUP.md). M2, the adapters, is accepted at `8bfb7bf`. M3, the web UI, is
-implemented ([M3_IMPLEMENTATION.md](M3_IMPLEMENTATION.md)). M4, worktrees and the verifier, is implemented
-([M4_IMPLEMENTATION.md](M4_IMPLEMENTATION.md)). The M5 fixes, what the real Claude Code and Codex need before a first
-chat, are implemented ([M5_FIXES_IMPLEMENTATION.md](M5_FIXES_IMPLEMENTATION.md)), and so are `doctor` and the switch `--live` ([M5_PLAN.md](M5_PLAN.md)). Both programs
+(F1, F2) are addressed in [M1_FOLLOWUP.md](notes/M1_FOLLOWUP.md). M2, the adapters, is accepted at `8bfb7bf`. M3, the web UI, is
+implemented ([M3_IMPLEMENTATION.md](notes/M3_IMPLEMENTATION.md)). M4, worktrees and the verifier, is implemented
+([M4_IMPLEMENTATION.md](notes/M4_IMPLEMENTATION.md)). The M5 fixes, what the real Claude Code and Codex need before a first
+chat, are implemented ([M5_FIXES_IMPLEMENTATION.md](notes/M5_FIXES_IMPLEMENTATION.md)), and so are `doctor` and the switch `--live` ([M5_PLAN.md](notes/M5_PLAN.md)). Both programs
 have been run offline, with made-up logins and a stand-in for their models. Nothing here has been run against a real login or a
 real model. [Appendix A](#appendix-a--what-was-verified-and-how) sorts every vendor
 claim into four groups: checked against the real binary in the cloud, run offline with the real
@@ -982,7 +982,7 @@ up after five minutes and does not say so: the request would stay open, and an a
 
 **The user's other MCP servers** are left alone. Claude Code and Codex load what their own profile configures, and nothing that the
 project does (§3.1, §3.2). Two ways are left in which a project can still start a program. A server of the user's that starts
-with `npx` or `python -m` loads what the project has put in its place (README). And both CLIs look at git unasked, and a `.git`
+with `npx` or `python -m` loads what the project has put in its place ([GUIDE](GUIDE.md#what-a-room-changes-for-your-own-setup)). And both CLIs look at git unasked, and a `.git`
 that came with the project can name programs. Whether calls to the user's tools ask for approval follows each
 provider's own setting: Claude Code asks by default, which reaches the broker; Codex
 asks except for a tool that says it only reads, unless the server's `default_tools_approval_mode` says otherwise. A room's
@@ -1155,7 +1155,7 @@ register, receive a turn or overwrite a later one, however late its startup comp
   it. Because the comparison is on text, the hub's home and every profile directory are stored as absolute paths. Room messages are not exempt: a message that names
   such a path is refused, and the agent can rephrase.
   The deny covers the whole home and exempts nothing. That is why agents' worktrees are beside the home and not in
-  it ([M4_PLAN.md](M4_PLAN.md) §1 compares the options). The path that a file tool is given is also judged by where it
+  it ([M4_PLAN.md](notes/M4_PLAN.md) §1 compares the options). The path that a file tool is given is also judged by where it
   leads from the agent's folder, through `..` or a symbolic link. If a link takes it elsewhere, the request says so (`leads to`):
   a project can bring a link to any place, and its name in the project would be all that the human sees. A path with `..` behind a link leads
   to two places, as its text says and as the link says, and programs differ in which one they take: so both are judged. An allow
@@ -1424,7 +1424,7 @@ and one test that starts the real Claude Code and Codex, offline and with made-u
 | `unittest tests.team` | several agents at once, their model and thinking level, a lead that adds agents (§8), and Turbo (§9) |
 | `unittest tests.fence` | the sandbox (§10.3) and an agent that works in it (§10.4). What needs macOS is skipped elsewhere; `mac-app.yml` runs it on GitHub's Macs |
 | `tests/attacks/attacks.sh` | some sixty attacks on the sandbox from inside, each also tried outside to see that it works there. On a Mac only; `sandbox.yml` runs it with macOS 15, 26 and 27 |
-| `tests.mac_app_packed` | the finished app from its `.dmg`, used through macOS's accessibility. On a Mac only; the workflow `mac-app.yml` runs it on two of GitHub's, with macOS 26 and 15 |
+| `tests.mac_app_packed` | the finished app from its `.dmg`, used through macOS's accessibility. On a Mac only; the workflow `mac-app.yml` runs it on two of GitHub's, with macOS 26 and 15. A release that a human publishes is built and tried there too, and gets the `.dmg` only if all of it passes |
 | `tests.superseded` | runs the three independent suites and passes only if exactly the superseded tests do not |
 | `tests.audit_mutations` | the audit's ten mutations, against the baseline |
 | `tests.remediation_mutations` | one mutation per correction and per M2 rule, against the thirteen M1 and M2 suites |
@@ -1577,7 +1577,7 @@ own that it reports ends it. Whatever either asks the broker for is denied. It h
   Code's because the hub says so, §3.1.) That is acceptable in V1. An allowed commit runs outside the sandbox, so the git of every
   agent starts no hooks (`core.hooksPath` in its environment): the agent may have written them. Claude Code does not start at `workspace`
   in a folder with `*`, `?`, `[` or `]` in its path, because its sandbox takes a path for a pattern.
-- **The real programs start only with `--live`,** for that one run ([M5_PLAN.md](M5_PLAN.md), section 3). It is not stored, no variable
+- **The real programs start only with `--live`,** for that one run ([M5_PLAN.md](notes/M5_PLAN.md), section 3). It is not stored, no variable
   sets it, and the page only shows it. Without it the gate of M2 holds: simulated programs only. With it the hub starts nothing but
   Claude Code and Codex, each only if the file is to the byte the Mac program of the accepted version (SHA-256, before each start).
   `tests.real_programs` has tried those versions as they are for Linux, never the Mac programs. The hub starts them directly, with `PATH`, the account's own `HOME`, `USER` and `TMPDIR`, their config dir, no updates, and the launch's token.
@@ -1599,8 +1599,8 @@ own that it reports ends it. Whatever either asks the broker for is denied. It h
 | M2 | Claude, Codex and ACP adapters against fake CLIs and fixtures; contract tests; the no-login checks against the real `claude` and `codex` binaries. | Cloud | Tier 1 green on the pinned versions. |
 | M3 | Web UI: timeline, composer, permission queue, profiles, agent controls. | Cloud | Playwright flows green against fakes. |
 | M4 | Worktrees and the verifier. | Cloud | A verification run on a fixture repo is recorded and posted. |
-| M5 fixes | What the real Claude Code and Codex need before a first chat ([M5_FIXES_PLAN.md](M5_FIXES_PLAN.md)). | Cloud | A test for each of its 24 rows passes, and `tests.real_programs` shows each with the real programs, offline. |
-| M5 | `doctor`, the switch `--live`, the live checklist ([M5_PLAN.md](M5_PLAN.md)). | Mac, via Remote Control | Tier 3 checklist passes for each provider. |
+| M5 fixes | What the real Claude Code and Codex need before a first chat ([M5_FIXES_PLAN.md](notes/M5_FIXES_PLAN.md)). | Cloud | A test for each of its 24 rows passes, and `tests.real_programs` shows each with the real programs, offline. |
+| M5 | `doctor`, the switch `--live`, the live checklist ([M5_PLAN.md](notes/M5_PLAN.md)). | Mac, via Remote Control | Tier 3 checklist passes for each provider. |
 
 M1 is the first code. Nothing before M5 needs the Mac or a login.
 
@@ -1650,7 +1650,7 @@ M1 is the first code. Nothing before M5 needs the Mac or a login.
 | Claude Code's `Bash` input carries `dangerouslyDisableSandbox` and `allowed_domains` next to `command`, which is why a command's identity is more than its text (§9). | Type definitions in `@anthropic-ai/claude-agent-sdk` 0.3.358 |
 
 **Run offline with the real programs** (Claude Code 2.1.358 and Codex 0.180.0 on Linux; no network, made-up logins, a stand-in for
-their models). `tests.real_programs` repeats it row by row; the letters are the rows of [M5_FIXES_PLAN.md](M5_FIXES_PLAN.md):
+their models). `tests.real_programs` repeats it row by row; the letters are the rows of [M5_FIXES_PLAN.md](notes/M5_FIXES_PLAN.md):
 
 | Claim | Row |
 |---|---|

@@ -1,9 +1,12 @@
 # Builds the Mac app and tries the finished one on a Mac (ARCHITECTURE §11). The .dmg is under Artifacts of each run that passed, for 90 days.
+# When a human publishes a release, it is built and tried from that version, and put into the release for the README's Download button.
 name: Mac app
 on:
   push:
     branches: [claude/mac-app]
     paths-ignore: ["**.md"]
+  release:
+    types: [published]
   workflow_dispatch:
 permissions:
   contents: read
@@ -49,3 +52,19 @@ jobs:
           path: app/dist/Agent-Room-*.dmg
           archive: false
           if-no-files-found: error
+  release:
+    if: github.event_name == 'release'
+    needs: dmg
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:  # only here, where nothing of the repository or of npm runs
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '[.artifacts[] | select(.name | endswith(".dmg")).id] | max')
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > Agent-Room.dmg  # the .dmg itself: it was uploaded without an archive
+          gh release upload "$TAG" Agent-Room.dmg --clobber --repo "$GITHUB_REPOSITORY"

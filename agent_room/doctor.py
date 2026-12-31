@@ -24,7 +24,7 @@ from .adapters import CONFIG_VARS, PROGRAMS, NotTheAcceptedProgram, claude, code
 from .hub import _private_home
 
 ADMINISTRATOR = """This account administers this Mac, so a command of an AI could change anything on it. The real Claude Code and Codex run only in a
-standard account of their own, without your files and keys: see section 4 of M5_PLAN.md."""
+standard account of their own, without your files and keys: see section 4 of docs/notes/M5_PLAN.md."""
 REGISTRY = "https://registry.npmjs.org"
 # For each program: its name, its package, how it is asked for its login, and how it logs in.
 CHECKS = {
