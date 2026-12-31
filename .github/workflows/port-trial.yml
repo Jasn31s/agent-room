@@ -23,4 +23,4 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: 0.11.32
-      - run: uv run --locked --group ui python -m unittest -v tests.fence
+      - run: uv run --locked python -u port-trial/${{ matrix.os == 'xcode-27' && 'light' || 'xc' }}.py
