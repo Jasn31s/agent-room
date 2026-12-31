@@ -1041,7 +1041,7 @@ prompt per command. It is safe to offer only because each agent has its own work
 every answer is on record as `turbo` and has its line in the conversation. That is so **for simulated agents only**. A hub that was started with `--live`
 gives it only to an agent that works in the sandbox (§10.4), and there the sandbox decides and not the words of a command. It refuses it, whoever
 asks, where there is no sandbox or it does not hold. When such a hub starts, each agent that has Turbo without the sandbox goes back to `workspace`
-for good, with a line in its room; and one that has worked in either place can't change to the other. The human chooses Turbo for an agent, when they add
+for good, with a line in its room; and one that has been started in either place can't change to the other. The human chooses Turbo for an agent, when they add
 it or later on the page (`choices`, §7). No agent can: a lead that has it passes it on, and no other. What it does not answer for a simulated agent:
 
 - What the hub denies to every agent, and what a rule of the human's denies, is denied.
@@ -1305,8 +1305,9 @@ An agent saying "tests pass" is a claim. A `test_runs` row is a fact the hub pro
   judged again. Until then the run ends with its agent's launch or interrupt; after that it does not depend on it.
 - A name means a branch, a tag, a remote branch, a full SHA or the beginning of one (7 digits or more), exactly. The hub
   does not leave it to git's rules, because under those a tag called `main`, which any agent can make, comes before the
-  branch. A name that means two different things is refused, also when one is in the project and the other in an agent's copy (§10.4), and so is one that is counted from another (`main~1`), or that
-  starts with `-`, even if a branch has that name.
+  branch. A name that means two different things in the project is refused, and so is one that is counted from another (`main~1`), or that
+  starts with `-`, even if a branch has that name. If you name the branch of an agent in the sandbox (§10.4), the commit in its copy is meant, and it is
+  refused if that one doesn't go on from the project's. Such an agent means its own copy, and any other agent the project.
 - Each run has a new folder in `verify/`, with a name that nobody can guess. So a process that outlived an earlier run does not
   find these files where its own were. On a Mac it could not reach them either (§10.3).
 - The commit is copied, with its history, into a new repository there, without a remote. It is copied and not borrowed
@@ -1358,7 +1359,7 @@ bring a link in its place and so decide where the next one goes.
 The hub's git gets nothing of the hub's environment but `PATH` and `HOME`, and at most 4 seconds for a call that takes
 none, because a named pipe in the project's `.git` would hold it up for ever. The price: a filter or a line-ending
 setting that only the project's config has is not applied to an agent's worktree or a run. One in the user's own config
-is. A project that uses SHA-256 is refused, and so is a partial clone that lacks the files.
+is, but not in a run in the sandbox, and never that of Git LFS. A project that uses SHA-256 is refused, and so is a partial clone that lacks the files.
 
 **A task that an agent is kept going on** (`Hub.persist`) is a loop around these runs. Only the page can begin one: no MCP tool does. It is for one idle
 agent that can write, in a git project, and lives in memory, on the agent's launch: it ends with that launch, and a restart of the hub does not bring it

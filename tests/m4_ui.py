@@ -141,12 +141,16 @@ class Tests(UiCase):
         turbo = form.get_by_role("radio", name="Turbo")
         await self.seen(form, "Not now: Agent Room is still trying out its sandbox.")
         await expect(turbo).to_be_disabled()
-        self.hub.try_wall()
-        await self.hub._wall
-        await expect(turbo).to_be_enabled()
+        with mock.patch.object(fence, "holds", mock.AsyncMock(return_value="it does not start on this Mac (TimeoutError)")):
+            self.hub.try_wall()
+            await self.hub._wall
+        await self.seen(form, "it does not start on this Mac (TimeoutError). Choose it all the same to have the sandbox tried again.")
         await self.fill(form, Name="t")
         await turbo.check()
+        await self.press(form, "Add agent")
+        await self.seen(form, "the sandbox does not hold on this Mac")
         await self.seen(form, "on its own copy of the project, without the internet, your other files or your logins")
+        await turbo.check()
         await self.press(form, "Add agent")
         await self.seen(self.agent_box("t"), "Idle")
         await self.open_row("t")
@@ -154,7 +158,7 @@ class Tests(UiCase):
         await self.seen(box, "What it commits comes into your project only when you bring it back.")
         await self.seen(box, "on its own copy of the project. \"Bring its work back\" puts what it has committed on the branch room/code/t")
         await expect(box.locator("option:not([disabled])")).to_have_text(["Turbo"])
-        await self.seen(box, "It has worked already, so it can't change from Turbo any more: add a new agent for that.")
+        await self.seen(box, "It has been started before, so it can't change from Turbo any more: add a new agent for that.")
         await self.page.locator("#text").fill("/audit")
         await self.seen(self.page.locator("#keys"), "but with Turbo your own skills don't work")
         await self.page.locator("#text").fill("")
@@ -166,7 +170,7 @@ class Tests(UiCase):
         await expect(self.page.locator("#cards li")).to_have_count(0)
         await self.press(box, "Bring its work back")
         await self.seen(self.page.locator("#messages"), "is in your project now, on the branch room/code/t.")
-        await expect(self.page.locator("#news")).to_have_text("The work of t is on the branch room/code/t now.")  # for a screen reader
+        await expect(self.page.locator("#news")).to_have_text(f"The work of t up to commit {self.sh('git rev-parse room/code/t')[:12]} is on the branch room/code/t now.")  # for a screen reader
         await expect(box.get_by_role("button", name="Bring its work back")).to_be_focused()  # although it was off for a while
         self.assertEqual(self.sh("git log --format=%s room/code/t; ls"), "two\nwork\na.txt")
         await self.given("cat b.txt")

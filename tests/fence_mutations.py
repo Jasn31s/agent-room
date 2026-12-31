@@ -43,6 +43,8 @@ CASES = [
     ("told", "fence", "refused.add(name or", "str(name or"),
     ("name", "fence", "if (asked := _asks_for(hello)) != name:", "if (asked := _asks_for(hello)) is None:"),
     ("hidden", "fence", "elif kind == 0xFE0D:", "elif False:"),
+    ("too late", "verify", "while code is not None and (name :=", "while (name :="),
+    ("no commit there", "hub", "if box and not a and sha and", "if box and not a and"),
     ("two names", "fence", "or len(found) != 1 ", ""),
     ("first port", "fence", 'KNOCK = """for port; do', 'KNOCK = """for port in $1; do'),
     ("ages", "fence", '"npm_config_before": day, "PIP_UPLOADED_PRIOR_TO": day,', ""),

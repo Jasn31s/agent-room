@@ -67,7 +67,7 @@ permissions. With Auto thinking on, no level is set and the model decides how ha
 like itself whenever its work splits up, without asking you, until twelve are running in the room.
 
 What an agent can do on its own is one of four, and you can change it in the agent's row. Between Auto and Turbo that counts at once; for the
-others stop the agent first. With the real AIs on, an agent that has worked keeps Turbo, or stays without it: add a new one instead.
+others stop the agent first. With the real AIs on, an agent that has been started once keeps Turbo, or stays without it: add a new one instead.
 
 - **Read only** and **Limited** ask before anything that could change something.
 - **Auto** works in the project without asking, and asks before it goes online or changes something elsewhere.

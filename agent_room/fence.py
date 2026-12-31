@@ -184,15 +184,15 @@ def online(port, cwd):
             "PIP_USE_DEPRECATED": "legacy-certs",  # else pip asks a service of macOS about each certificate
             "npm_config_before": day, "PIP_UPLOADED_PRIOR_TO": day,
             # Not in a project of uv's: it would be written into uv.lock, and each command without it would want to go online and make a new one.
-            # shortcut: one line that begins such a project and adds to it does that; have uv told by a file when somebody meets it.
-            **({} if (Path(cwd) / "pyproject.toml").exists() else {"UV_EXCLUDE_NEWER": day}),
+            # shortcut: one line that begins such a project and adds to it does that, and so does one that lies deeper; have uv told by a file then.
+            **({} if any(next(Path(cwd).glob(deep + "pyproject.toml"), None) for deep in ("", "*/", "*/*/")) else {"UV_EXCLUDE_NEWER": day}),
             "pnpm_config_minimum_release_age": minutes, "npm_config_minimum_release_age": minutes,  # pnpm 11 and 10
             "YARN_NPM_MINIMAL_AGE_GATE": minutes}
 
 
 def _asks_for(hello):
-    """The server that the first message of a TLS connection names. None if that is not one name for all to see: many sites lie at the address of a
-    store, and it is this name that leads to one. A second one can be hidden there (ECH)."""
+    """The server that the first message of a TLS connection names, or words for the human if a second one can be hidden there (ECH). None if that is
+    not one name for all to see: many sites lie at the address of a store, and it is this name that leads to one."""
     def number(at, size=2):
         return int.from_bytes(hello[at:at + size])
 
@@ -211,7 +211,7 @@ def _asks_for(hello):
             if kind == 0:
                 found.append(hello[at + 4:at + 4 + size])
             elif kind == 0xFE0D:
-                return None
+                return "a server whose name it hides (Bun before 1.3.14 always does that: update it)"
             at += 4 + size
         name = found[0][5:]
         if at != len(hello) or len(found) != 1 or found[0][:5] != (len(name) + 3).to_bytes(2) + b"\0" + len(name).to_bytes(2):

@@ -742,10 +742,9 @@ async def walled(line, env, cwd, limit, closed, write, rules, home, read=(), out
         if code:  # else its exit status would be taken for that of the line
             raise fence.NoFence(f"the sandbox does not start: {scrub(tail.kept.decode(errors='replace')).strip()[-200:]}")
         code, tail = await _execute([*wall, "/bin/sh", "-c", line], env, cwd, left(), out=out)
-        for name, words in fence.UNKNOWN.items():
-            if name in env and words in tail.kept:  # shortcut: all of the line again, because no setting is for new versions only
-                del env[name]
-                code, tail = await _execute([*wall, "/bin/sh", "-c", line], env, cwd, left(), out=out)
+        while code is not None and (name := next((n for n, words in fence.UNKNOWN.items() if n in env and words in tail.kept), None)):
+            del env[name]  # shortcut: all of the line again, because no setting is for new versions only
+            code, tail = await _execute([*wall, "/bin/sh", "-c", line], env, cwd, left(), out=out)
     if refused:  # whatever the exit status: with `npm install | tail` it is that of tail
         tail.data_received(f"\nAgent Room: this may only reach npm and PyPI, and it wanted {', '.join(sorted(refused))}\n".encode())
     return code, tail

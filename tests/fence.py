@@ -145,7 +145,7 @@ class Gate(unittest.IsolatedAsyncioTestCase):
         other = b"\x00\x00\x00\x0d\x00\x0b\x00\x00\x08evil.org"
         async with fence.gate(self.refused, self.connect) as port:
             for said, told in ((hello("evil.workers.dev"), "evil.workers.dev"), (hello(None), None), (longer(name, name + other), None), (longer(name, other + name), None),
-                               (longer(name, name + b"\xfe\x0d\x00\x01x"), None), (good.replace(name, name[:6] + b"\x0a" + name[7:]), None), (b"GET / HTTP/1.1\r\n\r\n", None)):
+                               (longer(name, name + b"\xfe\x0d\x00\x01x"), "a server whose name it hides (Bun before 1.3.14 always does that: update it)"), (good.replace(name, name[:6] + b"\x0a" + name[7:]), None), (b"GET / HTTP/1.1\r\n\r\n", None)):
                 self.refused.clear()
                 self.assertNotIn(b"store:\x16", await self.say(port, "CONNECT pypi.org:443 HTTP/1.1", said))
                 self.assertEqual(self.refused, {told or "a server that it did not name"})
@@ -275,13 +275,20 @@ class StandIn(Runs):
                              "[ -z \"$YARN_NPM_MINIMAL_AGE_GATE\" ] || echo 'Unrecognized or legacy configuration settings found: npmMinimalAgeGate' | tail; echo $HTTPS_PROXY")
         self.assertEqual(run["state"], "passed")
         self.assertRegex(run["output_tail"], r"^began\nhttp://127\.0\.0\.1:\d+\n$")
+        pip = "{ [ -z \"$PIP_USE_DEPRECATED\" ] || { echo \"invalid choice: '$PIP_USE_DEPRECATED'\"; false; }; }"
+        yarn = "{ [ -z \"$YARN_NPM_MINIMAL_AGE_GATE\" ] || { echo settings found: npmMinimalAgeGate; false; }; }"
+        for line in (f"{pip} && {yarn} && echo both", f"{yarn} && {pip} && echo both"):
+            self.assertEqual((await self.ran(line))["output_tail"], "both\n")
+        with mock.patch.object(hub_module, "VERIFY_TIMEOUT", 2):  # what it said by then stays
+            self.assertIn("invalid choice", (await self.ran(f"{pip}; sleep 60"))["output_tail"])
 
     async def test_uv_is_told_the_age_only_where_it_does_not_write_it_down(self):
         self.wall("/usr/bin/env")
         told = "echo [${UV_EXCLUDE_NEWER%%-*}]"
         self.assertRegex((await self.ran(told))["output_tail"], r"^\[20\d\d\]\n$")
-        self.commit("touch pyproject.toml")
-        self.assertEqual((await self.ran(told))["output_tail"], "[]\n")
+        for folder in ("a/backend", "."):
+            self.commit(f"git rm -rq --ignore-unmatch a; mkdir -p {folder}; touch {folder}/pyproject.toml")
+            self.assertEqual((await self.ran(told))["output_tail"], "[]\n")
 
     async def test_the_tools_in_the_home_folder_are_told_where_it_is(self):
         self.wall("/usr/bin/env")
@@ -519,6 +526,8 @@ class Boxed(Runs):
             await self.refused(f"names two commits: {self.sh('git rev-parse room/code/t')} in your project", self.hub.verify(self.room, name))
         run = await self.ends(await self.hub.verify(self.room, self.sh("git rev-parse room/code/t")), 60)
         self.assertEqual(run["output_tail"], "mine\n")
+        await self.hub.run_command(agent, "git checkout -q --orphan pages")
+        await self.refused("that is no commit of this project", self.hub.verify(self.room, "room/code/t"))
 
     async def test_half_a_pack_is_no_harm(self):
         """The hub can be killed while it writes one."""
