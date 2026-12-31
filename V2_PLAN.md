@@ -2,8 +2,8 @@
 
 Status: plan only, 2026-12-24. Since 30 December 2026 there is the Mac app (ARCHITECTURE §11), for the owner only, and Turbo for simulated agents (§9). Since 31 December there is also a sandbox and Turbo with Claude Code and Codex in it (§10.3, §10.4), in another
 way than here: the owner chose it on that day. It is made of macOS's own sandbox and not of `sandbox-runtime`, holds the commands and not the AI's program, which gets no tools
-instead, uses the everyday logins, and is a choice for each agent and not for a room. What sections 3 to 5 and decisions 1, 2 and 5 say about these is not how it is built.
-Nothing else in it is built. V2 starts after M5. Only its first step, a trial, can come earlier.
+instead, uses the everyday logins, and is a choice for each agent and not for a room. What the first page, sections 1 to 5 and decisions 1, 2 and 5 say about Turbo's rooms,
+fences and logins is not how it is built. Of the lead there is only that it can add agents like itself (§8). Nothing else in it is built. V2 starts after M5. Only its first step, a trial, can come earlier.
 
 ## The plan on one page
 

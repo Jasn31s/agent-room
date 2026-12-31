@@ -67,7 +67,7 @@ permissions. With Auto thinking on, no level is set and the model decides how ha
 like itself whenever its work splits up, without asking you, until twelve are running in the room.
 
 What an agent can do on its own is one of four, and you can change it in the agent's row. Between Auto and Turbo that counts at once; for the
-others stop the agent first.
+others stop the agent first. With the real AIs on, an agent that has worked keeps Turbo, or stays without it: add a new one instead.
 
 - **Read only** and **Limited** ask before anything that could change something.
 - **Auto** works in the project without asking, and asks before it goes online or changes something elsewhere.
@@ -88,13 +88,17 @@ What the sandbox does not do:
 
 - The AI's maker sees the code that the AI reads, as always.
 - What the agent wrote can do harm once you run it yourself, or push it to where something runs it. Look at it first, or run it under Tests.
-- To install packages a command may reach npm and PyPI, and nothing else. npm, pip, uv, pnpm and Yarn are told there to take no version that is younger
-  than three days. An agent that a text has tricked can tell them otherwise, and could send your code out that way: Agent Room sees which store a
-  program talks to, and not what it says there.
+- To install packages a command may reach npm and PyPI, and nothing else. npm, pip, uv, pnpm and Yarn are asked there to take no version that is younger
+  than three days. Old versions of them don't know how, and uv isn't asked in a project of its own, because it would write that into the project. An agent
+  that a text has tricked can tell them otherwise, and could send your code out that way: Agent Room sees which store a program talks to, and not what it
+  says there.
 - A command can start a server, and until it ends other devices in your network can reach that server.
-- Docker, Xcode, the iPhone simulator, browsers and web search don't work in it.
+- Docker, Xcode, the iPhone simulator, browsers, web search and your own skills don't work in it.
 
-The room's tests run in the same sandbox, whoever asks for them. If yours need more than that, you can choose for one run to have it outside.
+The room's tests run in the same sandbox, whoever asks for them. Those that you or an agent without Turbo ask for can also reach the servers on your Mac,
+such as a database, but not Agent Room. If yours need more than that, you can choose for one run to have it outside.
+
+Files that a project keeps with Git LFS are small placeholders in all folders that Agent Room makes: those of the agents, their copies and the test runs.
 
 **A project from GitHub.** In New room you can choose a folder, or paste the address of a public project on GitHub, GitLab or the like. Agent Room then gets
 it, with all of its history, and puts it into `Agent-Room` in your home folder, as `github.com+owner+project`. If you press Cancel meanwhile, it comes
@@ -111,6 +115,7 @@ and says so. What the agent may do stays the same: with Limited or Auto it still
 Each turn uses your plan, or costs money with an API key.
 
 **Your skills.** `/name` in front of a message tells the agents to use your skill of that name. It has to be in your own Claude Code or Codex settings.
+A real agent with Turbo can't use them.
 
 The window that opens can't start an agent yet, whatever its page says about accounts, because the real programs are off. To see it at
 work with simulated ones, choose Open Demo Room in the File menu.

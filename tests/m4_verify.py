@@ -380,8 +380,9 @@ class Worktrees(Repository, ServerCase):
             ("run", "_delete"), ("run", "_try_delete"),          # a run's folder
             ("make_worktree", "_try_delete"), ("make_copy", "_try_delete"),  # the folder in the home where a worktree or a copy is being made
             ("take", "_try_delete"),                             # the one there where the commits of a copy arrive
+            ("take", "rename"),                                  # a pack of them gets its name once it is whole
             ("set_branch", "rename"), ("set_branch", "unlink"),  # the branch of what comes back from a copy: its lock becomes it, or goes
-            ("own_folders", "unlink"),                           # a link in the place of an agent's own HOME or TMPDIR
+            ("own_folders", "unlink"),                           # a link or a file in the place of an agent's own HOME or TMPDIR
             ("clone", "_try_delete"), ("clone", "rename"),       # the one there where a project is being fetched, and the project to its place
             ("tidy", "_try_delete"),                             # the same two, when a hub starts
             ("_create", "unlink"),                               # a file that it has just made and could not write

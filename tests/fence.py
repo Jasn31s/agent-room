@@ -335,7 +335,7 @@ class Boxed(Runs):
 
     async def test_its_commands(self):
         agent = await self.boxed()
-        home = self.hub.home / "boxes" / str(agent)
+        home = Path(os.path.realpath(self.hub.home / "boxes" / str(agent)))
         said = await self.hub.run_command(agent, "echo $WALLED $HOME $TMPDIR [$HTTPS_PROXY]; cat a.txt; pwd")
         self.assertEqual(said, f"yes {home}/home {home}/tmp []\none\n{self.worktree(agent)}\n")
         for closed in (int(self.hub.base_url.rpartition(":")[2]), 5432):
@@ -643,7 +643,7 @@ class Wall(Runs):
             with contextlib.ExitStack() as held:
                 ports = [held.enter_context(socket.create_server(("127.0.0.1", 0))).getsockname()[1] for _ in range(many + 1)]
                 with tempfile.TemporaryDirectory(dir=self.hub.home) as folder:
-                    env = {"PATH": os.defpath}
+                    env = {"PATH": os.defpath, "TMPDIR": folder}
                     async def knock(*closed, folder=folder, env=env):  # noqa: E301
                         return await verify.walled("/usr/bin/nc -z -G 2 127.0.0.1 $OPEN", env, folder, 60, closed, (folder,), f"{folder}/../rules", self.hub.home)
                     env["OPEN"] = str(ports[0])
@@ -652,7 +652,7 @@ class Wall(Runs):
         with mock.patch.object(fence, "servers", lambda *ports, was=fence.servers: was(*ports) + '(allow network-outbound (remote tcp "localhost:*"))'):
             with socket.create_server(("127.0.0.1", 0)) as server, tempfile.TemporaryDirectory(dir=self.hub.home) as folder:
                 with self.assertRaisesRegex(fence.NoFence, "is not closed"):
-                    await verify.walled("true", {"PATH": os.defpath}, folder, 60, (server.getsockname()[1],), (folder,), f"{folder}/../rules", self.hub.home)
+                    await verify.walled("true", {"PATH": os.defpath, "TMPDIR": folder}, folder, 60, (server.getsockname()[1],), (folder,), f"{folder}/../rules", self.hub.home)
 
     async def test_what_a_run_can_do_and_what_not(self):
         secret = self.user / "secret"
