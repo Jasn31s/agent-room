@@ -619,6 +619,13 @@ class Boxed(Runs):
 @unittest.skipUnless(fence.MAC, "there is no such wall here")
 class Wall(Runs):
     """The real one, around real runs."""
+    maxDiff = None
+
+    async def asyncSetUp(self):
+        short = tempfile.TemporaryDirectory(dir=Path.home())  # as short as the app's: the path of a Unix socket has at most 103 letters
+        self.addCleanup(short.cleanup)
+        self.enterContext(mock.patch.object(tempfile, "tempdir", os.path.realpath(short.name)))
+        await super().asyncSetUp()
 
     async def test_it_holds_and_says_so_only_then(self):
         self.assertIsNone(await fence.holds(self.hub.home))
