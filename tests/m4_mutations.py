@@ -28,7 +28,8 @@ SUITE_TIMEOUT = 600  # seconds; unmutated, m4_verify takes about 105 alone, and 
 JS = "static/app.js"
 # Fragments that several cases change.
 CHECKOUT = 'await _git("checkout", "--quiet", "--detach", sha, cwd=repo, limit=left())'
-LOOK_UP = 'sha = await (git.head(self.home, project, a["branch"]) if own else git.commit(self.home, project, ref))'
+LOOK_UP = 'sha = await (self._head(box, ref if a and not own else "HEAD") if box else self._head(a) if own else git.commit(self.home, project, ref))'
+RUN_ENV = 'env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8",\n'
 GIT_ENV = 'env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": os.path.expanduser("~"), "LC_ALL"'
 READ_TREE = 'await _git(f"--git-dir={view}", f"--work-tree={tree}", "read-tree", "-u", "--reset", base, cwd=tree, limit=WRITE, GIT_INDEX_FILE=str(index))'
 BASE = "base = await _commit(view, _checked_out(own))"
@@ -73,12 +74,12 @@ def refusing(more):
     """hub.verify(), which does something more when it refuses."""
     return f"""{VERIFY}
         try:
-            return await self._verify(room_id, ref, agent_id, shown)
+            return await self._verify(room_id, ref, agent_id, shown, outside)
         except HubError as e:
             {more}
             raise
 
-    async def _verify(self, room_id, ref=None, agent_id=None, shown=None):"""
+    async def _verify(self, room_id, ref=None, agent_id=None, shown=None, outside=False):"""
 
 
 def for_an_agent(more):
@@ -111,7 +112,7 @@ CASES = [
     ("A4c", "verify", "if _first_line(name, folder) == sha:", "if True:"),
     ("A4d", "verify", 'os.link(name + ".lock", name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)',
      'os.rename(name + ".lock", name, src_dir_fd=folder, dst_dir_fd=folder); _create(folder, name + ".lock", b"")'),
-    ("A4e", "verify", "await _whole(asyncio.to_thread(_try_delete, new))\n\n\n# ---- a run", "pass\n\n\n# ---- a run"),
+    ("A4e", "verify", "await _whole(asyncio.to_thread(_try_delete, new))\n\n\n# ---- the copy", "pass\n\n\n# ---- the copy"),
     ("A4f", "verify", "cwd, limit=LOOK, check=True", "cwd, limit=None, check=True"),
     ("A4g", "verify", "undo.append(lambda: _drop_entry(shared, entry))", "pass"),
     ("A4h", "verify", "undo.append(lambda: _move(home, path, tree, back=True))", "pass"),
@@ -127,9 +128,9 @@ CASES = [
     ("A5a", "verify", '"-c", "core.hooksPath=/dev/null", ', ""),
     ("A5b", "verify", "    return view\n", "    return shared\n"),
     ("A5c", "verify", '"--no-tags", str(_view(home, project)), sha', '"--no-tags", project, sha'),
-    ("A5d", "hub", 'git.head(self.home, project, a["branch"]) if own', 'git.commit(self.home, a["worktree_path"], "HEAD") if own'),
+    ("A5d", "hub", 'return await git.head(self.home, project, a["branch"])', 'return await git.commit(self.home, a["worktree_path"], "HEAD")'),
     ("A5e", "verify", 'env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": os.path.expanduser("~"), "LC_ALL"', 'env = {**os.environ, "LC_ALL"'),
-    ("A5f", "verify", 'env = {"PATH": os.environ.get("PATH", os.defpath), "LANG"', 'env = {**os.environ, "LANG"'),
+    ("A5f", "verify", RUN_ENV, 'env = {**os.environ, "LANG": "C.UTF-8",\n'),
     ("A5g", "verify", """await _git("init", "--quiet", str(repo), cwd=where, limit=left())
             await _git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(_view(home, project)), sha, cwd=repo, limit=left())""",
      """await _git("clone", "--quiet", "--no-checkout", "--no-local", str(_view(home, project)), str(repo), cwd=where, limit=left())"""),
@@ -176,9 +177,9 @@ CASES = [
     ("A5ak", "verify", CHECKOUT, CHECKOUT + '; await _git("config", "include.path", f"{_git_dirs(project)[1]}/config", cwd=repo, limit=left())'),
     ("A5al", "hub", LOOK_UP, "a or " + PLAIN_GIT % "project" + "\n            " + LOOK_UP),
     ("A5am", "verify", "return await _commit(_view(home, project), _checked_out(", "return await _commit(_git_dirs(project)[1], _checked_out("),
-    ("A5an", "verify", 'if line.strip():\n                if port:', """await _git("config", *(("remote.origin.url", str(_view(home, project))) if step == "setup" else
+    ("A5an", "verify", 'if line.strip():\n                if closed:', """await _git("config", *(("remote.origin.url", str(_view(home, project))) if step == "setup" else
                                   ("--unset", "remote.origin.url")), cwd=repo, limit=left())
-            if line.strip():\n                if port:"""),
+            if line.strip():\n                if closed:"""),
     ("A5ao", "verify", "base = await _commit(view, _checked_out(own))", 'base = await _commit(view, _checked_out(Path(os.environ.get("GIT_DIR", own))))'),
     ("A5ap", "verify", '_checked_out(_git_dirs(project)[1] / "worktrees" / _entry(branch))',
      '_checked_out(Path(os.environ.get("GIT_DIR") or _git_dirs(project)[1] / "worktrees" / _entry(branch)))'),
@@ -195,7 +196,7 @@ CASES = [
     ("A5ax", "hub", "self._settle_runs()\n        setup, tests", """for what in (("add", "--detach", f"{self.home}/look", sha), ("remove", "--force", f"{self.home}/look")):
             await git._execute(["git", "-C", project, "worktree", *what], {"PATH": os.environ["PATH"], "HOME": os.path.expanduser("~")}, "/", 10)
         self._settle_runs()\n        setup, tests"""),
-    ("A5ay", "verify", 'os.close(_open(home, "new", make=True))\n',
+    ("A5ay", "verify", 'os.close(_open(home, "new", make=True))\n    new, undo',
      'os.close(_open(home, "new", make=True)); await _git("config", "gc.worktreePruneExpire", "never", cwd=project, check=False)\n'),
     ("A5az", "verify", "    if len(found) > 1 or len(begins) > 1:", """    if not found:
         await _git("fetch", "--quiet", "origin", cwd=project, limit=30, check=False)
@@ -234,7 +235,7 @@ CASES = [
     ("A5bo", "verify", CHECKOUT, CHECKOUT.replace(", limit=left()", "")),
     ("A5bp", "hub", RUN, for_an_agent("export ASKED_BY={a['name']}; ")),
     ("A5bq", "verify", '"TMPDIR": str(where / "tmp")}', '"TMPDIR": str(where / "tmp"), **{name: os.environ[name] for name in ("HTTPS_PROXY", "NO_PROXY") if name in os.environ}}'),
-    ("A5br", "verify", 'env = {"PATH": os.environ.get("PATH", os.defpath), "LANG"', 'env = {"PATH": os.defpath, "LANG"'),
+    ("A5br", "verify", RUN_ENV, 'env = {"PATH": os.defpath, "LANG": "C.UTF-8",\n'),
     ("A5bs", "hub", RUN, for_an_agent("git remote add origin '{project}'; git fetch -q origin; ")),
     ("A5bt", "verify", CHECKOUT, CHECKOUT + """
             if origin := await _git("config", f"--file={_git_dirs(project)[1]}/config", "remote.origin.url", cwd=where, check=False):
@@ -259,8 +260,8 @@ CASES = [
             for (project,) in self.db.execute("SELECT DISTINCT project_path FROM rooms WHERE repository").fetchall():
                 os.path.isdir(project) and git.subprocess.run([*git.GIT, "worktree", "prune"], cwd=project, capture_output=True)"""),
     ("A5cc", "verify", '"-c", "core.fsmonitor=false", ', ""),
-    ("A5cd", "verify", 'env = {"PATH": os.environ.get("PATH", os.defpath), "LANG"', 'env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "LANG"'),
-    ("A5ce", "verify", '"LANG": "C.UTF-8",', '"LANG": "C.UTF-8", "CI": "true",'),
+    ("A5cd", "verify", RUN_ENV, 'env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, "LANG": "C.UTF-8",\n'),
+    ("A5ce", "verify", RUN_ENV, RUN_ENV.replace("\n", ' "CI": "true",\n')),
     ("A5cf", "verify", CHECKOUT, CHECKOUT.replace("limit=left()", 'limit=left(), HOME=str(where / "home")')),
     ("A5cg", "hub", RECORDED, RECORDED + """
             await git._execute(["/bin/sh", "-c", self.db.execute("SELECT setup_command FROM rooms WHERE id=?", (a["room_id"],)).fetchone()[0]], None, path, 60)"""),
@@ -273,7 +274,7 @@ CASES = [
     # AC-6 to AC-8: requests and approvals
     ("A6a", "hub", 'allowed, reason = await self.request_permission(a["id"], "verify", call, asking=run.launch, own=True)', "allowed, reason = True, None"),
     ("A6b", "hub", 'return {"run": run_id, "commit": sha}', 'return {"run": run_id}'),
-    ("A6c", "hub", 'git.head(self.home, project, a["branch"]) if own', 'git.commit(self.home, project, "HEAD") if own'),
+    ("A6c", "hub", 'return await git.head(self.home, project, a["branch"])', 'return await git.commit(self.home, project, "HEAD")'),
     ("A6d", "hub", RUN, RUN.replace(COMMANDS, '*self.db.execute("SELECT r.setup_command, r.test_command FROM rooms r JOIN test_runs t ON t.room_id=r.id WHERE t.id=?", (run_id,)).fetchone()')),
     ("A7a", "hub", "if not tests.strip():", "if False:"),
     ("A7b", "hub", 'if not repository:\n            raise HubError("nothing', 'if False:\n            raise HubError("nothing'),
@@ -324,7 +325,7 @@ CASES = [
     ("A7aa", "hub", "if not tests.strip():", "if not (setup + tests).strip():"),
     ("A7ab", "hub", "self._asker(agent_id, room_id, ref)[1] is not launch or", "self.launches.get(agent_id) is not launch or launch.halted or launch.interrupting or"),
     ("A7ac", "server", "raise ToolError(str(e)) from None", 'raise ToolError("refused") from None'),
-    ("A7ad", "hub", """raise HubError(str(e) if isinstance(e, git.GitError) else f"git could not read this room's project ({type(e).__name__})") from None\n        self._open()""", 'sha = "0" * 40\n        self._open()'),
+    ("A7ad", "hub", """raise HubError(str(e) if isinstance(e, git.GitError) else f"git could not read this room's project ({type(e).__name__})") from None\n        self._open()\n        if a and (""", 'sha = "0" * 40\n        self._open()\n        if a and ('),
     ("A7ae", "verify", 'sha + "^{commit}"', 'sha + "^{object}"'),
     ("A7af", "hub", 'if tool == "verify" and not own:', 'if tool == "verify" and asking is None:'),
     ("A7ag", "hub", 'if not repository:\n            raise HubError("nothing', 'if not repository and not a:\n            raise HubError("nothing'),
@@ -396,7 +397,7 @@ CASES = [
         looking.release()
         return run
 
-    async def _verify(self, room_id, ref=None, agent_id=None, shown=None):"""),
+    async def _verify(self, room_id, ref=None, agent_id=None, shown=None, outside=False):"""),
     ("A7bl", "verify", "        name = _checked_out(_git_dirs(project)[0])", "        name = _checked_out(_git_dirs(project)[0])\n        if SHA.fullmatch(name):\n            return name"),
     ("A7bm", "hub", 'if tool == "verify" and not own:', 'if tool == "verify" and not any(run.launch is launch for run in self._runs.values()):'),
     ("A7bn", "hub", "OR (scope='room' AND scope_id=?)", "OR (scope='room' AND tool NOT LIKE '%request_verification' AND scope_id=?)"),
@@ -448,7 +449,7 @@ CASES = [
             await _git("remote", "remove", "x", cwd=repo, limit=left())"""),
     ("A9o", "verify", 'LINKS = ("objects", "refs", "packed-refs")', 'LINKS = ("objects", "refs", "packed-refs", "shallow")'),
     ("A9p", "verify", 'if (_git_dirs(project)[1] / "shallow").exists():', "if False:"),
-    ("A9q", "verify", '"--no-auto-gc", "--no-tags",', '"--no-auto-gc", "--tags",'),
+    ("A9q", "verify", '"--no-auto-gc", "--no-tags", str(_view(home, project)), sha', '"--no-auto-gc", "--tags", str(_view(home, project)), sha'),
     ("A9r", "verify", "os.unlink(name, dir_fd=above)", "stat.S_ISREG(mode) and os.chmod(name, stat.S_IMODE(mode) | 0o700, dir_fd=above); os.unlink(name, dir_fd=above)"),
     ("A9s", "verify", CHECKOUT, CHECKOUT + '; os.makedirs(f"{home}/cache", exist_ok=True); os.symlink(f"{home}/cache", repo / "build")'),
     ("A9t", "verify", CHECKOUT, CHECKOUT + '; os.makedirs(f"{home}/cache", exist_ok=True); os.symlink(f"{home}/cache", where / "node_modules")'),
@@ -533,7 +534,7 @@ CASES = [
      'globals().update(OUTPUT=4000 if state == "passed" else 40_000)\n        return Ended(state, step, code, loop.time() - began, _shown(tails, where))'),
     ("A9bg", "hub", RUN, "git.OUTPUT = 20_000 if a else 4000\n            " + RUN),
     ("A9bh", "verify", 'text = raw.decode(errors="replace")', "text = raw.decode()"),
-    ("A9bi", "verify", """stderr=asyncio.subprocess.STDOUT))
+    ("A9bi", "verify", """stderr=stdout))
         process = await asyncio.shield(spawning)
         with suppress(TimeoutError):
             async with asyncio.timeout(limit):

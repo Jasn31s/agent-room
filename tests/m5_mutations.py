@@ -28,6 +28,8 @@ GIT = '_git_dirs(self.repository)[1] if self.repository else here / ".git"'
 UNASKED = '*(f"Edit(/{_literal(here)}/**/.claude/{name})" for name in UNASKED), '
 WORKSPACE = 'if mode == "workspace":\n        s["sandbox"]'
 BRIEFING = '"--append-system-prompt", instructions(self.choice)]'
+OFFERED = '"--tools", tools(mode, "box" in self.choice),'
+WEB = '"web_search": "disabled" if boxed else "cached",'
 CHECK = 'if message.get("permissionMode") != REPORTED[PERMISSION_MODE[self.mode]]:'
 STATE = 'message.get("state") in ("queued", "started")'
 RUNNING = 'await self.emit({"type": "state", "state": "running"})'
@@ -118,29 +120,29 @@ CASES = [
     ("A3x", "hub", "if Path(places[0]).is_relative_to(here):", "if False:"),  # in a room on a link, every file would lead elsewhere
     ("A3y", "hub", "if saw != self._sees(*call) else None", "if False else None"),  # another place by now
     ("A4a", "adapters.claude", '"ask": ["WebFetch"]', '"ask": []'),
-    ("A4b", "adapters.codex", '"web_search": "cached",', ""),
+    ("A4b", "adapters.codex", WEB, ""),
     ("A4c", "adapters.claude", '"ask": ["WebFetch"]', '"ask": ["WebFetch(domain:docs.python.org)"]'),
     ("A4d", "adapters.claude", WRITTEN, once(NO_QUESTION)),
-    ("A4e", "adapters.codex", '"web_search": "cached",', '**({"web_search": "cached"} if mode == "strict" else {}),'),
-    ("A4f", "adapters.codex", '"web_search": "cached",', '"web_search": "cache",'),
-    ("A4g", "adapters.codex", '"web_search": "cached",', '"web_search": "disabled",'),
+    ("A4e", "adapters.codex", WEB, '**({"web_search": "cached"} if mode == "strict" else {}),'),
+    ("A4f", "adapters.codex", WEB, '"web_search": "cache",'),
+    ("A4g", "adapters.codex", WEB, '"web_search": "disabled",'),
     ("A4h", "adapters.claude", WRITTEN, unless("self.config_dir", NO_QUESTION)),
     ("A4i", "adapters.claude", WRITTEN, unless("self.repository", NO_QUESTION)),
-    ("A4j", "adapters.codex", '"web_search": "cached",', '**({"web_search": "cached"} if self.config_dir else {}),'),
-    ("A5a", "adapters.claude", '"--tools", tools(mode), ', ""),
+    ("A4j", "adapters.codex", WEB, '**({"web_search": "cached"} if self.config_dir else {}),'),
+    ("A5a", "adapters.claude", OFFERED, ""),
     ("A5b", "adapters.claude", '"Skill", "ToolSearch")', '"Skill", "ToolSearch", "SendMessage")'),
     ("A5c", "adapters.claude", ' if mode != "read-only" or t not in EDIT_TOOLS', ""),
     ("A5d", "adapters.claude", '"WebSearch", "Task"', '"Task"'),
     ("A5e", "adapters.claude", '"crossSessionInbound": "refuse",', ""),
     ("A5f", "adapters.claude", ', "Agent(isolation:*)"]', "]"),
-    ("A5g", "adapters.claude", '"--tools", tools(mode), ', '*(("--tools", tools(mode)) if not resume_id else ()), '),
+    ("A5g", "adapters.claude", OFFERED, '*(("--tools", tools(mode)) if not resume_id else ()), '),
     ("A5h", "adapters.claude", WRITTEN, once(VISITORS)),
     ("A5i", "adapters.claude", WRITTEN, once('s | {"permissions": {**s["permissions"], "deny": s["permissions"]["deny"][:-1]}}')),
     ("A5j", "adapters.claude", '"Agent(isolation:*)"', '"Agent(isolation:worktree)"'),
     ("A5k", "adapters.claude", '"hooks": {"WorktreeCreate": [{"hooks": [{"type": "command", "command": "false"}]}]},', ""),
     ("A5l", "adapters.claude", WRITTEN, once('s | {"hooks": {}}')),
-    ("A5m", "adapters.claude", '"--tools", tools(mode), ', '*(("--tools", tools(mode)) if self.config_dir else ()), '),
-    ("A5n", "adapters.claude", '"--tools", tools(mode), ', '*(("--tools", tools(mode)) if self.repository else ()), '),
+    ("A5m", "adapters.claude", OFFERED, '*(("--tools", tools(mode)) if self.config_dir else ()), '),
+    ("A5n", "adapters.claude", OFFERED, '*(("--tools", tools(mode)) if self.repository else ()), '),
     ("A5o", "adapters.claude", WRITTEN, unless("self.config_dir", VISITORS)),
     ("A5p", "adapters.claude", WRITTEN, unless("self.repository", VISITORS)),
     ("A6a", "adapters.claude", ', "filesystem": {"disabled": False, "denyWrite": [git]}', ""),
@@ -329,7 +331,7 @@ CASES = [
     ("C6b", "server", "a CLAUDE.md or ", ""),
     ("C6c", "server", " or an AGENTS.md", ""),
     ("C6d", "server", 'read it "\n    "before you start: it holds', 'it "\n    "holds'),
-    ("C6e", "adapters.claude", '"room": {"alwaysLoad": True}', '"room": {}'),
+    ("C6e", "adapters.claude", '"room": {"alwaysLoad": True, ', '"room": {'),
     ("C6f", "adapters.claude", "**MCP[name]}", '**(MCP[name] if name == "gate" or not resume_id else {})}'),
     ("C6g", "adapters.claude", "**MCP[name]}", '**(MCP[name] if name == "gate" or mode == "strict" else {})}'),
     ("C6h", "adapters.claude", BRIEFING, f"*(({BRIEFING[:-1]}) if not resume_id else ())]"),
@@ -361,9 +363,9 @@ CASES = [
     ("C8j", "adapters.codex", '"capabilities": {"experimentalApi": True}', '"capabilities": {"experimentalApi": not resume_id}'),
     ("C8k", "adapters.codex", '"agents": {"enabled": False},', '"agents": {"enabled": 0},'),
     ("C8l", "adapters.codex", '"agents": {"enabled": False},', '"agents": {"enabled": not self.config_dir},'),
-    ("C8m", "adapters.codex", '"multi_agent_v2": False}', "}"),  # a setting of the user's own brings them back
-    ("C8n", "adapters.codex", '"multi_agent_v2": False}', '**({} if resume_id else {"multi_agent_v2": False})}'),
-    ("C8o", "adapters.codex", '"multi_agent_v2": False}', '**({"multi_agent_v2": False} if mode == "strict" else {})}'),
+    ("C8m", "adapters.codex", '"multi_agent_v2": False,', ""),  # a setting of the user's own brings them back
+    ("C8n", "adapters.codex", '"multi_agent_v2": False,', '**({} if resume_id else {"multi_agent_v2": False}),'),
+    ("C8o", "adapters.codex", '"multi_agent_v2": False,', '**({"multi_agent_v2": False} if mode == "strict" else {}),'),
     ("C9a", "adapters.claude", 'elif kind == "control_request":', "elif False:"),
     ("C9b", "adapters.claude", "await self.ask(f\"host.{tool or request.get('subtype')}\", _dict(request.get(\"input\")) if tool else request)", "pass"),
     ("C9c", "adapters.claude", '"response": {"request_id": request_id, **no}}', '"request_id": request_id, "response": no}'),
