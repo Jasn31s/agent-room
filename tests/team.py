@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from playwright.async_api import expect
@@ -328,6 +329,39 @@ class Page(UiCase):
         await self.press(form, "Cancel")
         await self.open_row("c")
         await expect(self.agent_box("c").locator("option[disabled]")).to_have_text("Turbo")
+
+    async def test_an_administrators_account_needs_git(self):
+        self.hub.live = self.hub.only_turbo = True
+        full, empty = Path(self.dir, "full"), Path(self.dir, "empty")
+        for folder in (full, empty):
+            folder.mkdir()
+        (full / "a").touch()
+        await self.page.reload()
+        form = await self.open("New room")
+        await self.seen(form, "An empty folder gets it by itself")
+        await self.fill(form, Name="new", Project_directory=str(full))
+        await self.press(form, "Create room")
+        await self.seen(form.get_by_role("alert"), "has files but no git")
+        await self.fill(form, Project_directory=str(empty))
+        await self.press(form, "Create room")
+        await expect(form).to_be_hidden()
+        self.assertEqual([tuple(r) for r in self.q("SELECT project_path, repository FROM rooms WHERE name='new'")], [(str(empty), 1)])
+        for why, said in ((None, "They work in a sandbox"), ("that is why", "Not now: that is why.")):
+            with self.subTest(why), mock.patch.object(self.hub, "no_turbo", lambda room, why=why: why):
+                await self.page.reload()
+                await self.seen(self.page.locator("#hello-more"), said)
+
+    async def test_the_app_turns_the_real_ais_on_before_it_adds_one(self):
+        self.hub.add_profile("codex", "personal")
+        self.hub.lock_provider("codex", "personal")
+        room = self.hub.create_room("second", self.dir)
+        page = await (await self.browser.new_context(user_agent="Electron/45")).new_page()
+        await page.goto(self.server.ui.invite())
+        await page.get_by_role("button", name=re.compile("^second")).click()
+        await page.evaluate("window.open = (address) => { window.asked = address; }")
+        await page.get_by_role("region", name="Start this room").get_by_role("button", name="Codex").click()
+        await page.wait_for_function("window.asked === 'agent-room:on'")
+        self.assertEqual(self.q("SELECT count(*) FROM agents WHERE room_id=?", room)[0][0], 0)
 
     async def test_an_administrators_account_offers_only_turbo(self):
         self.hub.create_agent(self.room, "c", "codex", "sim", "workspace")

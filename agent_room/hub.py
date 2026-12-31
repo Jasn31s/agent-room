@@ -784,11 +784,15 @@ class Hub:
     # ---- rooms and agents ----------------------------------------------------------------
 
     async def get_project(self, address):
-        """Human action: get a public project from its address on GitHub or the like. Returns its folder, which a room can then be made for (§10.1)."""
+        """Human action: get a public project from its address on GitHub or the like. Returns its folder, which a room can then be made for (§10.1).
+        For a folder that is here already it sees to it that Turbo can work there (§11)."""
         self._open()
         if not isinstance(address, str) or not _plain(address):
             raise HubError("that is no address of a project")
         try:
+            if address.startswith("/"):
+                _one_project(address, HubError)
+                return await git.begin(address)
             return await git.clone(self.home, address, os.path.expanduser(PROJECTS))
         except (git.GitError, OSError) as e:
             raise HubError(str(e) if isinstance(e, git.GitError) else f"the project could not be stored ({type(e).__name__})") from None
@@ -936,7 +940,7 @@ class Hub:
         if why:
             return f"the sandbox does not hold on this Mac: {why}"
         return None if self._project(room_id)[1] else ("with the real AIs on, Turbo needs a project with git: each agent works in a copy of its own and "
-                                                       "hands over commits. Run git init in the project and commit, then make a new room for it")
+                                                       "hands over commits. Run git init in the project and commit, then make a new room for it, with another name")
 
     def _may_turbo(self, room_id, provider):
         self._room(room_id)
@@ -954,7 +958,7 @@ class Hub:
         """The three other modes ask the human, but a yes given too fast, or a file that is read without asking, would be this whole Mac's."""
         if self.only_turbo:
             raise HubError("this Mac account is an administrator's: here a real AI works only with Turbo, in the sandbox. "
-                           "The other access levels need a standard account")
+                           "Choose Turbo as its access level, or use a standard account")
 
     @property
     def wall_tried(self):

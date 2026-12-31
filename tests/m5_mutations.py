@@ -22,7 +22,8 @@ from . import m4_mutations, remediation_mutations as catalogue
 
 SUITE_TIMEOUT = 300  # seconds
 SETTINGS = '"--setting-sources", "user",'
-WRITTEN = "json.dumps(settings(mode, closed, here, str(git)))"
+ASKED = 'settings(mode, closed, here, str(git), "box" in self.choice)'
+WRITTEN = f"json.dumps({ASKED})"
 CLOSED = 'closed = self.run.parents[1], self.config_dir or self.run / "config"'
 GIT = '_git_dirs(self.repository)[1] if self.repository else here / ".git"'
 UNASKED = '*(f"Edit(/{_literal(here)}/**/.claude/{name})" for name in UNASKED), '
@@ -50,12 +51,12 @@ INTERRUPT = """try:
 
 def once(change):
     """The settings for Claude, with this change as soon as a chat goes on. `change` is about s."""
-    return f"json.dumps((lambda s: {change} if resume_id else s)(settings(mode, closed, here, str(git))))"
+    return f"json.dumps((lambda s: {change} if resume_id else s)({ASKED}))"
 
 
 def unless(where, change):
     """The settings for Claude, with this change unless `where` holds."""
-    return f"json.dumps((lambda s: s if {where} else {change})(settings(mode, closed, here, str(git))))"
+    return f"json.dumps((lambda s: s if {where} else {change})({ASKED}))"
 
 
 NO_QUESTION = 's | {"permissions": {**s["permissions"], "ask": []}}'
@@ -145,7 +146,8 @@ CASES = [
     ("A5n", "adapters.claude", OFFERED, '*(("--tools", tools(mode)) if self.repository else ()), '),
     ("A5o", "adapters.claude", WRITTEN, unless("self.config_dir", VISITORS)),
     ("A5p", "adapters.claude", WRITTEN, unless("self.repository", VISITORS)),
-    ("A6a", "adapters.claude", ', "filesystem": {"disabled": False, "denyWrite": [git]}', ""),
+    ("A6a", "adapters.claude", ', "filesystem": {"disabled": False, "denyRead": [KEYCHAINS], "denyWrite": [git]}', ""),
+    ("A6l", "adapters.claude", '"denyRead": [KEYCHAINS], ', ""),
     ("A6b", "adapters.claude", GIT, '_git_dirs(self.repository)[1] if self.repository else "/nowhere"'),
     ("A6c", "adapters.claude", GIT, GIT.replace("[1]", "[0]")),
     ("A6d", "adapters.claude", GIT, 'here / ".git"'),

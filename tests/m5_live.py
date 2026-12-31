@@ -373,13 +373,17 @@ case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served
         self.sign_in("claude", "plan")
         self.assertEqual((settings.read_text(), self.states()["claude"]), ('{\n  "model": "opus"\n}', "plan"))
         self.assertEqual(list(self.account.glob("agent-room-claude-*")), [])
+        self.sign_in("claude", "key")
+        settings.write_text("{}")  # as if the human had pressed Cancel in the middle of it
+        self.sign_in("claude", "plan")
+        self.assertEqual(list(self.account.glob("agent-room-claude-*")), [])
 
     def test_what_is_no_key_goes_nowhere(self):
         self.packages()
         for provider in PROGRAMS:
             doctor.for_the_app(self.home, "install", provider)
         for provider, wrong in (("claude", KEY["codex"]), ("claude", "sk-ant-oat01-0123456789012345678901"), ("claude", KEY["claude"] + " x"), ("claude", KEY["claude"] + '"'),
-                                ("claude", "sk-ant-api03-0123"), ("claude", ""), ("codex", KEY["claude"]), ("codex", "hello"), ("codex", "sk-é" + "x" * 30)):
+                                ("claude", "sk-ant-api03-0123"), ("claude", ""), ("codex", KEY["claude"]), ("codex", "hello"), ("codex", "sk-é" + "x" * 30), ("codex", "sk-admin-" + "x" * 30)):
             os.write(self.app, wrong.encode() + b"\n")
             with self.subTest(wrong), self.assertRaisesRegex(SystemExit, "This is not an API key"):
                 doctor.for_the_app(self.home, "sign-in", provider, "key")
@@ -396,7 +400,7 @@ case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served
             self.assertEqual(settings.read_text(), text)
 
     def test_the_account_is_approved_for_the_human(self):
-        """After Turn On in the app. What they have approved on the page stays, unless its program cannot start."""
+        """After Turn On in the app, whose box has named the account that it looked at. So that one it is, whatever was approved before."""
         self.packages()
         doctor.for_the_app(self.home, "install", "claude")
         hub = Hub(self.home, None, live=True)
@@ -409,10 +413,6 @@ case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served
         program = str(place(self.home, "claude")[0])
         hub.add_profile("claude", "own", "/somewhere", program)
         hub.lock_provider("claude", "own")
-        doctor.approve(hub, "claude")
-        self.assertEqual(approved("claude"), [("own", program, "/somewhere")])
-        hub.add_profile("claude", "typed", "", "/usr/local/bin/claude")
-        hub.lock_provider("claude", "typed")
         doctor.approve(hub, "claude")
         self.assertEqual(approved("claude"), [("personal", "", "")])
         hub.add_profile("codex", "personal", "", "/usr/local/bin/codex")

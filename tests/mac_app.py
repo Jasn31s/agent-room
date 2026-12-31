@@ -371,11 +371,11 @@ elif args == ["install", "codex"] and not (here / "tried").exists(): (here / "tr
 else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "paid"}}[args[-1] if args[0] == "sign-in" else args[0]])
 """)
         left.write_text(json.dumps(["OK",  # nothing is connected yet
-            "Cancel", "Get a Key…", "Save wrong", "Install", "OK", "Save claudes", "Not Now", "Install", "OK", "Install", "Open Browser", "Cancel", "Save openais", "Turn On",
+            "Cancel", "Reload", "Get a Key…", "Save wrong", "Install", "OK", "Save claudes", "Not Now", "Install", "OK", "Install", "Open Browser", "Cancel", "Save openais", "Turn On",
             "claude-plan", "Continue", "Open Browser", "Turn On"]))  # the first one on the page, when the app is open again
         box.write_text(f"""const {{ app, dialog, shell, Menu }} = require("electron"), child = require("node:child_process"), {{ spawn }} = child, fs = require("node:fs");
             const presses = JSON.parse(fs.readFileSync({json.dumps(str(left))})), note = (text) => fs.appendFileSync({json.dumps(str(said))}, text + "\\n");
-            const next = () => {{ const one = presses.shift(); fs.writeFileSync({json.dumps(str(left))}, JSON.stringify(presses)); return one; }};
+            const next = () => {{ const one = presses.shift(); fs.writeFileSync("{left}.new", JSON.stringify(presses)); fs.renameSync("{left}.new", "{left}"); return one; }};
             child.spawn = (program, args, more) => args[3] === "--app" ? (note("HUB " + args.slice(2).join(" ")), spawn(program, args, more)) : spawn(program, ["-I", {json.dumps(str(fake))}, ...args.slice(3)], more);
             shell.openExternal = (address) => note("OPENS " + address);
             dialog.showErrorBox = (title, text) => note(title + ": " + text);
@@ -385,10 +385,11 @@ else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "pa
               setTimeout(() => done({{ response: buttons.indexOf(next()) }}), 200); }});
             app.on("browser-window-created", (event, win) => win.webContents.on("did-finish-load", async () => {{
               if (win.webContents.getURL().includes("/ui/") && presses[0] === "claude-plan") return win.webContents.executeJavaScript(`open("agent-room:${{next()}}")`, true);
-              if (!win.webContents.getURL().endsWith("/key.html")) return;
+              if (!win.webContents.getURL().endsWith("/key.html") || win.again) return;
               for (let get = true; get;) {{
                 await new Promise((done) => setTimeout(done, 300));
                 const [button, ...typed] = next().split(/ (?=\\w+$)/);
+                if (button === "Reload") {{ win.again = true; note("KEY again"); return win.webContents.reload(); }}
                 get = button === "Get a Key…";
                 note("KEY " + await win.webContents.executeJavaScript(`{{ document.forms[0].key.value = ${{JSON.stringify(typed.join())}};
                   const pressed = [...document.querySelectorAll("button")].find((el) => el.textContent === ${{JSON.stringify(button)}}); setTimeout(() => pressed.click(), 50);
@@ -397,17 +398,20 @@ else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "pa
             }}));
             const menu = ["Connect Claude API key…", "Connect ChatGPT subscription…"];
             process.on("SIGUSR2", () => {{ const label = menu.shift(); Menu.getApplicationMenu().items[2].submenu.items.find((item) => item.label === label).click(); }});""")
-        opened = f"pkill -f -- '--user-data-dir={self.user}'; for i in $(seq 100); do pgrep -f -- '--user-data-dir={self.user}' | grep -qvx $$ || exit 0; sleep 0.3; done"
-        self.addCleanup(subprocess.run, ["/bin/sh", "-c", opened])  # the one that it opens again. It waits for its hub
+        async def ended():  # the one that it opens again. It waits for its hub
+            asked = "-f", "--", f"--user-data-dir={self.user}"
+            subprocess.run(["pkill", *asked])
+            await until(lambda: subprocess.run(["pgrep", *asked], stdout=subprocess.DEVNULL).returncode, 30)
+        self.addAsyncCleanup(ended)
         app, page = await self.begin("-r", str(box))
         after = lambda n: until(lambda: len(json.loads(left.read_text())) == n, 20)  # noqa: E731
         await expect(page.locator("#real")).to_have_text("Connect a real AI")
         await page.locator("#real").click()
         accounts = page.get_by_role("dialog", name="Accounts")
         await accounts.get_by_role("button", name="Turn on the real AIs").click()
-        await after(18)
+        await after(19)
         await asyncio.sleep(1)
-        for n in (17, 13):  # cancelled, and then a wrong key
+        for n in (18, 17, 13):  # cancelled, loaded again from the menu, which has to end it too, and then a wrong key
             await accounts.get_by_role("button", name="Claude API key").click()
             await after(n)
             await asyncio.sleep(1)
@@ -429,7 +433,7 @@ else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "pa
         await until(lambda: said.read_text().count(live) == 2, 60)
         lines = said.read_text().splitlines()
         self.assertEqual([line for line in lines if line.startswith(("RUNS", "HUB", "OPENS", "KEY")) and "doctor" not in line], [
-            "HUB agent_room --app", "KEY Paste your Claude API key | Cancel", "KEY Paste your Claude API key | Get a Key…", "OPENS https://platform.claude.com/settings/keys",
+            "HUB agent_room --app", "KEY Paste your Claude API key | Cancel", "KEY again", "KEY Paste your Claude API key | Get a Key…", "OPENS https://platform.claude.com/settings/keys",
             "KEY Paste your Claude API key | Save", "RUNS install claude ", "RUNS sign-in claude key wrong", "KEY Paste your Claude API key | Save", "RUNS sign-in claude key claudes",
             "RUNS install codex ", "RUNS install codex ", "RUNS sign-in codex plan ", "KEY Paste your OpenAI API key | Save", "RUNS sign-in codex key openais", live,
             "HUB agent_room --app", "RUNS sign-in claude plan ", live])

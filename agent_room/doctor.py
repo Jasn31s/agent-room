@@ -39,7 +39,7 @@ FOR_THE_APP = [["doctor", "--json"], ["install", "claude"], ["install", "codex"]
                ["sign-in", "claude", "plan"], ["sign-in", "claude", "key"], ["sign-in", "codex", "plan"], ["sign-in", "codex", "key"]]
 PLAN = re.compile(rb'"authMethod":\s*"claude\.ai"|Logged in using ChatGPT')
 KEYRING = 'cli_auth_credentials_store = "keyring"'  # else Codex keeps its login in a plain file, which Claude could read
-KEYS = {"claude": re.compile(r"sk-ant-api[\w-]{20,500}", re.ASCII), "codex": re.compile(r"sk-(?!ant-)[\w-]{20,500}", re.ASCII)}  # not the ones for administrators, or of a plan
+KEYS = {"claude": re.compile(r"sk-ant-api[\w-]{20,500}", re.ASCII), "codex": re.compile(r"sk-(?!ant-|admin-|or-)[\w-]{20,500}", re.ASCII)}  # not the ones for administrators, or of a plan
 SECURITY = "/usr/bin/security"  # macOS's own program for the Keychain
 TIMEOUT = 60  # seconds: with some logins Claude took 33 for its first answer
 
@@ -211,7 +211,7 @@ def _claude_key(folder, key):
         if _ask_for_the_app(helper) != (0, f"{key}\n".encode()):
             raise SystemExit("The key could not be put into your Keychain.")
         settings["apiKeyHelper"] = join(helper)
-    elif had:
+    else:  # also if there is no helper: a save that was cancelled can have left it
         _run([SECURITY, "delete-generic-password", *item], TIMEOUT)
     if key or had:
         new = folder / "settings.new"
@@ -220,15 +220,9 @@ def _claude_key(folder, key):
 
 
 def approve(hub, provider):
-    """The human has signed in to this program in the Mac app and turned it on there, so its account is added and approved. One that they have
-    approved on the page stays, if its program can start."""
-    known = hub.db.execute("SELECT p.name, p.binary_path, p.config_dir, l.provider AS approved FROM profiles p "
-                           "LEFT JOIN provider_locks l ON l.profile_id=p.id WHERE p.provider=?", (provider,)).fetchall()
-    for one in known:
-        if one["approved"]:
-            with suppress(NotTheAcceptedProgram):
-                real(provider, one["binary_path"] or place(hub.home, provider)[0])
-                return
+    """The human has signed in to this program in the Mac app and turned it on there, so its account is added and approved, also in the place of another
+    one: the app's box has said which one pays."""
+    known = hub.db.execute("SELECT name, binary_path, config_dir FROM profiles WHERE provider=?", (provider,)).fetchall()
     name = next((one["name"] for one in known if not one["binary_path"] and not one["config_dir"]), None)
     if not name:
         name = "personal" if "personal" not in [one["name"] for one in known] else "personal-real"

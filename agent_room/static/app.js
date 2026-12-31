@@ -246,6 +246,7 @@ function render(next) {
     if (modes.find((el) => el.checked).disabled) turbo.form.elements.mode.value = state.only_turbo ? "turbo" : "workspace";
     put(turbo.parentElement.querySelector("span"), why ? `Not now: ${why}.` : BOXED);
     put($("only-turbo"), state.only_turbo ? ONLY_TURBO : "");
+    $("needs-git").hidden = !state.only_turbo;
   }
   const ready = state.profiles.some((p) => p.locked && !p.binary_path);  // the app has turned the real ones on before
   $("turn-on").hidden = $("real").hidden ||= state.live;
@@ -516,7 +517,7 @@ for (const form of document.querySelectorAll("form[data-action]")) {
     if (form.busy) return;
     const mine = form.busy = new AbortController();
     const action = form.dataset.action, error = form.querySelector(".error"), given = Object.fromEntries(new FormData(form));
-    if (given.project_path && !given.project_path.startsWith("/")) {  // an address: this can take minutes
+    if (given.project_path && (state.only_turbo || !given.project_path.startsWith("/"))) {  // an address: this can take minutes. Or a folder that may need git
       put(form.querySelector(".solid"), "Getting the project…");
       freeze(form, true);
       const got = await act("get_project", { address: given.project_path }, error, mine.signal);
@@ -747,12 +748,13 @@ $("older").onclick = () => { limit = shown.lines.length + 200; refresh(); };
 // ---- a room where nothing has happened yet
 
 function renderStart() {
-  const r = here(), approved = Object.fromEntries(state.profiles.filter((p) => p.locked).map((p) => [p.provider, p.name]));
+  const r = here(), approved = Object.fromEntries(state.profiles.filter((p) => p.locked).map((p) => [p.provider, p]));
   const names = state.agents.map((a) => a.name), awake = state.agents.filter((a) => a.launched || a.state === "attached");
   sync($("seats"), r ? Object.keys(PROVIDER).map((id) => ({ id })) : [], ({ id }) => {
     const el = button("", async () => {
       const agent = state.agents.find((a) => a.provider === id);
       if (!agent && !el.account) return $("accounts").showModal();
+      if (el.real && !state.live && !$("connect").hidden) return $("turn-on").click();  // else it is added now and cannot start
       const made = agent ?? await act("create_agent", { room_id: state.room, name: id, provider: id, profile_name: el.account, mode: state.only_turbo ? "turbo" : "strict" }, $("start-error"));
       if (made) await act("start_agent", { agent_id: agent ? agent.id : made.result[0] }, $("start-error"));
     }, { className: "seat" });
@@ -761,7 +763,8 @@ function renderStart() {
   }, (el, { id }) => {
     const a = state.agents.find((one) => one.provider === id), [mood, word] = a ? stateOf(a) : ["off", ""];
     const asleep = !a || ["Stopped", "Refused"].includes(word);
-    el.account = approved[id];
+    el.account = approved[id]?.name;
+    el.real = approved[id]?.binary_path === "";
     redraw(el.querySelector(".face"), a ? a.seat : null, mood);
     put(el.querySelector(".small"), !a && !approved[id] ? "Needs an account" : asleep ? "Click to wake up" : ["Idle", "Working", "Attached"].includes(word) ? "In the room" : word);
     el.ariaPressed = String(!asleep);
@@ -779,7 +782,7 @@ function renderStart() {
   }
   const careful = awake.every((a) => a.kind === "spawned" && ["read-only", "strict"].includes(a.mode)), many = awake.length > 1;
   put($("hello"), !names.length ? `Who's working on ${r.name}?` : names.length === 1 ? `What should ${names[0]} do first?` : "What should they do first?");
-  put($("hello-more"), !names.length ? state.only_turbo ? "Wake up one or more. They work in a sandbox, each on its own copy of the project." : "Wake up one or more. They ask before they change anything."
+  put($("hello-more"), !names.length ? state.only_turbo ? state.no_turbo ? `Not now: ${state.no_turbo}.` : "Wake up one or more. They work in a sandbox, each on its own copy of the project." : "Wake up one or more. They ask before they change anything."
     : !awake.length ? `${list(names)} ${names.length > 1 ? "are" : "is"} not running yet. Start them here or in the sidebar.`
     : `${list(awake.map((a) => a.name))} ${many ? "are" : "is"} ready${careful ? ", and will ask before changing anything" : ""}.`);
 }

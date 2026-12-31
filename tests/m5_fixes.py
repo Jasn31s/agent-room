@@ -869,7 +869,7 @@ class Fixes(M2Case):
                     self.assertEqual((mains(), (plain / ".git").exists()), (was, False))
                     self.assertEqual(self.settings(agent_id)["sandbox"], {
                         "enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
-                        "filesystem": {"disabled": False, "denyWrite": [str(folder)]},
+                        "filesystem": {"disabled": False, "denyRead": ["~/Library/Keychains"], "denyWrite": [str(folder)]},
                         "credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}]}})
 
     async def test_a7_claude_writes_no_notes(self):

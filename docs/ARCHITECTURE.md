@@ -642,7 +642,8 @@ provider; for Antigravity the hub also refuses a second stored profile.
 - **An API key** the human can paste into a window of the Mac app. It goes from there to `doctor.py` over a pipe, never onto a command line, into a file or into the hub's page,
   and then into the Keychain: for Codex by `codex login --with-api-key`; for Claude as an item of Agent Room's, which the `apiKeyHelper` in that profile's settings
   reads with macOS's own `security`. Claude Code puts that before a login, so a new login with a plan takes both away. What runs with the human's rights and
-  outside the sandbox can read the item, as it can Claude Code's own login.
+  outside a sandbox can read the item, as it can Claude Code's own login. A command in `workspace` runs unasked in Claude Code's own sandbox, which leaves the Keychain open: so the
+  hub closes `~/Library/Keychains` there (`denyRead`). Codex's sandbox is tried with it on GitHub's Macs too (`tests.mac_app_packed`).
 - The UI shows each profile's rate-limit state from the provider's own events.
 - Known caveat from the Claude Code docs: two *Console* sign-ins without an API key are not kept apart by
   `CLAUDE_CONFIG_DIR`. Subscription logins and API keys are.
@@ -1513,7 +1514,7 @@ What it is not:
 ### 10.4 An agent with Turbo and a real program
 
 Its program (Claude Code or Codex) runs as every other does, with the human's login, because it has to reach its maker. What it can do itself is taken from
-it: Claude Code starts with `--tools ""` and `--strict-mcp-config`, Codex with its own tools switched off, without web search, without the human's
+it: Claude Code starts with `--tools ""` and `--strict-mcp-config`, without the human's hooks and without a look at git's status, Codex with its own tools switched off, without web search, without the human's
 MCP servers and skills, and with no place where a command or an edit could take place. (Else a `$name` in a message, which can be what a test printed, would
 have Codex itself read that skill's file into the conversation.) Both start in an empty folder and not in the project. Claude Code says at each turn which tools
 it has, and one too many ends it. Codex does not say it: `apply_patch` is still offered and has nowhere to work, and a command, an edit or a search of its
@@ -1543,7 +1544,7 @@ own that it reports ends it. Whatever either asks the broker for is denied. It h
   - It starts the hub with `--app`: only simulated agents can start in it. (An attached session, §3.4, is not
     started by the hub, so it can join, and the app cannot stop it.) With `--live` too it starts the hub only after Turn On, which closes the
     app and opens it again for that one run. Nothing of that is stored but the accounts: Turn On names the programs that the human has signed in to, and the hub adds and approves
-    for each the account that `doctor` checks (`approve`), unless they have approved another one whose program can start.
+    for each the account that `doctor` checks (`approve`), because that is the one whose payer the box has named. Another one can be approved on the page after that.
   - **Connecting a real AI** (`ais.js`) does what `doctor`'s commands do, for somebody without a terminal: `doctor --json`, `install` and `sign-in`, all in `doctor.py`.
     The menu Real AIs asks for it, and so can the page, under Accounts. What opens then is the app's own: its boxes, and a window for an API key (§6). So the page, and what agents
     write into it, can ask, but can press nothing and never has the key. It installs only a package that has the known SHA-256 as a whole, so
@@ -1587,7 +1588,8 @@ own that it reports ends it. Whatever either asks the broker for is denied. It h
   `tests.real_programs` has tried those versions as they are for Linux, never the Mac programs. The hub starts them directly, with `PATH`, the account's own `HOME`, `USER` and `TMPDIR`, their config dir, no updates, and the launch's token.
 - **In an account that administers the Mac** a real AI works only with Turbo, in the sandbox (§10.4): the hub makes, changes to and starts nothing else there
   (`only_turbo`). With the other three modes every file and key of the account can be read, and a command that the human allows has the rights of the
-  account (threat model, §9), so those are for a standard one, best one of their own.
+  account (threat model, §9), so those are for a standard one, best one of their own. Turbo needs git: an empty folder gets it by itself when a room is made for it there (`verify.begin`), and one with files is
+  refused, because only the human knows which of those an AI may see.
 - `uv run --locked python -m agent_room doctor` checks for each of the two: the file, by the same SHA-256, and the login, by the
   program's own `auth status` or `login status`, which ask no model. It prints the command that repairs what is missing, and never the
   program's answer. It looks in Agent Room's home (§2), where the hub looks if a profile names no program and no config dir.

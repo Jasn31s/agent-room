@@ -46,7 +46,7 @@ async function typed(parent, { key, keys }) {
   const win = new BrowserWindow({ parent, modal: true, width: 460, height: 236, useContentSize: true, resizable: false, minimizable: false, fullscreenable: false, webPreferences: { partition: "key" } });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event) => event.preventDefault());
-  const closed = new Promise((done) => win.once("closed", done));
+  const closed = new Promise((done) => win.once("closed", () => done()));
   const pressed = async () => {
     await win.loadFile(path.join(__dirname, "key.html"));
     for (;;) {
@@ -61,7 +61,7 @@ async function typed(parent, { key, keys }) {
       shell.openExternal(keys);
     }
   };
-  const answer = await Promise.race([pressed().catch(() => closed), closed]);
+  const answer = await Promise.race([pressed().catch(() => {}), closed]);  // it fails if the window is loaded again
   if (!win.isDestroyed()) win.close();  // and not destroy(): on a Mac it hangs on its parent
   await closed;
   return answer;

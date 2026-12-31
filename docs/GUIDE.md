@@ -134,6 +134,8 @@ above are in the menu Real AIs too.
 | An administrator's, as most people's is | Only **Turbo**: it works in the sandbox, on its own copy of a project with git, and cannot reach your other files |
 | A standard one | Read only, Limited, Auto and Turbo. The first three can read all files of that account, so it is best one of their own ([how to set it up](notes/M5_PLAN.md#4-away-from-your-files-and-keys-a-second-mac-account)) |
 
+With an administrator's account, choose for a new room an empty folder, a project with git, or a project's address on GitHub. An empty folder gets git by itself.
+
 Both programs have taken a made-up API key this way on GitHub's Macs. Nobody has tried a real login or a real key from the app yet.
 
 ## What a room changes for your own setup

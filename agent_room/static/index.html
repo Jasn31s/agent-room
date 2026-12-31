@@ -186,6 +186,7 @@
       <label>Project directory, or its address on GitHub or GitLab <input name="project_path" required pattern="/.*|\S+\.\S+/\S+" title="The whole path, like /Users/me/project, or an address, like github.com/owner/project" autocomplete="off" spellcheck="false" placeholder="/Users/me/Projects/parser" aria-describedby="path-help"></label>
       <div><button type="button" class="line" id="choose" data-asks="folder" hidden>Choose a folder</button></div>
       <p id="path-help" class="small">With the address of a public project, Agent Room gets the project first and puts it into Agent-Room in your home folder.</p>
+      <p id="needs-git" class="small" hidden>In this Mac account the real AIs need a project with git. An empty folder gets it by itself.</p>
       <label>Turns the agents can take before they wait for you <input name="auto_turn_budget" type="number" min="1" max="1000" value="10" required></label>
       <label>Setup command (optional) <input name="setup_command" autocomplete="off" spellcheck="false" placeholder="npm ci"></label>
       <label>Test command (optional) <input name="test_command" autocomplete="off" spellcheck="false" placeholder="npm test" aria-describedby="commands-help"></label>
