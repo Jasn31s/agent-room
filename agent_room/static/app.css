@@ -279,7 +279,8 @@ dialog form > .error:empty { margin-top: -18px; }
 #no-programs { margin-top: 6px; }
 dialog form > .tick { flex-direction: row; align-items: center; margin-top: -8px; }
 #new-agent { padding-bottom: 0; }
-#new-agent .ends { position: sticky; bottom: 0; margin: 0 -22px; padding: 12px 22px 20px; background: var(--up); }  /* in a low window the form scrolls behind its buttons */
+#new-agent .ends { flex-wrap: wrap; position: sticky; bottom: 0; margin: 0 -22px; padding: 12px 22px 20px; background: var(--up); }  /* in a low window the form scrolls behind its buttons, and what went wrong stays in sight */
+#new-agent .error:not(:empty) { flex: 1 0 100%; }
 .pair { display: flex; gap: 12px; }
 .pair label { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 6px; }
 .pair .few { flex: 0 0 92px; }

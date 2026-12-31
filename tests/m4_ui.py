@@ -148,6 +148,8 @@ class Tests(UiCase):
         await self.seen(form, "Not now: the sandbox does not hold on this Mac: it does not start on this Mac (TimeoutError).")
         await self.press(form, "Add agent")
         await self.seen(form, "(TimeoutError). It is being tried again: ask once more in a few seconds")
+        self.assertTrue(await form.locator(".error").evaluate(  # the buttons don't cover it
+            "(e) => { const { x, bottom } = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(x + 9, bottom - 9)); }"))
         await self.seen(form, "on its own copy of the project, without the internet, your other files or your logins")
         await expect(turbo).to_be_checked()  # or the next try would add one that works outside
         await self.press(form, "Add agent")
