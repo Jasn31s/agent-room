@@ -55,7 +55,7 @@ async def rules():
         there = home / str(n); there.mkdir()
         t = time.time()
         try:
-            code, tail = await verify.walled("true", {"PATH": os.defpath}, str(there), 100, some, (str(there),), home / "rules", home)
+            code, tail = await verify.walled("true", {"PATH": os.defpath, "TMPDIR": str(there)}, str(there), 100, some, (str(there),), home / "rules", home)
             print(n, "ports: exit", code, f"{time.time()-t:.2f} s with the knock", tail.kept[-200:])
         except fence.NoFence as e:
             print(n, "ports: ", str(e)[:300], f"{time.time()-t:.2f} s")

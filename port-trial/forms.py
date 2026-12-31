@@ -24,27 +24,21 @@ def go(line, network="", rules=base, env={}):
     return f"{done.returncode} {(done.stdout + done.stderr).strip()[-260:]!r}"
 
 
-PY = os.path.realpath(sys.executable)
-pipe = f"""{PY} -c 'import socket, sys, os
-p = sys.argv[1]
-if os.path.lexists(p): os.unlink(p)
-s, c = socket.socket(socket.AF_UNIX), socket.socket(socket.AF_UNIX)
-s.bind(p); print("bound"); s.listen(); c.connect(p); print("connected")' """
-now = f"(allow network-bind network-inbound network-outbound (subpath \"{own}\"))\n"
-print("unix, as in rules()   |", go(pipe + str(own / "s")))
-plain = lambda: None
-for name, form in {"local/remote unix-socket": f'(allow network-bind (local unix-socket (subpath "{own}")))(allow network-inbound (local unix-socket (subpath "{own}")))(allow network-outbound (remote unix-socket (subpath "{own}")))',
-                   "with system-socket": f'(allow system-socket)(allow network* (subpath "{own}"))', "nothing": ""}.items():
-    print(f"unix, {name} |", go(pipe + str(own / "s"), form))
-print("unix, elsewhere       |", go(pipe + str(other / "s")))
-for prefix in ("net.routetable.0.0.3.", "net.routetable.0.0.3", "net.routetable", "nothing"):
-    text = base.replace('(sysctl-name-prefix "net.routetable.0.0.3.")', f'(sysctl-name-prefix "{prefix}")')
-    print(f"sysctl {prefix} |", go(f"{PY} -c 'import socket; print(len(socket.if_nameindex()))'; arp -an; node -e 'console.log(Object.keys(require(\"os\").networkInterfaces()))'", rules=text))
-for name, env in {"xcrun_db": {}, "without": {"xcrun_db": ""}}.items():
-    print(f"/usr/bin/git, {name} |", go("/usr/bin/git --version; /usr/bin/python3 --version", env=env))
-os.symlink("/usr/bin", top / "link")
-print("a link on the PATH, unnamed |", go(f"PATH={top}/link; command -v true"))
-os.environ["PATH"] = f"{top}/link:{os.environ['PATH']}"
-print("a link on the PATH, named   |", go(f"PATH={top}/link; command -v true"))
-print("/opt/homebrew/etc |", go("ls /opt/homebrew/etc; head -c 20 /opt/homebrew/etc/ca-certificates/cert.pem; cat /opt/homebrew/etc/gitconfig; git config --list --system | head -2"))
-print("java |", go("/usr/libexec/java_home; java -version"))
+import time
+def show(name, line, env={}, n=1):
+    for i in range(n):
+        t = time.time(); said = go(line, env=env)
+        print(f"{name} #{i} | {time.time() - t:.1f} s | {said}")
+
+GIT = "cd $HOME && /usr/bin/git status --short 2>&1 | cut -c1-130 | head -4; /usr/bin/python3 --version 2>&1 | cut -c1-130 | head -3"
+print(subprocess.run("xcode-select -p; ls -l /var/db/xcode_select_link; git init -q %s" % own, shell=True, capture_output=True, text=True).stdout)
+show("xcrun_db empty first", GIT, {"xcrun_db": ""}, 2)
+show("xcrun_db of its own, fresh", GIT, {"xcrun_db": str(own / "db1")}, 2)
+print(os.path.exists(own / "db1"))
+show("xcrun_db in an own TMPDIR", GIT, {"xcrun_db": str(own / "db2"), "xcrun_verbose": "1"}, 2)
+show("xcrun_nocache", GIT, {"xcrun_db": "", "xcrun_nocache": "1"}, 2)
+show("xcrun_db not there to write", GIT, {"xcrun_db": "/nowhere/db"}, 2)
+show("xcrun_db of the human's", GIT, {"xcrun_db": subprocess.run("ls -d $(getconf DARWIN_USER_TEMP_DIR)xcrun_db", shell=True, capture_output=True, text=True).stdout.strip()}, 2)
+show("clang", "echo 'int main(){}' > a.c; /usr/bin/clang a.c -o a && ./a && echo made", {"xcrun_db": ""}, 2)
+show("clang, own", "echo 'int main(){}' > a.c; /usr/bin/clang a.c -o a && ./a && echo made", {"xcrun_db": str(own / "db3")}, 2)
+print("etc |", go("ls /opt/homebrew/etc; cat /opt/homebrew/etc/nothere; for f in /opt/homebrew/etc/* /opt/homebrew/etc/my.cnf; do [ -e $f ] && echo there $f; done; cd $HOME; echo x > q; git add q; git status --short; cat /opt/homebrew/etc/openssl@3/openssl.cnf | head -1; head -c 30 /opt/homebrew/etc/openssl@3/openssl.cnf.dist /opt/homebrew/etc/bash_completion.d/brew"))
