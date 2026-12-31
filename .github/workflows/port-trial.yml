@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15, xcode-27]
+        os: [macos-15, macos-26, xcode-27]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -21,4 +21,4 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 port-trial/port.py
-      - run: /usr/sbin/netstat -an | head -60
+      - run: /usr/sbin/netstat -an 
