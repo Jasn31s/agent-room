@@ -3357,6 +3357,7 @@ class Looks(UiCase):
         await expect(self.page.locator("#look")).to_have_attribute("href", "looks/vibe.css")
         await expect(card.get_by_role("button", name="Allow", exact=True)).to_be_visible()
         self.assertFalse(waiting.done())
+        await asyncio.sleep(0.5)
         await self.press(card, "Allow")  # and a new one does
         self.assertIs((await asyncio.wait_for(waiting, 5))[0], True)
 
@@ -3365,6 +3366,7 @@ class Keys(UiCase):
     async def test_enter_sends_command_enter_queues_and_shift_enter_is_a_new_line(self):
         await self.launch("a", "codex")
         box, sent = self.page.get_by_label("Message", exact=True), []
+        await expect(box).to_have_attribute("placeholder", "Message a")  # before that there is nobody to send to
 
         async def post(room_id, sender_id, to, text, later=False):
             sent.append((to, text, later))
