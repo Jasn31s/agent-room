@@ -51,7 +51,7 @@ fence.asyncio.run(main())' "$S/gate" "$LOG.gate" & disown
 soon '[ -s "$S/gate" ]'; G=$(cat "$S/gate")
 rules "$W/setup.sb" packages "$G" "$P" "$T"
 BEFORE=("${E[@]}")
-while read -r one; do E+=("$one"); done < <(own 'print(*map("=".join, {**fence.online(a[0], a[1]), **fence.who(a[2])}.items()), sep="\n")' "$G" "$P" "$T")
+while read -r one; do E+=("$one"); done < <(own 'print(*map("=".join, {**fence.online(a[0]), **fence.who(a[1])}.items()), sep="\n")' "$G" "$T")
 mkdir -p site/app
 cat > site/package.json <<'JSON'
 {"name": "probe", "version": "1.0.0", "private": true, "scripts": {"build": "next build", "test": "node --test"},

@@ -867,7 +867,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A22bk", JS, "  if (el.dataset.run === r.state) return;", ""),
     ("A22y", JS, 'const run = m.kind === "test" &&', "const run = false &&"),
     ("A22z", JS, "function verdict({ state: is, reason, exit_code: code }) {\n", 'function verdict({ state: is, reason, exit_code: code, output_tail: says }) {\n  if (/: passed/.test(says)) is = "passed";\n'),
-    ("A22aa", JS, 'step === "setup" ? ["Setup failed", "bad", `exit status ${code}, so the tests did not run${out}`] : ["Tests failed", "bad", `exit status ${code}${out}`]', '["Tests failed", "bad", `exit status ${code}`]'),
+    ("A22aa", JS, 'step === "setup" ? ["Setup failed", "bad", `exit status ${code}${out}, so the tests did not run`] : ["Tests failed", "bad", `exit status ${code}${out}`]', '["Tests failed", "bad", `exit status ${code}`]'),
     ("A22ab", JS, ': ["Tests failed", "bad", `exit status ${code}${out}`]', ': ["Tests failed", "bad"]'),
     ("A22ac", JS, '"Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[step] + out', '"Tests timed out", "bad"'),
     ("A22ad", JS, '["Tests could not run", "bad", reason]', '["Tests failed", "bad", reason]'),

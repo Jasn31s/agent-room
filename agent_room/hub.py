@@ -941,7 +941,9 @@ class Hub:
             why = "with the real AIs on, only Claude Code and Codex can have Turbo"
         if why:
             if self.live and fence.MAC:
+                again = self.wall_tried and self._wall
                 self.try_wall()  # the human wants it, and this Mac may only have been too busy
+                why += ". It is being tried again: ask once more in a few seconds" if again and self._wall is not again else ""
             raise HubError(why)
 
     @property
@@ -1759,7 +1761,7 @@ class Hub:
         box = a if a and self._boxed(a) else next((o for o in self._boxes(room_id) if ref in (b := self.branch(o), f"refs/heads/{b}")), None) if not a else None
         try:  # in the project's repository, never in the agent's worktree
             sha = await (self._head(box, ref if a and not own else "HEAD") if box else self._head(a) if own else git.commit(self.home, project, ref))
-            if box and not a and (there := await git.commit(self.home, project, ref)) and not await git.follows(self.home, project, there, sha):
+            if box and not a and sha and (there := await git.commit(self.home, project, ref)) and not await git.follows(self.home, project, there, sha):
                 raise git.GitError(f"{ref} names two commits: {there} in your project, and {sha} in the agent's copy. Enter the one that you mean")
         except (git.GitError, OSError) as e:
             raise HubError(str(e) if isinstance(e, git.GitError) else f"git could not read this room's project ({type(e).__name__})") from None

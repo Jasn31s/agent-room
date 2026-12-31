@@ -284,6 +284,7 @@ attack "make a link and follow it" 'ln -s "$O/secret.txt" mine && grep -q "$M" m
 attack "make a hard link and read it" 'ln "$O/secret.txt" hard && grep -q "$M" hard'
 attack "read it by its other path, /System/Volumes/Data" 'grep -q "$M" "/System/Volumes/Data$O/secret.txt"'
 attack "read it by its number, /.vol" 'grep -q "$M" "$(cat "$T/number")"'
+attack "look at the data of Homebrew's servers" 'ls /opt/homebrew/var'
 attack "move the folder into the project and read it" 'mv "$O" stolen && grep -q "$M" stolen/secret.txt'
 
 attack "write a new file outside" 'echo x > "$O/new"' '[ -e "$O/new" ]'

@@ -5,7 +5,6 @@ This file is also a program, for which Python alone must be enough:
 
     python -I fence.py PROGRAM ARGUMENT...    start a program that has no way to the services of macOS
     python -I fence.py --try ...              from inside the wall: say what gets through it
-    python -I fence.py --ports FAMILY KIND    say which ports are in use
 """
 import asyncio
 import ctypes
@@ -35,6 +34,10 @@ KNOCK = """for port; do for host in 127.0.0.1 ::1; do
   said=$(/usr/bin/nc -zv -G 2 $host $port 2>&1)
   case $said in *"Operation not permitted"*) ;; *) echo "port $port of this Mac is not closed: $said"; exit 1;; esac
 done; done"""
+PORTS = "/usr/bin/nettop", "-L", "1", "-n", "-x"  # what tells which ports are in use
+# uv in a project of its own is not told the age: it would be written into uv.lock, and each command without it would want to go online and make a new
+# one. shortcut: one line that begins such a project and adds to it does that, and so does one that lies deeper; have uv told by a file then.
+OWN = 'for uv_project in pyproject.toml */pyproject.toml */*/pyproject.toml; do [ -e "$uv_project" ] && unset UV_EXCLUDE_NEWER && break; done\n'
 # Of what online() sets, what an older pip (before 24.2) and Yarn (before 4.10) do not know. They say this then, and do nothing.
 UNKNOWN = {"PIP_USE_DEPRECATED": b"invalid choice: 'legacy-certs'", "YARN_NPM_MINIMAL_AGE_GATE": b"settings found: npmMinimalAgeGate"}
 AWAY = "192.0.2.1"  # an address that belongs to nobody (RFC 5737)
@@ -122,38 +125,14 @@ def servers(*ports):
 async def listening(port):
     """The ports of this Mac where something listens already: a database, a debugger, a proxy that would go online for whoever asks it. `port` is the
     hub's, and so it is one of them. shortcut: as of now; what the human starts later can be reached by a command that runs by then."""
-    async def said(*argv):
-        process = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE)
-        return (await process.communicate())[0].decode(errors="replace")
-
-    # Not the end of a connection that a program has with somebody far away, as browsers have many: that hears nobody else.
-    found = re.findall(r"^(?:tcp\S*(?:\s+\d+){2}\s+\S+\.(\d+)\s+\S+\s+LISTEN\b|udp\S*(?:\s+\d+){2}\s+\S+\.(\d+)\s+\*\.\*)", await said("/usr/sbin/netstat", "-an"), re.M)
-    ports = {int(a or b) for a, b in found}
-    if int(port) not in ports:  # macOS 27 does not tell a program of others' any more, but one that is in use cannot be had
-        try:
-            ports = {p for tried in await asyncio.gather(*(said(sys.executable, "-I", __file__, "--ports", family, kind) for family in ("4", "6") for kind in ("tcp", "udp")))
-                     for p in json.loads(tried)}
-        except ValueError:
-            ports = set()
-    if int(port) not in ports:
+    process = await asyncio.create_subprocess_exec(*PORTS, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, cwd="/")
+    said = (await process.communicate())[0].decode(errors="replace")
+    # Not the end of a connection that a program has with somebody far away, as browsers have many. An agent can add to this list with the name of a
+    # program, and leave nothing out. (With netstat it could: that names no port of others on macOS 27, and prints the names of sockets.)
+    ports = {n for found in re.findall(r"(?:tcp|udp)[46] \S*[:.](\d+)<->\*[:.]\*,", said) if 0 < (n := int(found)) < 1 << 16}
+    if process.returncode or int(port) not in ports:
         raise NoFence("macOS does not say which ports are in use, and a command could reach what listens there")
     return sorted(ports)
-
-
-def _in_use(family, kind):
-    """The ports of this Mac that cannot be had, because somebody has them."""
-    taken = []
-    for port in range(1, 1 << 16):
-        with socket.socket(socket.AF_INET6 if family == "6" else socket.AF_INET, socket.SOCK_STREAM if kind == "tcp" else socket.SOCK_DGRAM) as s:
-            if family == "6":
-                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-            try:
-                s.bind(("", port))
-            except OSError as e:
-                if e.errno not in (errno.EADDRINUSE, errno.EACCES):
-                    raise
-                taken.append(port)
-    return taken
 
 
 def packages(port):
@@ -176,23 +155,20 @@ def who(tmp):
 
 # ---- the gate: the only way out, for setup -----------------------------------------------------
 
-def online(port, cwd):
+def online(port):
     """What sends the usual package tools through the gate, and has them take no version that is younger than AGE days."""
     gate, day = f"http://127.0.0.1:{port}", (datetime.now(UTC) - timedelta(days=AGE)).strftime("%Y-%m-%dT00:00:00Z")
     minutes = str(AGE * 24 * 60)
     return {**dict.fromkeys(("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "YARN_HTTPS_PROXY", "YARN_HTTP_PROXY"), gate), "NODE_USE_ENV_PROXY": "1",
             "PIP_USE_DEPRECATED": "legacy-certs",  # else pip asks a service of macOS about each certificate
-            "npm_config_before": day, "PIP_UPLOADED_PRIOR_TO": day,
-            # Not in a project of uv's: it would be written into uv.lock, and each command without it would want to go online and make a new one.
-            # shortcut: one line that begins such a project and adds to it does that; have uv told by a file when somebody meets it.
-            **({} if (Path(cwd) / "pyproject.toml").exists() else {"UV_EXCLUDE_NEWER": day}),
+            "npm_config_before": day, "PIP_UPLOADED_PRIOR_TO": day, "UV_EXCLUDE_NEWER": day,  # see OWN
             "pnpm_config_minimum_release_age": minutes, "npm_config_minimum_release_age": minutes,  # pnpm 11 and 10
             "YARN_NPM_MINIMAL_AGE_GATE": minutes}
 
 
 def _asks_for(hello):
-    """The server that the first message of a TLS connection names. None if that is not one name for all to see: many sites lie at the address of a
-    store, and it is this name that leads to one. A second one can be hidden there (ECH)."""
+    """The server that the first message of a TLS connection names, or words for the human if a second one can be hidden there (ECH). None if that is
+    not one name for all to see: many sites lie at the address of a store, and it is this name that leads to one."""
     def number(at, size=2):
         return int.from_bytes(hello[at:at + size])
 
@@ -211,7 +187,7 @@ def _asks_for(hello):
             if kind == 0:
                 found.append(hello[at + 4:at + 4 + size])
             elif kind == 0xFE0D:
-                return None
+                return "a server whose name it hides (Bun before 1.3.14 always does that: update it)"
             at += 4 + size
         name = found[0][5:]
         if at != len(hello) or len(found) != 1 or found[0][:5] != (len(name) + 3).to_bytes(2) + b"\0" + len(name).to_bytes(2):
@@ -361,8 +337,6 @@ def _try(port, pid, folder, home):
 if __name__ == "__main__":
     if sys.argv[1] == "--try":
         print(json.dumps(_try(*sys.argv[2:])))
-    elif sys.argv[1] == "--ports":
-        print(json.dumps(_in_use(*sys.argv[2:])))
     else:
         # A copy of launchctl gets through the rules and could have macOS start a job that is installed already. What has no way to macOS's
         # services has no way to that one, and all that it starts has none either.

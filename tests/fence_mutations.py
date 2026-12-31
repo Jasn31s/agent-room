@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 CASES = [
     # the wall around test runs
-    ("wall", "verify", '_execute([*wall, "/bin/sh", "-c", line], env, cwd, left(), out=out)\n        for', '_execute(["/bin/sh", "-c", line], env, cwd, left(), out=out)\n        for'),
+    ("wall", "verify", '_execute([*wall, "/bin/sh", "-c", line], env, cwd, left(), out=out)\n        while', '_execute(["/bin/sh", "-c", line], env, cwd, left(), out=out)\n        while'),
     ("knock", "verify", "if code:  # else its exit", "if False:  # else its exit"),
     ("holds", "hub", "if why := await asyncio.shield(self._wall):", "if False:"),
     ("once", "hub", "or self._wall.exception() or self._wall.result()", "or self._wall.exception()"),
@@ -27,10 +27,10 @@ CASES = [
     ("filter", "verify", "if port else {}", "if False else {}"),
     ("lfs", "verify", """,
        "-c", "filter.lfs.process=", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.clean=", "-c", "filter.lfs.required=false")""", ")"),
-    ("old tool", "verify", "if name in env and words in tail.kept:", "if False:"),
+    ("old tool", "verify", "if n in env and words in tail.kept), None)", "if False), None)"),
     ("piped", "verify", "    if refused:  # whatever", "    if code and refused:  # whatever"),
     ("said", "hub", '"outside the sandbox" if run.outside else ""', '"outside the sandbox" if run.outside and result.state == "passed" else ""'),
-    ("uv", "fence", 'if (Path(cwd) / "pyproject.toml").exists() else', "if False else"),
+    ("uv", "verify", '(fence.OWN if closed is None else "")', '""'),
     ("homes", "fence", "for folder, name in MANAGERS.items() if name and (home / folder).is_dir()", "for folder, name in {}.items()"),
     ("links", "fence", "for link in sorted(links)),", "for link in ()),"),
     ("logins", "fence", '(regex #"/etc/npmrc$")', ""),
@@ -43,11 +43,19 @@ CASES = [
     ("told", "fence", "refused.add(name or", "str(name or"),
     ("name", "fence", "if (asked := _asks_for(hello)) != name:", "if (asked := _asks_for(hello)) is None:"),
     ("hidden", "fence", "elif kind == 0xFE0D:", "elif False:"),
+    ("too late", "verify", "while code is not None and (name :=", "while (name :="),
+    ("no commit there", "hub", "if box and not a and sha and", "if box and not a and"),
     ("two names", "fence", "or len(found) != 1 ", ""),
     ("first port", "fence", 'KNOCK = """for port; do', 'KNOCK = """for port in $1; do'),
-    ("ages", "fence", '"npm_config_before": day, "PIP_UPLOADED_PRIOR_TO": day,', ""),
+    ("ages", "fence", '"npm_config_before": day, "PIP_UPLOADED_PRIOR_TO": day, ', ""),
     ("rules", "verify", 'where / "rules", home)', 'repo / "rules", home)'),
     ("environment", "verify", "env = {**env, **fence.who(", "env = {**os.environ, **env, **fence.who("),
+    ("half a list", "fence", "if process.returncode or int(port) not in ports:", "if int(port) not in ports:"),
+    ("no list", "fence", "if process.returncode or int(port) not in ports:", "if process.returncode:"),
+    ("no port", "fence", "if 0 < (n := int(found)) < 1 << 16", "if (n := int(found))"),
+    ("uv deeper", "fence", "*/pyproject.toml */*/pyproject.toml;", ";"),
+    ("remembered", "verify", '_remembered(Path(env["TMPDIR"]))', "pass"),
+    ("remembered through a link", "verify", "folder = _open(tmp.parent, tmp.name)", "folder = _open(tmp)"),
     # an agent in the sandbox
     ("live", "hub", 'choice |= {"box": ""} if mode == TURBO and self.live else {}', ""),
     ("run", "hub", "if walled and not self._boxed(a):", "if False:"),
@@ -78,7 +86,7 @@ CASES = [
     ("a hole", "verify", '"index-pack", "--strict", ', '"index-pack", '),
     ("second folder", "verify", 'for place in (own, shared, *(shared / "worktrees").glob("*")):', "for place in (own, shared):"),
     ("half", "verify", 'half := f"tmp_pack_{secrets.token_hex(8)}"', 'half := f"pack-{said}.{end}"'),
-    ("two commits", "hub", "if box and not a and (there :=", "if False and (there :="),
+    ("two commits", "hub", "if box and not a and sha and (there :=", "if False and (there :="),
     ("in the way", "verify", "        await _free(view, branch)\n        return", "        return"),
     ("in its way", "verify", "await _free(view, branch)  # else its work could not be brought back", "pass"),
     ("starting", "hub", "or self.live and TURBO in (mode, self._mode_of(a)))", ")"),
@@ -96,7 +104,10 @@ def run(case):
         file, tmp = Path(there, "agent_room", f"{short}.py"), Path(there, "tmp")
         file.write_text(file.read_text().replace(old, new))
         tmp.mkdir()
-        done = subprocess.run([sys.executable, "-m", "unittest", "tests.fence"], cwd=there, env={**os.environ, "TMPDIR": str(tmp)}, capture_output=True, text=True)
+        try:
+            done = subprocess.run([sys.executable, "-m", "unittest", "tests.fence"], cwd=there, env={**os.environ, "TMPDIR": str(tmp)}, capture_output=True, text=True, timeout=200)
+        except subprocess.TimeoutExpired:  # an agent asks, and nobody answers
+            return label, ["no end"]
     failed = [line.split()[1] for line in done.stderr.splitlines() if line.startswith(("FAIL: ", "ERROR: "))]
     return label, failed if done.returncode and "Ran " in done.stderr else [done.stderr[-300:]] if done.returncode else []
 

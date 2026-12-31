@@ -204,6 +204,8 @@ const MODE = {  // in a few words, and in full
   "workspace": ["edits files in this project", "Edits files and runs commands in this project without asking. Asks before it changes your files outside the project, and before a command goes online. Can read your files outside the project without asking."],
   "turbo": ["decides by itself", "Works without asking you, also online and outside this project, with your rights on this Mac. Still asks before it spends money, publishes, deletes, or uses a login, your connected services or an administrator's rights. Agent Room knows these by their words, so one can slip through. With the real AIs on, Turbo works in a sandbox instead."],
 };
+// Whether Turbo can't even be asked for. While the sandbox is tried, or if it did not hold, it can: the hub refuses, and tries it again.
+const noTurbo = () => Boolean(state.no_turbo?.startsWith("with the real AIs on"));
 const BOXED = "Works without asking you, in a sandbox: on its own copy of the project, without the internet, your other files or your logins. It can install packages from npm and PyPI, and asks for versions that are at least three days old. What it commits comes into your project only when you bring it back.";
 const MODELS = {  // what the dialog offers besides the program's own choice. shortcut: written down here; ask the programs when a list goes out of date
   claude: { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" },
@@ -239,8 +241,8 @@ function render(next) {
     put($("simulated"), "The real Claude Code and Codex are on. They use the login you gave them. With an API key every call costs money.");
     put($("binary-help"), "Leave this and the settings directory empty to use the program and login that doctor checks.");
     const turbo = $("modes").querySelector("[value=turbo]"), why = state.no_turbo;
-    turbo.disabled = Boolean(why);  // the hub refuses it
-    if (why && turbo.checked) turbo.form.elements.mode.value = "workspace";
+    turbo.disabled = noTurbo();
+    if (turbo.disabled && turbo.checked) turbo.form.elements.mode.value = "workspace";
     put(turbo.parentElement.querySelector("span"), why ? `Not now: ${why}.` : BOXED);
   }
   renderLook();
@@ -344,8 +346,8 @@ function makeAgent(a) {
   const buttons = a.kind === "attached"
     ? { issue: on("issue_attach_token", "New token", showToken), revoke: on("revoke_attach_token", "Revoke token") }
     : { start: on("start_agent", "Start"), interrupt: on("interrupt_agent", "Interrupt"), stop: on("stop_agent", "Stop"),
-        bring: on("bring_back", "Bring its work back", ({ branch }) => {
-          put($("news"), `The work of ${a.name} is on the branch ${branch} now.`);
+        bring: on("bring_back", "Bring its work back", ({ branch, commit }) => {
+          put($("news"), `The work of ${a.name} up to commit ${commit.slice(0, 12)} is on the branch ${branch} now.`);
           if (document.activeElement === document.body) setTimeout(() => buttons.bring.focus({ preventScroll: true }));  // it was off, and that took the keyboard away
         }),
         confirm: on("confirm_stopped", "Confirm it exited") };
@@ -373,11 +375,11 @@ function updateAgent(el, a) {
   if (access) {
     if (access.dataset.now !== a.mode) access.value = access.dataset.now = a.mode;
     put(el.querySelector(".can"), ("box" in a ? BOXED : MODE[a.mode][1])
-      + (settled ? ` It has worked already, so it can't change ${"box" in a ? "from" : "to"} Turbo any more: add a new agent for that.` : ""));
+      + (settled ? ` It has been started before, so it can't change ${"box" in a ? "from" : "to"} Turbo any more: add a new agent for that.` : ""));
   }
   for (const option of access?.options ?? []) {
     const turbo = option.value === "turbo";
-    enable(option, !(turbo && state.no_turbo) && !(settled && turbo !== ("box" in a)));
+    enable(option, !(turbo && noTurbo()) && !(settled && turbo !== ("box" in a)));
   }
   el.classList.toggle("open", open);
   el.querySelector(".row").ariaExpanded = String(open);
@@ -558,7 +560,7 @@ function verdict({ state: is, reason, exit_code: code }) {
     queued: ["Tests queued", "work"],
     running: ["Tests running", "work"],
     passed: ["Tests passed", "ok", reason],
-    failed: step === "setup" ? ["Setup failed", "bad", `exit status ${code}, so the tests did not run${out}`] : ["Tests failed", "bad", `exit status ${code}${out}`],
+    failed: step === "setup" ? ["Setup failed", "bad", `exit status ${code}${out}, so the tests did not run`] : ["Tests failed", "bad", `exit status ${code}${out}`],
     "timed out": ["Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[step] + out],
     error: ["Tests could not run", "bad", reason],
     denied: ["Tests not allowed", "off", reason === "denied by the human" ? "denied by you" : reason === "remembered rule" ? "denied by a remembered rule" : reason],

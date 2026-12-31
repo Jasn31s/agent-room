@@ -722,6 +722,17 @@ def own_folders(*folders):
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
+def _remembered(tmp):
+    """What xcrun has found out for the human, for Apple's git and clang behind the wall: else they look again there, for seconds and with complaints."""
+    with suppress(OSError, ValueError, GitError):
+        known = Path(os.confstr(65537), "xcrun_db").read_bytes()  # _CS_DARWIN_USER_TEMP_DIR
+        folder = _open(tmp.parent, tmp.name)  # a command can have put a link there
+        try:
+            _create(folder, "xcrun_db", known)
+        finally:
+            os.close(folder)
+
+
 async def walled(line, env, cwd, limit, closed, write, rules, home, read=(), out=None):
     """_execute() a line behind the wall (§10.3), where it changes the folders in `write` alone, and reads those, `read` and this Mac's tools.
     It reaches the servers on this Mac but those on the ports in `closed`, with None the package stores, and with () nothing. `rules` is where the
@@ -735,17 +746,18 @@ async def walled(line, env, cwd, limit, closed, write, rules, home, read=(), out
     async with fence.gate(refused) if closed is None else nullcontext() as gate:  # it closes with the line: another one could reach it
         network = fence.packages(gate) if closed is None else fence.servers(*closed) if closed else ""
         wall = fence.wall(rules, fence.rules(write, network, (*fence.tools(home), *read)))
-        env = {**env, **fence.who(env["TMPDIR"]), **(fence.online(gate, cwd) if closed is None else {})}
+        _remembered(Path(env["TMPDIR"]))
+        env = {**env, **fence.who(env["TMPDIR"]), **(fence.online(gate) if closed is None else {})}
         code, tail = await _execute([*wall, "/bin/sh", "-c", fence.KNOCK, "sh", *map(str, closed or ())], env, cwd, left())
         if code is None:  # nobody knows yet whether they are closed
             return code, tail
         if code:  # else its exit status would be taken for that of the line
             raise fence.NoFence(f"the sandbox does not start: {scrub(tail.kept.decode(errors='replace')).strip()[-200:]}")
+        line = (fence.OWN if closed is None else "") + line  # behind the wall too: what lies there is up to the agent
         code, tail = await _execute([*wall, "/bin/sh", "-c", line], env, cwd, left(), out=out)
-        for name, words in fence.UNKNOWN.items():
-            if name in env and words in tail.kept:  # shortcut: all of the line again, because no setting is for new versions only
-                del env[name]
-                code, tail = await _execute([*wall, "/bin/sh", "-c", line], env, cwd, left(), out=out)
+        while code is not None and (name := next((n for n, words in fence.UNKNOWN.items() if n in env and words in tail.kept), None)):
+            del env[name]  # shortcut: all of the line again, because no setting is for new versions only
+            code, tail = await _execute([*wall, "/bin/sh", "-c", line], env, cwd, left(), out=out)
     if refused:  # whatever the exit status: with `npm install | tail` it is that of tail
         tail.data_received(f"\nAgent Room: this may only reach npm and PyPI, and it wanted {', '.join(sorted(refused))}\n".encode())
     return code, tail

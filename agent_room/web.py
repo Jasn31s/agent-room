@@ -201,7 +201,7 @@ class Ui:
         seen, shown = None, {}
         while not (self.ending or self.hub.closing):
             bell, terminals = self.hub.bell, self.hub.terminals
-            now = self.hub.db.total_changes, self.hub.look, self.hub.wall_tried, *self.hub.pending, *((n, t.code) for n, t in terminals.items())
+            now = self.hub.db.total_changes, self.hub.look, self.hub._wall, self.hub.wall_tried, *self.hub.pending, *((n, t.code) for n, t in terminals.items())
             if now != seen:
                 seen = now
                 yield "data: changed\n\n"

@@ -67,7 +67,7 @@ permissions. With Auto thinking on, no level is set and the model decides how ha
 like itself whenever its work splits up, without asking you, until twelve are running in the room.
 
 What an agent can do on its own is one of four, and you can change it in the agent's row. Between Auto and Turbo that counts at once; for the
-others stop the agent first. With the real AIs on, an agent that has worked keeps Turbo, or stays without it: add a new one instead.
+others stop the agent first. With the real AIs on, an agent that has been started once keeps Turbo, or stays without it: add a new one instead.
 
 - **Read only** and **Limited** ask before anything that could change something.
 - **Auto** works in the project without asking, and asks before it goes online or changes something elsewhere.
@@ -89,8 +89,8 @@ What the sandbox does not do:
 - The AI's maker sees the code that the AI reads, as always.
 - What the agent wrote can do harm once you run it yourself, or push it to where something runs it. Look at it first, or run it under Tests.
 - To install packages a command may reach npm and PyPI, and nothing else. npm, pip, uv, pnpm and Yarn are asked there to take no version that is younger
-  than three days. Old versions of them don't know how, and uv isn't asked in a project of its own, because it would write that into the project. An agent
-  that a text has tricked can tell them otherwise, and could send your code out that way: Agent Room sees which store a program talks to, and not what it
+  than three days. Old versions of them don't know how, and uv isn't asked where a `pyproject.toml` lies in the project or up to two folders down, because it
+  would write that into the project. An agent that a text has tricked can tell them otherwise, and could send your code out that way: Agent Room sees which store a program talks to, and not what it
   says there.
 - A command can start a server, and until it ends other devices in your network can reach that server.
 - Docker, Xcode, the iPhone simulator, browsers, web search and your own skills don't work in it.
