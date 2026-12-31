@@ -226,8 +226,9 @@
         <label><input type="radio" name="what" value=""><b>Another commit</b><span>By its SHA, or the name of a branch or a tag</span><svg class="icon" aria-hidden="true"><use href="#i-yes"/></svg></label>
       </fieldset>
       <label id="ref">Commit <input name="ref" autocomplete="off" spellcheck="false" placeholder="main"></label>
-      <div><p class="small">Agent Room copies that commit into its own folder and runs this there, as you and outside any sandbox. So it can do anything you can.</p>
+      <div><p class="small" id="how-runs">Agent Room copies that commit into its own folder and runs this there, as you and outside any sandbox. So it can do anything you can.</p>
         <div id="what-runs"></div></div>
+      <label id="outside" class="tick" hidden><input type="checkbox" name="outside"> Run it outside the sandbox, for a project that needs Xcode, Docker or more of the internet. It can then do anything you can.</label>
       <p class="error" role="alert"></p>
       <div class="ends"><button class="solid">Run the tests</button></div>
     </form>

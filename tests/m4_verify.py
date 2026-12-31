@@ -26,7 +26,7 @@ import zlib
 from pathlib import Path
 from unittest import mock
 
-from agent_room import hub as hub_module, verify
+from agent_room import fence, hub as hub_module, verify
 from agent_room.adapters.process import Child, Exact
 from agent_room.fake import FakeAdapter, mcp_call
 from agent_room.hub import DB_NAME, Hub, HubError
@@ -103,11 +103,11 @@ class Repository:
         self.plain, self.room = self.room, self.hub.create_room("code", self.project)
         ask, limit = self.hub.verify, [10]
 
-        async def answered(*args):
+        async def answered(*args, **how):
             """A request that waits fails its test here. Else the test would wait with it for ever, and that is no way to notice anything."""
             try:
                 async with asyncio.timeout(limit[0]):
-                    return await ask(*args)
+                    return await ask(*args, **how)
             except TimeoutError:
                 limit[0] = 0.5  # the next ones may wait as well
                 raise AssertionError("a request waits instead of being answered") from None
@@ -903,6 +903,12 @@ class Verifier(Repository, ServerCase):
     """AC-7 to AC-19: requests, approvals, results and endings, with the hub's own methods."""
 
     around = Worktrees.around
+
+    async def asyncSetUp(self):
+        patched = mock.patch.object(fence, "MAC", False)  # these runs leave their traces outside. The wall has tests/fence.py
+        patched.start()
+        self.addCleanup(patched.stop)
+        await super().asyncSetUp()
 
     def going(self):
         """The runs on record, those that the hub has, the requests that wait, the tasks of the hub that work on anything, and the agents' turns."""

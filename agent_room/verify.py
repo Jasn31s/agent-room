@@ -24,11 +24,11 @@ import stat
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import NamedTuple
 
-from . import session
+from . import fence, session
 from .sanitize import scrub
 
 log = logging.getLogger("agent_room")
@@ -588,8 +588,25 @@ def _shown(tails, where):
     return text[EDGE if cut else 0:][-OUTPUT:]  # the rest of a secret at the edge is not recognized, so it goes too
 
 
-async def run(home, project, sha, setup, tests, limit):
-    """Check one commit out into a new folder of its own, run the room's commands on it and delete the folder again."""
+async def walled(line, env, cwd, limit, port, write, rules, home, setup=False):
+    """_execute() a line behind the wall (§10.3), where it changes the folders in `write` alone. With `setup` it reaches the package stores, else
+    the servers on this Mac, but never `port`, the hub's. `rules` is where the wall's rules are kept. Raises NoFence if the wall does not start."""
+    refused = set()
+    async with fence.gate(refused) if setup else nullcontext() as gate:  # it closes with the setup: tests could reach it
+        wall = fence.wall(rules, fence.rules(write, fence.packages(gate) if setup else fence.servers(port), fence.tools(home)))
+        env = {**env, **fence.who(), **(fence.online(gate) if setup else {})}
+        code, tail = await _execute([*wall, "/usr/bin/true"], env, cwd, limit)
+        if code:  # else its exit status would be taken for that of the line
+            raise fence.NoFence(f"the sandbox does not start: {scrub(tail.kept.decode(errors='replace')).strip()[-200:]}")
+        code, tail = await _execute([*wall, "/bin/sh", "-c", line], env, cwd, limit)
+    if code and refused:
+        tail.data_received(f"\nAgent Room: this may only reach npm and PyPI, and it wanted {', '.join(sorted(refused))}\n".encode())
+    return code, tail
+
+
+async def run(home, project, sha, setup, tests, limit, port=None):
+    """Check one commit out into a new folder of its own, run the room's commands on it and delete the folder again. With `port`, the hub's, the
+    commands are behind the wall (§10.3). Raises NoFence if that does not start: then nothing has run."""
     loop, top = asyncio.get_running_loop(), Path(home) / "verify"
     where = top / secrets.token_hex(8)  # a process that outlived its run knows where that one was, and not this one
     began, tails, step, code = loop.time(), [], "checkout", None
@@ -618,7 +635,10 @@ async def run(home, project, sha, setup, tests, limit):
                "HOME": str(where / "home"), "TMPDIR": str(where / "tmp")}
         for step, line in (("setup", setup), ("tests", tests)):
             if line.strip():
-                code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())
+                if port:
+                    code, tail = await walled(line, env, repo, left(), port, (repo, where / "home", where / "tmp"), where / "rules", home, step == "setup")
+                else:
+                    code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())
                 tails.append(tail)
                 if code != 0:
                     return ended("timed out" if code is None else "failed")

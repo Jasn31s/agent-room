@@ -17,7 +17,7 @@ from unittest import mock
 
 from playwright.async_api import expect
 
-from agent_room import hub as hub_module, verify, web
+from agent_room import fence, hub as hub_module, verify, web
 
 from .m3_ui import COOKIE, FOREIGN, SECRET, SIZES, UiCase
 from .m4_verify import OPEN, Repository, running
@@ -123,6 +123,31 @@ class Tests(UiCase):
         return await self.page.locator(f"{place} .run > summary > :nth-child(2)").evaluate_all("all => all.map((e) => [e.textContent, e.querySelector('b').dataset.mood])")
 
     # ---- 1. the two commands
+
+    async def test_on_a_mac_it_is_the_sandbox_unless_the_human_wants_one_run_outside(self):
+        async def holds(home):
+            return None
+        for name, value in (("MAC", True), ("holds", holds), ("wall", lambda file, text: ["/usr/bin/env", "WALLED=yes"])):
+            patched = mock.patch.object(fence, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+        await self.page.reload()
+        await self.given("echo [$WALLED]")
+        form = (await self.open_tests()).get_by_role("form", name="Test a commit")
+        outside, says = form.get_by_role("checkbox", name="outside the sandbox"), form.locator("#how-runs")
+        await expect(says).to_contain_text("in a sandbox. It can't read or change your other files. Setup can only reach npm and PyPI.")
+        await outside.check()
+        await expect(says).to_have_text("Agent Room copies that commit into its own folder and runs this there, as you.")
+        run = self.row(await self.run_tests(ref="main"))
+        await expect(run).to_contain_text("Tests passed on")
+        await expect(run.locator(".why")).to_have_text(": outside the sandbox")
+        await expect(outside).not_to_be_checked()  # that was for one run
+        run = await self.run_tests()
+        self.assertEqual(((await self.over(run))["reason"], self.record_of(run)["output_tail"]), (None, "[yes]\n"))
+        await expect(self.row(run).locator(".why")).to_have_text("")
+        await self.page.keyboard.press("Escape")
+        card = await self.asks(await self.launch("ann", "codex"))
+        await expect(card.locator(".risk")).to_contain_text("This runs the agent's code in Agent Room's sandbox.")
 
     async def test_ac22_the_commands_are_given_with_a_room_and_changed_later(self):
         saved = lambda room: self.q("SELECT setup_command, test_command FROM rooms WHERE name=?", room)[0][:]

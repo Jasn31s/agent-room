@@ -28,7 +28,7 @@ from functools import partial
 from itertools import count
 from pathlib import Path
 
-from . import files, verify as git
+from . import fence, files, verify as git
 from .sanitize import REDACTED, TOKEN_PREFIX, persistable, sanitize, scrub
 from .terminal import Terminal
 
@@ -170,10 +170,10 @@ class Launch:
 
 
 class Run:
-    """One verification that has not ended (§10.1). `launch` asked for it; None means the human did."""
+    """One verification that has not ended (§10.1). `launch` asked for it; None means the human did. `outside`: and wants it outside the wall."""
 
-    def __init__(self, launch):
-        self.launch = launch
+    def __init__(self, launch, outside=False):
+        self.launch, self.outside = launch, outside
         self.begun = False  # from then on it does not depend on its agent any more
         self.stopped = None  # (state, reason) once the human, or the end of its launch, has ended it
         self.told = True    # whether its agent is told how it ended
@@ -524,6 +524,7 @@ class Hub:
         self._attached = {}              # sha256(attach token) -> agent_id, for the attach tokens in force
         self._later = set()              # message ids: the human wants them read only when the agent is done with what it does now
         self._runs = {}                  # test_runs id -> Run, for the runs this hub has not seen end
+        self._wall = None                # the task of the look at the wall (§10.3), from its first use on
         self._turn = asyncio.Lock()      # one run at a time: they share a folder, and must not disturb each other
         self.terminals, self._numbers = {}, count(1)  # number -> Terminal, until the human closes it. Nothing of it is ever stored
         self.bell = asyncio.Event()      # set, and replaced, when a terminal has something new
@@ -1579,12 +1580,21 @@ class Hub:
             raise HubError("the agent has been stopped or interrupted")
         return a, launch
 
-    async def verify(self, room_id, ref=None, agent_id=None, shown=None):
+    async def _walled(self):
+        """The hub's own port, for what runs behind the wall. First that wall is attacked, until it has held once while this hub runs."""
+        if self._wall is None:
+            self._wall = self._background(fence.holds(self.home))
+        if why := await asyncio.shield(self._wall):
+            self._wall = None  # a busy Mac may only have been too slow: the next one looks again
+            raise fence.NoFence(f"the sandbox does not hold: {why}")
+        return self.base_url.rpartition(":")[2]
+
+    async def verify(self, room_id, ref=None, agent_id=None, shown=None, outside=False):
         """Have the hub run the room's commands on a commit. Returns {"run", "commit"} once that is on record.
 
         agent_id None means the human, whose call is its own approval: of the commands that were `shown`, and if the
         room has others by now, nothing runs. An agent's run waits for an approval. Either way the result comes
-        later, as a `test` message.
+        later, as a `test` message. On a Mac the run is behind the wall (§10.3), unless the human wants it `outside`.
         """
         self._open()
         self._room(room_id)
@@ -1621,7 +1631,7 @@ class Hub:
         run_id = self._write(
             "INSERT INTO test_runs(room_id, requested_by_agent_id, commit_sha, setup_command, command, state) "
             "VALUES (?,?,?,?,?,?)", (room_id, agent_id, sha, setup, tests, "waiting" if a else "queued")).lastrowid
-        run = self._runs[run_id] = Run(launch)
+        run = self._runs[run_id] = Run(launch, bool(outside and not a))
         run.task = self._background(self._carry_out(run_id, run, a, project, {
             "commit": sha, "setup_command": setup, "test_command": tests}))
         run.task.add_done_callback(lambda task: self._ended(run_id, run, task))
@@ -1646,7 +1656,8 @@ class Hub:
                     return "denied", stale
             run.begun = True
             self._write("UPDATE test_runs SET state='running', started_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", (run_id,))
-            return await git.run(self.home, project, call["commit"], call["setup_command"], call["test_command"], VERIFY_TIMEOUT)
+            port = await self._walled() if fence.MAC and not run.outside else None
+            return await git.run(self.home, project, call["commit"], call["setup_command"], call["test_command"], VERIFY_TIMEOUT, port)
 
     def _withdraw(self, launch, why):
         """What a launch waits for ends with it, or with its interrupt: also a run that has not begun.
@@ -1663,14 +1674,14 @@ class Hub:
         failure = None if task.cancelled() else task.exception()
         result = None if task.cancelled() or failure else task.result()
         if isinstance(result, git.Ended):
-            ending = result.state, None if result.state == "passed" else result.step
+            ending = result.state, result.step if result.state != "passed" else "outside the sandbox" if run.outside else None
         elif run.stopped and (run.stopped == CANCELLED or not self.closing):
             result, ending = None, run.stopped
         elif self.closing or task.cancelled():
             result, ending, run.told = None, ("interrupted", "the hub was shut down"), False
         elif failure:
             log.error("verification %s could not be run: %s", run_id, scrub(repr(failure)))
-            ending = "error", type(failure).__name__
+            ending = "error", str(failure) if isinstance(failure, fence.NoFence) else type(failure).__name__
         else:
             result, ending = None, result
         self._best_effort(f"the end of verification {run_id}", self._finish, run_id, *ending, result, run.told)

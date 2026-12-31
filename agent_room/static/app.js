@@ -455,7 +455,7 @@ const GIVEN = {  // what each form gives its action
   create_room: ({ name, project_path, auto_turn_budget }) => ({ name, project_path, auto_turn_budget: Number(auto_turn_budget) }),
   add_profile: (given) => given,
   set_commands: (given) => ({ ...given, room_id: Number(commands.dataset.room) }),  // a room just made may not be on the page yet
-  verify: ({ what, ref }) => ({ room_id: state.room, ref: what || ref.trim(), shown: JSON.parse($("what-runs").dataset.shows) }),
+  verify: ({ what, ref, outside }) => ({ room_id: state.room, ref: what || ref.trim(), ...outside && { outside: true }, shown: JSON.parse($("what-runs").dataset.shows) }),
 };
 const THEN = {
   create_agent: ([, token]) => {
@@ -480,7 +480,11 @@ const THEN = {
     $("commands").open = false;
     $("commands").firstElementChild.focus({ preventScroll: true });  // the button is folded away
   },
-  verify: ({ run }) => { begun = run; renderTests(); },
+  verify: ({ run }) => {
+    begun = run;
+    test.elements.outside.checked = false;  // that is for one run
+    renderTests();
+  },
 };
 const freeze = (form, on) => { for (const el of form.querySelectorAll("label, #choose")) el.inert = on; };
 for (const form of document.querySelectorAll("form[data-action]")) {
@@ -537,7 +541,7 @@ function verdict({ state: is, reason, exit_code: code }) {
     waiting: ["Tests wait for you", "wait"],
     queued: ["Tests queued", "work"],
     running: ["Tests running", "work"],
-    passed: ["Tests passed", "ok"],
+    passed: ["Tests passed", "ok", reason],  // the hub says there if it was outside the sandbox
     failed: reason === "setup" ? ["Setup failed", "bad", `exit status ${code}, so the tests did not run`] : ["Tests failed", "bad", `exit status ${code}`],
     "timed out": ["Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[reason]],
     error: ["Tests could not run", "bad", reason],
@@ -574,6 +578,10 @@ function renderTests() {
   if (!ready || $("verify").hidden) $("commands").open = !ready;  // it asks for a test command until there is one
   $("verify").hidden = !ready;
   if (!r) return;
+  $("outside").hidden = !state.sandbox;
+  if (state.sandbox) put($("how-runs"), test.elements.outside.checked ? "Agent Room copies that commit into its own folder and runs this there, as you."
+    : "Agent Room copies that commit into its own folder and runs this there, in a sandbox. It can't read or change your other files. Setup can only reach npm and PyPI. "
+      + "Tests can't go online, but they can reach other programs on this Mac that listen for connections, like a database. While they run a web server, others in your network can reach it.");
   put($("testing"), state.runs.some((run) => ["queued", "running"].includes(run.state)) ? "Running" : "");
 
   if (commands.dataset.room !== String(r.id)) {  // what was typed and picked was for another room
@@ -1139,7 +1147,8 @@ function makeCard(r) {
     r.redacted ? h("p", { className: "redacted" },
       "Part of this looked like a password or a key, so it's hidden. An allow counts for this one request only, because the hidden part could be different next time.") : "",
     tests ? h("p", { className: "risk" },
-      "This runs the agent's code as you, outside any sandbox. If you allow more than \"just this one\", these commands run without asking on any commit an agent names.") : "",
+      `${state.sandbox ? "This runs the agent's code in Agent Room's sandbox. It can't read or change your other files. Setup can only reach npm and PyPI."
+        : "This runs the agent's code as you, outside any sandbox."} If you allow more than "just this one", these commands run without asking on any commit an agent names.`) : "",
     noting, error,
     h("div", { className: "strip-foot" },
       h("div", { className: "choice" }, h("label", {}, r.redacted ? "Deny for" : "Answer for", h("span", { className: "select" }, remember, icon("down"))), add,

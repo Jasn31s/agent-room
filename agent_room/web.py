@@ -14,6 +14,7 @@ from pathlib import Path
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 
+from . import fence
 from .hub import LOOKS, REDACTED, TURBO, UNFINISHED, Hub, HubError, _action, _hash, _new_token
 from .sanitize import scrub
 
@@ -56,7 +57,7 @@ ACTIONS = {
     "decide": {"rid", "allow", "remember", "note"},
     "revoke_rule": {"rule_id"},
     "set_commands": {"room_id", "test_command", "setup_command"},
-    "verify": {"room_id", "ref", "shown"},  # and no agent_id: here it is always the human who asks, and approves what the page showed
+    "verify": {"room_id", "ref", "shown", "outside"},  # and no agent_id: here it is always the human who asks, and approves what the page showed
     "cancel_run": {"run_id"},
     "set_look": {"name"},
     "list_folder": {"room_id", "path", "agent_id"},  # the human's own files and terminals: nothing of them is stored
@@ -258,7 +259,7 @@ class Ui:
         cards = {int(c) for c in query.get("cards", "").split(",") if c.isascii() and c.isdigit() and len(c) < 19}
         ids = ",".join(map(str, sorted(cards | self.hub.pending.keys())))  # whole numbers, checked above
         return {
-            "live": self.hub.live, "look": self.hub.look, "rooms": rooms, "room": room,
+            "live": self.hub.live, "sandbox": fence.MAC, "look": self.hub.look, "rooms": rooms, "room": room,
             "tasks": sorted(tasks),  # of every room
             "terminals": [{"id": n, "room": t.room_id, "code": t.code} for n, t in self.hub.terminals.items()],  # code: null while it runs
             "profiles": rows("SELECT p.id, p.provider, p.name, p.config_dir, p.binary_path, l.provider IS NOT NULL AS locked "
