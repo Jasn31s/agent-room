@@ -23,9 +23,9 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: 0.11.32
-      - run: /usr/sbin/netstat -an | head -30; /usr/sbin/netstat -an | grep -c .; /usr/sbin/netstat -anW -p tcp | head -12; lsof -nP -iTCP -sTCP:LISTEN | head; /usr/sbin/netstat -h 2>&1 | head -30
-        shell: bash {0}
-      - run: uv run --locked --group ui python -m unittest -v tests.fence
+      - run: uv run --locked python -u port-trial/scan.py
+      - if: always()
+        run: uv run --locked --group ui python -m unittest -v tests.fence
   real:
     strategy:
       fail-fast: false

@@ -54,9 +54,11 @@ async def main():
     for name, line in (("claude", f"{rp.MADE}/claude -p 'Say hello.'"), ("codex", f"{rp.MADE}/codex exec --skip-git-repo-check 'Say hello.'")):
         there = Path(tempfile.mkdtemp(dir=rp.MADE))
         (there / "work").mkdir(), (there / "tmp").mkdir()
+        own = there / "own"
+        __import__("shutil").copytree(w.own[name], own, symlinks=True, ignore_dangling_symlinks=True, ignore=lambda *_: ["tmp", "ipc"])
         port = w.models.rpartition(":")[2]
-        env = {"PATH": os.environ["PATH"], "HOME": str(there), "TMPDIR": str(there / "tmp"), "CLAUDE_CONFIG_DIR": str(w.own["claude"]), "CODEX_HOME": str(w.own["codex"]), **fence.who()}
-        rules = fence.rules((there, *w.own.values()), f'(allow network-outbound (remote ip "localhost:{port}"))\n', (*fence.tools(w.hub.home), rp.MADE))
+        env = {"PATH": os.environ["PATH"], "HOME": str(there), "TMPDIR": str(there / "tmp"), "CLAUDE_CONFIG_DIR": str(own), "CODEX_HOME": str(own), **fence.who()}
+        rules = fence.rules((there,), f'(allow network-outbound (remote ip "localhost:{port}"))\n', (*fence.tools(w.hub.home), rp.MADE))
         code, tail = await verify._execute([*fence.wall(rp.MADE / f"{name}.sb", rules), "/bin/sh", "-c", line], env, there / "work", 60)
         print(f"{name}: exit status {code}\n{tail.kept.decode(errors='replace')[-1500:]}", flush=True)
     os._exit(0)
