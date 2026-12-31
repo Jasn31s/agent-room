@@ -1,4 +1,4 @@
-# A trial, not a part of the app: which ports does a deny rule keep closed?
+# A trial, not a part of the app: the tests of the sandbox alone, so that a Mac answers within minutes.
 name: Port trial
 on:
   push:
@@ -15,10 +15,12 @@ jobs:
       matrix:
         os: [macos-15, macos-26, xcode-27]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - run: python3 port-trial/port.py
-      - run: /usr/sbin/netstat -an 
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: 0.11.32
+      - run: uv run --locked --group ui python -m unittest -v tests.fence
