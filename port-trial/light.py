@@ -72,3 +72,19 @@ while time.time() - t < 20:
     except OSError as e:
         print("another program would see", e); time.sleep(1)
 time.sleep(10); limits()
+print("---- who holds a port after its server is gone")
+def had(port, family=V4, host="", reuse=False):
+    with socket.socket(family, T) as s:
+        if reuse: s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if family == V6: s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        try: s.bind((host, port)); return "free"
+        except OSError as e: return errno.errorcode[e.errno]
+def look(name, port):
+    print(name, {f"{h or '*'}{' reuse' if r else ''}": had(port, f, h, r) for f, h in ((V4, ""), (V4, "127.0.0.1"), (V6, "::"), (V6, "::1")) for r in (False, True)}, flush=True)
+gone = socket.create_server(("127.0.0.1", 0)); port = gone.getsockname()[1]
+c = socket.create_connection(("127.0.0.1", port)); a, _ = gone.accept(); a.close(); c.recv(1); c.close(); gone.close()
+look("just gone", port)
+for f, h in ((V4, "127.0.0.1"), (V4, ""), (V6, "::1"), (V6, "::")):
+    s = socket.socket(f, T); s.bind((h, 0)); s.listen(); look(f"listens on {h or '*'}", s.getsockname()[1])
+    s = socket.socket(f, T); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind((h, 0)); s.listen(); look(f"listens on {h or '*'}, reuse", s.getsockname()[1])
+out = socket.create_connection(("github.com", 443)); look("an end of a connection to github.com", out.getsockname()[1])

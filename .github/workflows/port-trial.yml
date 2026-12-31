@@ -24,3 +24,5 @@ jobs:
         with:
           version: 0.11.32
       - run: uv run --locked python -u port-trial/${{ matrix.os == 'xcode-27' && 'light' || 'xc' }}.py
+      - run: uv run --locked python -u port-trial/walk.py
+        if: always()
