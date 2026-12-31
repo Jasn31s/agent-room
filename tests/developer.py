@@ -739,8 +739,12 @@ class Page(Repository, UiCase):
             await page.keyboard.press("ArrowUp")
         await until(lambda: self.hub.terminals[1].code is None)
         await page.wait_for_function("(n) => document.querySelectorAll('.xterm-rows > div').length > n", arg=before)
-        rows = await page.evaluate("document.querySelectorAll('.xterm-rows > div').length")
-        await until(lambda: os.get_terminal_size(self.hub.terminals[1].slave).lines == rows)
+        for _ in range(100):  # the page may still be at the second of the three
+            rows = await page.evaluate("document.querySelectorAll('.xterm-rows > div').length")
+            if (told := os.get_terminal_size(self.hub.terminals[1].slave).lines) == rows:
+                break
+            await asyncio.sleep(0.05)
+        self.assertEqual(told, rows)
         await self.press(page, "Another terminal")
         await self.printed("^> *$")
         await self.press(page, "End terminal 1")
