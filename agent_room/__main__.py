@@ -4,7 +4,8 @@
     python -m agent_room --live     the real Claude Code and Codex, for this one run (M5_PLAN.md, section 3)
     python -m agent_room doctor     whether they are ready for that
     python -m agent_room --app      for the Mac app (app/main.js): as without it, and the end of its input is the end of the app, so it quits
-    python -m agent_room --app --live   the same with the real programs, when the human has turned them on in the app's menu
+    python -m agent_room --app --live claude codex   the same with the real programs, when the human has turned them on in the app. It names those that
+                                they have signed in to: their accounts are approved
 
 It keeps its data in AGENT_ROOM_HOME (default ~/.agent-room) and prints the address of the page.
 """
@@ -20,8 +21,8 @@ from pathlib import Path
 from sse_starlette.sse import AppStatus
 
 from . import fence
-from .adapters import adapter_for
-from .doctor import ADMINISTRATOR, FOR_THE_APP, administrator, doctor, for_the_app
+from .adapters import PROGRAMS, adapter_for
+from .doctor import ADMINISTRATOR, FOR_THE_APP, administrator, approve, doctor, for_the_app
 from .hub import Hub, HubError
 from .server import serve
 
@@ -46,8 +47,12 @@ def say(text):
         print(text, flush=True)
 
 
-async def main(live=False, app=False):
-    hub = Hub(home(), adapter_for, live)
+async def main(live=False, app=False, accounts=()):
+    alone = live and administrator()
+    hub = Hub(home(), adapter_for, live, only_turbo=alone)
+    for provider in accounts:
+        with suppress(HubError):  # an agent that a crash has left holds the old one: then the human approves it on the page
+            approve(hub, provider)
     server, serving = await serve(hub)
     if fence.MAC:
         hub.try_wall()  # so that it is known what the human can choose
@@ -68,7 +73,7 @@ async def main(live=False, app=False):
 
     say("Agent Room. " + ("The real Claude Code and Codex are ON until you quit. They use the login that you have given them: with an API key every "
                           "call costs money. They start when you press Start."
-                          if live else "Only simulated agents can start. Live ones are off.") + "\n"
+                          if live else "Only simulated agents can start. Live ones are off.") + "\n" + (f"{ADMINISTRATOR}\n" if alone else "") +
         "Enter prints another address. Ctrl-C stops every agent and quits.")
     address()
     try:
@@ -94,11 +99,10 @@ async def main(live=False, app=False):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if args not in ([], ["--live"], ["--app"], ["--app", "--live"], ["doctor"], *FOR_THE_APP):
+    accounts = args[2:] if args[:2] == ["--app", "--live"] and PROGRAMS.keys() >= {*args[2:]} else []
+    if args[:len(args) - len(accounts)] not in ([], ["--live"], ["--app"], ["--app", "--live"], ["doctor"], *FOR_THE_APP):
         sys.exit("Usage: python -m agent_room [--live | doctor]")
     live, app = "--live" in args, "--app" in args
-    if live and administrator():
-        sys.exit(ADMINISTRATOR)
     try:
         if args == ["doctor"]:
             sys.exit(doctor(home()))
@@ -107,6 +111,6 @@ if __name__ == "__main__":
         # Without what begins in the folder that a program is in ("", ".", "node_modules/.bin"): that folder can be an agent's.
         there = path() if app else os.environ.get("PATH", os.defpath)
         os.environ["PATH"] = ":".join(filter(os.path.isabs, there.split(":"))) or os.defpath
-        asyncio.run(main(live, app))
+        asyncio.run(main(live, app, accounts))
     except HubError as e:
         sys.exit(str(e))

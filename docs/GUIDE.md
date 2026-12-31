@@ -114,16 +114,27 @@ A real agent with Turbo can't use them.
 
 ## The real Claude Code and Codex
 
-They need a standard Mac account of their own ([M5_PLAN.md](notes/M5_PLAN.md#4-away-from-your-files-and-keys-a-second-mac-account)): in an account that administers
-the Mac the app says so, and stops there. Then, in the menu Real AIs:
+In the Mac app, press **Connect a real AI** at the bottom left. Under Accounts, choose for each program:
 
-1. **Set Up** installs each program from npm, about 150 MB, and checks that it is exactly the version that Agent Room knows.
-2. It signs you in, in your browser, on the maker's own page: with your Claude or ChatGPT plan, or for Claude **with an API key**. Claude Code then makes
-   a key of its own in your Claude Console, and every call costs money. You can change between the two in Set Up. Agent Room sees no password and no key.
-3. **Turn On** stops every agent and opens the app again with the real programs. They are off again the next time you open it.
-4. On the page, add an account for each program under Accounts, leave its two paths empty, and approve it. Then add an agent and press Start.
+- **Subscription:** your browser opens Anthropic's or OpenAI's own page, and you sign in there. Agent Room does not see your password. Agents then use up the
+  limits of your plan.
+- **API key:** you paste it into a small window of the app. It is kept in your Mac's Keychain, and the page with the agents never gets it. Every call costs money.
 
-No real program has been started this way yet, only stand-ins, and nobody has tried a real login from the app.
+The first time, Agent Room installs the program from npm, about 150 MB, and checks that it is exactly the version it knows. One choice takes the other's place,
+so you can change between them.
+
+Then press **Turn On**. Agent Room stops every agent, opens again with the real programs, and approves the accounts that you have connected. In a room, add an
+agent and press Start. The next time you open the app they are off again: press **Turn on the real AIs** at the bottom left. Off, on and all of the
+above are in the menu Real AIs too.
+
+**Which Mac account?** Any. But what they can do there differs:
+
+| Your Mac account | What a real AI can do |
+|---|---|
+| An administrator's, as most people's is | Only **Turbo**: it works in the sandbox, on its own copy of a project with git, and cannot reach your other files |
+| A standard one | Read only, Limited, Auto and Turbo. The first three can read all files of that account, so it is best one of their own ([how to set it up](notes/M5_PLAN.md#4-away-from-your-files-and-keys-a-second-mac-account)) |
+
+Both programs have taken a made-up API key this way on GitHub's Macs. Nobody has tried a real login or a real key from the app yet.
 
 ## What a room changes for your own setup
 
@@ -197,7 +208,7 @@ simulated CLIs can start, and they follow a script. To see the page at work, run
 uv run --locked python -m tests.m3_demo
 ```
 
-The real Claude Code and Codex work there too, on a Mac with Apple silicon, in a standard account of its own ([M5_PLAN.md](notes/M5_PLAN.md#4-away-from-your-files-and-keys-a-second-mac-account)).
+The real Claude Code and Codex work there too, on a Mac with Apple silicon. In an administrator's account only with Turbo, as in the app.
 First ask `doctor` what is missing. It prints the commands that install both programs and log them in, and it uses nothing of your plan:
 
 ```bash

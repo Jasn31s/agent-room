@@ -46,7 +46,8 @@ message shows that. ARCHITECTURE §11 also wants a list of what your own setting
 
 - It holds for this one run. It is not stored, and the page has no button for it, so it cannot stay on by accident.
 - Even then you press Start for each AI. Before that the hub checks the fingerprint again and refuses all else, Antigravity too.
-- It refuses to run in an administrator's account, so you cannot start it in your own by mistake.
+- It refuses to run in an administrator's account, so you cannot start it in your own by mistake. (Since version 0.1.2 it runs there, but only with Turbo, in the
+  sandbox: [ARCHITECTURE](../ARCHITECTURE.md#11-running-on-the-mac).)
 
 The hub starts the programs directly, not through Python, with the account's real home folder and with updates off.
 

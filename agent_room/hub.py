@@ -501,12 +501,13 @@ LOOKS = ("default", "developer", "vibe")  # static/looks has a file for each
 
 
 class Hub:
-    def __init__(self, home: Path, adapter_factory, live=False):
-        """`adapter_factory(hub, agent_row)` returns the adapter for a spawned agent. `live`: the human has switched the real programs on."""
+    def __init__(self, home: Path, adapter_factory, live=False, only_turbo=False):
+        """`adapter_factory(hub, agent_row)` returns the adapter for a spawned agent. `live`: the human has switched the real programs on.
+        `only_turbo`: this account administers the Mac, so a real AI works only in the sandbox here (§11)."""
         self.home = Path(os.path.abspath(os.path.expanduser(home)))  # absolute: it is matched as text (§9)
         _private_home(self.home)
         self._lock = _own(self.home)
-        self.adapter_factory, self.live = adapter_factory, live
+        self.adapter_factory, self.live, self.only_turbo = adapter_factory, live, live and only_turbo
         self.base_url = ""            # set by the server once it listens
         kept = self.home / "look"     # not in the database: that has one schema, and an existing one must still open
         look = kept.read_text(errors="replace") if kept.is_file() else ""  # a damaged file must not keep the hub from starting
@@ -868,6 +869,8 @@ class Hub:
         self._open()
         if mode == TURBO:
             self._may_turbo(room_id, provider)
+        elif kind == "spawned":
+            self._may_leave_the_sandbox()
         choice = {k: v for k, v in (("model", model), ("effort", effort), ("lead", lead), (TURBO, mode == TURBO)) if v}
         choice |= {"box": ""} if mode == TURBO and self.live else {}
         mode = self._own(mode)
@@ -932,7 +935,8 @@ class Hub:
         why = "it could not be tried" if self._wall.cancelled() or self._wall.exception() else self._wall.result()
         if why:
             return f"the sandbox does not hold on this Mac: {why}"
-        return None if self._project(room_id)[1] else "with the real AIs on, Turbo needs a project with git: each agent works in a copy of its own and hands over commits"
+        return None if self._project(room_id)[1] else ("with the real AIs on, Turbo needs a project with git: each agent works in a copy of its own and "
+                                                       "hands over commits. Run git init in the project and commit, then make a new room for it")
 
     def _may_turbo(self, room_id, provider):
         self._room(room_id)
@@ -945,6 +949,12 @@ class Hub:
                 self.try_wall()  # the human wants it, and this Mac may only have been too busy
                 why += ". It is being tried again: ask once more in a few seconds" if again and self._wall is not again else ""
             raise HubError(why)
+
+    def _may_leave_the_sandbox(self):
+        """The three other modes ask the human, but a yes given too fast, or a file that is read without asking, would be this whole Mac's."""
+        if self.only_turbo:
+            raise HubError("this Mac account is an administrator's: here a real AI works only with Turbo, in the sandbox. "
+                           "The other access levels need a standard account")
 
     @property
     def wall_tried(self):
@@ -968,6 +978,8 @@ class Hub:
                            "do not. Add a new agent instead")
         if mode == TURBO:
             self._may_turbo(a["room_id"], a["provider"])
+        else:
+            self._may_leave_the_sandbox()
         own = self._own(mode)
         if (own != a["permission_mode"] or self.live and TURBO in (mode, self._mode_of(a))) and (agent_id in self.launches or not a["exit_confirmed"]):
             raise HubError(f"stop {a['name']} first: its program works with the access that it was started with")
@@ -1048,6 +1060,8 @@ class Hub:
             if not self.live:
                 raise HubError(f"{a['name']} works in the sandbox with a real AI: turn the real AIs on to start it")
             self._may_turbo(a["room_id"], a["provider"])
+        else:
+            self._may_leave_the_sandbox()
         token = _new_token()
         try:
             launch = Launch(agent_id, self.adapter_factory(self, a), token)

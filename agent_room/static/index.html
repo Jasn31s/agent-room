@@ -62,6 +62,7 @@
       </div>
       <p class="error" role="alert" id="look-error"></p>
       <p id="simulated">Only simulated agents can start. Live ones are off.</p>
+      <button type="button" class="line" id="real" hidden></button>
     </div>
   </aside>
 
@@ -157,6 +158,7 @@
         <label class="tick"><input type="checkbox" name="auto" checked> Auto thinking: the model decides how hard to think</label>
         <label class="tick"><input type="checkbox" name="lead"> Lead: can add more agents like itself</label></div>
       <fieldset id="modes"><legend>What it can do on its own</legend>
+        <p id="only-turbo" class="small"></p>
         <label><input type="radio" name="mode" value="read-only"><b>Read only</b><span></span><svg class="icon" aria-hidden="true"><use href="#i-yes"/></svg></label>
         <label><input type="radio" name="mode" value="strict" checked><b>Limited</b><span></span><svg class="icon" aria-hidden="true"><use href="#i-yes"/></svg></label>
         <label><input type="radio" name="mode" value="workspace"><b>Auto</b><span></span><svg class="icon" aria-hidden="true"><use href="#i-yes"/></svg></label>
@@ -182,7 +184,7 @@
       <h2 id="new-room-title">New room</h2>
       <label>Name <input name="name" required maxlength="32" autocomplete="off" spellcheck="false" placeholder="parser"></label>
       <label>Project directory, or its address on GitHub or GitLab <input name="project_path" required pattern="/.*|\S+\.\S+/\S+" title="The whole path, like /Users/me/project, or an address, like github.com/owner/project" autocomplete="off" spellcheck="false" placeholder="/Users/me/Projects/parser" aria-describedby="path-help"></label>
-      <div><button type="button" class="line" id="choose" hidden>Choose a folder</button></div>
+      <div><button type="button" class="line" id="choose" data-asks="folder" hidden>Choose a folder</button></div>
       <p id="path-help" class="small">With the address of a public project, Agent Room gets the project first and puts it into Agent-Room in your home folder.</p>
       <label>Turns the agents can take before they wait for you <input name="auto_turn_budget" type="number" min="1" max="1000" value="10" required></label>
       <label>Setup command (optional) <input name="setup_command" autocomplete="off" spellcheck="false" placeholder="npm ci"></label>
@@ -195,6 +197,13 @@
 
   <dialog id="accounts" aria-labelledby="accounts-title">
     <div class="dialog-head"><h2 id="accounts-title">Accounts</h2><button type="button" class="line" data-closes>Done</button></div>
+    <section id="connect" hidden>
+      <h3>Connect a real AI</h3>
+      <div><b>Claude Code</b><button type="button" class="line" data-asks="claude-plan" aria-label="Claude subscription">Subscription</button><button type="button" class="line" data-asks="claude-key" aria-label="Claude API key">API key</button></div>
+      <div><b>Codex (ChatGPT)</b><button type="button" class="line" data-asks="codex-plan" aria-label="ChatGPT subscription">Subscription</button><button type="button" class="line" data-asks="codex-key" aria-label="OpenAI API key">API key</button></div>
+      <p class="small">A subscription has its limits. With an API key every call costs money.</p>
+      <button type="button" class="solid" id="turn-on" data-asks="on">Turn on the real AIs</button>
+    </section>
     <p class="small">Agent Room only starts agents on the account you approve here, one per program.</p>
     <ul id="profiles"></ul>
     <details id="add-account">

@@ -636,11 +636,13 @@ provider; for Antigravity the hub also refuses a second stored profile.
   checks (§2, §11), and not the user's everyday `~/.claude` or `~/.codex`. Otherwise it is stored absolute; `~name/…` for
   a user that does not exist is refused, not taken for a directory of that name.
 - **The hub never touches credentials.** It sets one environment variable and launches the
-  vendor binary. `doctor` prints the exact login command to copy, and in the Mac app the human's click in its menu starts that same command (§11):
+  vendor binary. `doctor` prints the exact login command to copy, and in the Mac app the human's click starts that same command (§11):
   the vendor's program opens the vendor's page in the browser, and what comes back goes to that program alone. Nothing here embeds an OAuth page,
-  or reads a token file or Keychain item.
-- API-key use needs no hub support: log the profile in with the vendor's own API-key flow
-  (`codex login --with-api-key`; an `apiKeyHelper` in that profile's Claude settings).
+  or reads a token file or Keychain item of a login.
+- **An API key** the human can paste into a window of the Mac app. It goes from there to `doctor.py` over a pipe, never onto a command line, into a file or into the hub's page,
+  and then into the Keychain: for Codex by `codex login --with-api-key`; for Claude as an item of Agent Room's, which the `apiKeyHelper` in that profile's settings
+  reads with macOS's own `security`. Claude Code puts that before a login, so a new login with a plan takes both away. What runs with the human's rights and
+  outside the sandbox can read the item, as it can Claude Code's own login.
 - The UI shows each profile's rate-limit state from the provider's own events.
 - Known caveat from the Claude Code docs: two *Console* sign-ins without an API key are not kept apart by
   `CLAUDE_CONFIG_DIR`. Subscription logins and API keys are.
@@ -654,8 +656,9 @@ and the account holder should confirm it for their own plan, §13 D4):
 | OpenAI | "If you've built a local or open-source application using Codex app-server authentication, you can continue using it." It "has never been permitted for commercial or hosted services." |
 | Google | Permitted: "wrapping it with a third-party user interface (e.g., via agent client protocol), calling it as a tool or subagent from another harness, using the Antigravity CLI in headless mode". Prohibited: using its credentials "outside the official Antigravity runtime", and "sharing, pooling, or reselling individual entitlements". |
 
-The design stays inside all three: unmodified binaries, the user's own login, local and
-single-user, no credential handling, no account rotation.
+Anthropic's page also says that this "does not restrict how customers provision and manage their own API keys".
+The design stays inside all three: unmodified binaries, the user's own login or key, local and
+single-user, no handling of a login, no account rotation.
 
 ## 7. Persistence
 
@@ -1538,14 +1541,15 @@ own that it reports ends it. Whatever either asks the broker for is denied. It h
 - **The Mac app** (`app/`) is that without a terminal: an Electron window (`main.js`) around the same hub, home and page, with Python and the
   hub packed inside (`pack.sh`). It is for Apple silicon.
   - It starts the hub with `--app`: only simulated agents can start in it. (An attached session, §3.4, is not
-    started by the hub, so it can join, and the app cannot stop it.) With `--live` too it starts the hub only after Turn On in its menu Real AIs, which closes the
-    app and opens it again for that one run. Nothing of that is stored.
-  - **The menu Real AIs** (`ais.js`) does what `doctor`'s commands do, for somebody without a terminal: `doctor --json`, `install` and `sign-in`, all in `doctor.py`.
-    It is the app's own menu, because the page and what agents write into it must not reach it. It installs only a package that has the known SHA-256 as a whole, so
-    that covers the other programs in it at that moment; before each start the hub checks one file, as ever. `sign-in` for Claude runs `auth login`, or
-    `auth login --console`, with which Claude Code makes a key of its own in the human's Console. For Codex it first sees to it that the login goes into the Keychain. All of
-    this only while the real programs are off, so that no running agent changes its account (§6). Cancel, or the end of the app, ends what is at work.
-    It has been tried with stand-ins only: no real login from the app, and none of it on a Mac but for GitHub's computers.
+    started by the hub, so it can join, and the app cannot stop it.) With `--live` too it starts the hub only after Turn On, which closes the
+    app and opens it again for that one run. Nothing of that is stored but the accounts: Turn On names the programs that the human has signed in to, and the hub adds and approves
+    for each the account that `doctor` checks (`approve`), unless they have approved another one whose program can start.
+  - **Connecting a real AI** (`ais.js`) does what `doctor`'s commands do, for somebody without a terminal: `doctor --json`, `install` and `sign-in`, all in `doctor.py`.
+    The menu Real AIs asks for it, and so can the page, under Accounts. What opens then is the app's own: its boxes, and a window for an API key (§6). So the page, and what agents
+    write into it, can ask, but can press nothing and never has the key. It installs only a package that has the known SHA-256 as a whole, so
+    that covers the other programs in it at that moment; before each start the hub checks one file, as ever. For Codex `sign-in` first sees to it that the login goes into the Keychain. All of
+    this only while the real programs are off, so that no running agent changes its account (§6): otherwise the app opens again first. Cancel, or the end of the app, ends what is at work.
+    On GitHub's Macs both real programs have taken a made-up key this way. No real login or key has been tried from the app.
   - **The app, its agents and its terminals end together.** With `--app` the end of the hub's input is an order to quit. The app ends it when the window is closed
     and when the human quits or logs out, and waits until the hub has exited, but no longer than 25 seconds: then it says that Agent Room
     has not finished, and goes. A hub that has not even begun to stop by then is killed first, and gets five seconds more. macOS ends it if the app crashes or is killed. The hub
@@ -1554,8 +1558,8 @@ own that it reports ends it. Whatever either asks the broker for is denied. It h
   - The icon in the Dock shows how many requests wait. The number is drawn into it (`dock/`), because macOS hides the badge of an app
     that uses notifications until the human has allowed them. And a notification comes with a new one if the window is not in front. Another one says that a task has ended (§10.1).
     All of them go by the page's title.
-  - The page can ask the app for one thing: to let the human choose a folder. It opens the address `agent-room:folder`, for which no window opens; the app puts the folder
-    into the page's own address, behind the `#`, and the page into the form for a new room.
+  - The page can ask the app for two things, by an address for which no window opens: to connect or turn on a real AI (above), and to let the human choose a folder,
+    `agent-room:folder`. The app puts the folder into the page's own address, behind the `#`, and the page into the form for a new room.
   - File, Open Demo Room starts a second hub, on a temporary home, in a window of its own.
   - It has only an ad-hoc signature, because there is no paid Apple account: macOS has to be told once that this copy may be opened. Nothing may
     be written into the app, or the signature breaks and macOS calls it damaged. So `pack.sh` compiles all of the Python.
@@ -1581,8 +1585,9 @@ own that it reports ends it. Whatever either asks the broker for is denied. It h
   sets it, and the page only shows it. Without it the gate of M2 holds: simulated programs only. With it the hub starts nothing but
   Claude Code and Codex, each only if the file is to the byte the Mac program of the accepted version (SHA-256, before each start).
   `tests.real_programs` has tried those versions as they are for Linux, never the Mac programs. The hub starts them directly, with `PATH`, the account's own `HOME`, `USER` and `TMPDIR`, their config dir, no updates, and the launch's token.
-- `--live`, `doctor` and the app's menu refuse an account that administers the Mac. The AIs belong in a standard account of their own, because every
-  file and key of the account that they run in can be read there (threat model, §9).
+- **In an account that administers the Mac** a real AI works only with Turbo, in the sandbox (§10.4): the hub makes, changes to and starts nothing else there
+  (`only_turbo`). With the other three modes every file and key of the account can be read, and a command that the human allows has the rights of the
+  account (threat model, §9), so those are for a standard one, best one of their own.
 - `uv run --locked python -m agent_room doctor` checks for each of the two: the file, by the same SHA-256, and the login, by the
   program's own `auth status` or `login status`, which ask no model. It prints the command that repairs what is missing, and never the
   program's answer. It looks in Agent Room's home (§2), where the hub looks if a profile names no program and no config dir.

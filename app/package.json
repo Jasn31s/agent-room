@@ -1,7 +1,7 @@
 {
   "name": "agent-room",
   "productName": "Agent Room",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": "A window around Agent Room's hub and its page",
   "author": "Agent Room",
   "private": true,
@@ -16,7 +16,7 @@
   },
   "build": {
     "appId": "io.github.jasn31s.agent-room",
-    "files": ["main.js", "ais.js", "dock/*.png"],
+    "files": ["main.js", "ais.js", "key.html", "dock/*.png"],
     "extraResources": [{ "from": "python", "to": "python" }],
     "npmRebuild": false,
     "electronFuses": {

@@ -5,14 +5,17 @@
 const { app, BrowserWindow, Menu, Notification, dialog } = require("electron");
 const { execFileSync, spawn } = require("node:child_process");
 const path = require("node:path");
-const { setUp } = require("./ais.js");
+const { AIS, connect } = require("./ais.js");
 
 const PYTHON = path.join(app.isPackaged ? process.resourcesPath : __dirname, "python", "bin", "python3");  // made by pack.sh
 const ADDRESS = /^ {2}(http:\/\/127\.0\.0\.1:\d+\/ui\/[\w-]+\/\?token=[\w-]+)\n/m;
 const SLOW = 25_000;  // milliseconds: more than one try of the hub's to stop every agent takes
 
-const LIVE = process.argv.includes("--live");  // restart() puts it there. The hub refuses it in an account that administers the Mac
-let next = null;            // whether the app opens again when it has quit, and if so, with the real AIs or without
+// restart() puts these there. `--live=claude,codex`: the real AIs are on, and the human has signed in to these. `--connect=claude-key`: they want to do that now
+const given = (name) => process.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
+const LIVE = given("live"), ASKED = /^(on|(claude|codex)-(plan|key))$/;
+let main, connecting = false;  // the hub's window, and whether the human is connecting an AI at the moment
+let next = null;            // how the app opens again when it has quit, if so
 const hubs = new Set();     // the ones that have not exited. The app waits for them, but no longer than SLOW
 const boxes = [];           // what they had to say. It is shown when no other one is ending: a box holds up everything, also the end of the demo's agents
 const waiting = new Map();  // window -> how many requests wait for the human in it
@@ -23,7 +26,7 @@ if (app.isPackaged) for (const name of ["remote-debugging-port", "remote-debuggi
 // One hub and its window, which end together.
 function open(program) {
   // Detached: in a session of its own, so that it can finish when the app is killed, and so that what it leaves can be found.
-  const hub = spawn(PYTHON, ["-I", "-m", program, "--app", ...(LIVE && program === "agent_room" ? ["--live"] : [])], { detached: true });
+  const hub = spawn(PYTHON, ["-I", "-m", program, "--app", ...(LIVE && program === "agent_room" ? ["--live", ...LIVE.split(",")] : [])], { detached: true });
   const win = new BrowserWindow({ width: 1440, height: 900, backgroundColor: "#142a47", webPreferences: { partition: `hub-${hub.pid}` } });  // kept in memory only
   const name = program === "agent_room" ? "Agent Room" : "The demo room";
   const shown = {};           // its notifications: of requests, and of tasks that have ended
@@ -63,7 +66,7 @@ function open(program) {
     if (hubs.size && (program === "agent_room" || !waiting.size)) return;  // the app is closing: a box now would hold up the others' end
     for (const box of boxes.splice(0)) dialog.showErrorBox(...box);
     if (hubs.size) return;
-    if (next !== null) app.relaunch({ args: [...process.argv.slice(1).filter((arg) => arg !== "--live"), ...(next ? ["--live"] : [])] });
+    if (next) app.relaunch({ args: [...process.argv.slice(1).filter((arg) => !/^--(live|connect)=/.test(arg)), ...next] });
     app.exit(0);
   }
 
@@ -108,7 +111,8 @@ function open(program) {
     if (ended > known) tell("ends", "A task has ended", "Open Agent Room to see how.");
   });
   confine(win);
-  win.webContents.setWindowOpenHandler(({ url }) => {  // what the page cannot do itself: let the human choose a folder. No window opens for this either
+  win.webContents.setWindowOpenHandler(({ url }) => {  // what the page cannot do itself, but ask the human for. No window opens for this either
+    real(url.replace("agent-room:", ""));
     if (url === "agent-room:folder") dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] }).then(({ filePaths: [folder] }) => {
       if (folder && !win.isDestroyed()) win.loadURL(win.webContents.getURL().replace(/#.*|$/, `#folder=${encodeURIComponent(folder)}`)).catch(() => {});
     });
@@ -155,26 +159,29 @@ app.on("before-quit", (event) => {  // also when the window has been closed, and
   for (const win of waiting.keys()) win.destroy();
 });
 
-function restart(live) {
-  next = live;
+function restart(live, what) {  // `live`: the AIs that the human has signed in to, or none to turn the real ones off
+  next = [...(live.length ? [`--live=${live}`] : []), ...(what ? [`--connect=${what}`] : [])];
   app.quit();
 }
 
+async function real(what) {  // from the menu, the page, or restart()
+  if (!ASKED.test(what) || connecting || main.isDestroyed()) return;
+  connecting = true;  // one at a time
+  main.show();
+  await connect(PYTHON, main, what, LIVE, restart);
+  connecting = false;
+}
+
 app.whenReady().then(() => {
-  const real = LIVE ? [{ label: "Turn Off", click: () => restart(false) }, { label: "Set Up… (turn them off first)", enabled: false }]  // so no running agent changes its account
-    : [{ label: "Set Up…", click: (item) => {
-      item.enabled = false;  // one at a time
-      if (main.isDestroyed()) return;
-      main.show();
-      setUp(PYTHON, main, () => restart(true)).finally(() => { item.enabled = true; });
-    } }];
+  const ais = Object.entries(AIS).flatMap(([ai, one]) => ["plan", "key"].map((how) => ({ label: `Connect ${one[how]}…`, click: () => real(`${ai}-${how}`) })));
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: "appMenu" },
     { label: "File", submenu: [{ label: "Open Demo Room", click: () => main.isDestroyed() || open("tests.m3_demo") }, { type: "separator" }, { role: "close" }] },
-    { label: "Real AIs", submenu: real },
+    { label: "Real AIs", submenu: [...ais, { type: "separator" }, LIVE ? { label: "Turn Off", click: () => restart([]) } : { label: "Turn On…", click: () => real("on") }] },
     { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },
   ]));
   Notification.removeAll();  // what a crash has left. And macOS asks now whether it may show any, and not at the first request
-  const main = open("agent_room");
+  main = open("agent_room");
+  main.webContents.once("did-finish-load", () => real(given("connect")));
   main.on("closed", () => setTimeout(() => app.quit(), 100));  // also if the demo is open: nothing would bring this window back. First its hub hears of the end
 });

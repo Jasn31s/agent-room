@@ -1,7 +1,8 @@
 """`python -m agent_room doctor`: whether the real Claude Code and Codex are ready for --live (M5_PLAN.md, section 2).
 
 It looks where the hub looks if an account names no program and no folder. It asks no model anything, so it uses nothing of a plan.
-The Mac app (app/ais.js) has no terminal to copy a command into. There install() and sign_in() do what the commands do.
+The Mac app (app/ais.js) has no terminal to copy a command into. There install() and sign_in() do what the commands do, and approve() what
+the human would do on the page then.
 """
 import hashlib
 import json
@@ -18,13 +19,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from functools import partial
 from pathlib import Path
-from shlex import quote
+from shlex import join, quote
 
 from .adapters import CONFIG_VARS, PROGRAMS, NotTheAcceptedProgram, claude, codex, place, real, real_env
 from .hub import _private_home
 
-ADMINISTRATOR = """This account administers this Mac, so a command of an AI could change anything on it. The real Claude Code and Codex run only in a
-standard account of their own, without your files and keys: see section 4 of docs/notes/M5_PLAN.md."""
+ADMINISTRATOR = """This account administers this Mac, so a command of an AI could change anything on it. Here the real Claude Code and Codex work only with
+Turbo, in the sandbox, and in projects with git. For the other access levels use a standard account."""
 REGISTRY = "https://registry.npmjs.org"
 # For each program: its name, its package, how it is asked for its login, and how it logs in.
 CHECKS = {
@@ -35,9 +36,11 @@ CHECKS = {
 PACKED = {"claude": "bb345530426aaeb2bf1b40647c33735f4f14af0ba16f0ff03e4e618aa07310ee",
           "codex": "d1aceda1320d5ef95be559d97745e5d3c9034989377f0840efa3bd6b3c5c0e94"}
 FOR_THE_APP = [["doctor", "--json"], ["install", "claude"], ["install", "codex"],
-               ["sign-in", "claude", "plan"], ["sign-in", "claude", "key"], ["sign-in", "codex", "plan"]]
+               ["sign-in", "claude", "plan"], ["sign-in", "claude", "key"], ["sign-in", "codex", "plan"], ["sign-in", "codex", "key"]]
 PLAN = re.compile(rb'"authMethod":\s*"claude\.ai"|Logged in using ChatGPT')
 KEYRING = 'cli_auth_credentials_store = "keyring"'  # else Codex keeps its login in a plain file, which Claude could read
+KEYS = {"claude": re.compile(r"sk-ant-api[\w-]{20,500}", re.ASCII), "codex": re.compile(r"sk-(?!ant-)[\w-]{20,500}", re.ASCII)}  # not the ones for administrators, or of a plan
+SECURITY = "/usr/bin/security"  # macOS's own program for the Keychain
 TIMEOUT = 60  # seconds: with some logins Claude took 33 for its first answer
 
 
@@ -90,8 +93,7 @@ def _look(home, provider, ask=_ask):
 def doctor(home: Path) -> int:
     """Print what is ready and what is not. Returns the exit status: 0 only if all of PROGRAMS can start."""
     if administrator():
-        print(ADMINISTRATOR)
-        return 1
+        print(ADMINISTRATOR + "\n")
     _private_home(home)
     ready = True
     for provider in PROGRAMS:
@@ -105,17 +107,12 @@ def doctor(home: Path) -> int:
 
 def for_the_app(home: Path, what, provider, how="plan") -> str:
     """One of FOR_THE_APP. Returns what the app reads, or raises SystemExit with what the human reads."""
+    _private_home(home)
     if what == "doctor":
-        if administrator():
-            return json.dumps({"refused": ADMINISTRATOR})
-        _private_home(home)
         with ThreadPoolExecutor() as pool:
             found = list(pool.map(partial(_look, home, ask=_ask_for_the_app), PROGRAMS))
         return json.dumps({p: {"name": CHECKS[p][0], "state": state, "said": said.removesuffix(" Its own words:")}
                            for p, (state, said, _) in zip(PROGRAMS, found, strict=True)})
-    if administrator():
-        raise SystemExit(ADMINISTRATOR)
-    _private_home(home)
     try:
         (install if what == "install" else partial(sign_in, how=how))(home, provider)
     except NotTheAcceptedProgram:
@@ -123,9 +120,12 @@ def for_the_app(home: Path, what, provider, how="plan") -> str:
     return ""
 
 
-def _run(command, timeout=None, **how) -> int:
-    """Its exit status. If this program's own input ends first, it is ended: the app has gone, or its human has pressed Cancel."""
-    process = subprocess.Popen(command, start_new_session=True, **{"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, **how})
+def _run(command, timeout=None, reads=None, **how) -> int:
+    """Its exit status. If this program's own input ends first, it is ended: the app has gone, or its human has pressed Cancel. A key it `reads`
+    and does not get as an argument, because those can be seen by every program."""
+    process = subprocess.Popen(command, start_new_session=True, stdin=subprocess.PIPE, **{"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, **how})
+    with suppress(BrokenPipeError), process.stdin:  # it has ended without reading it
+        process.stdin.write((reads or "").encode())
     until = timeout and time.monotonic() + timeout
     try:
         while process.poll() is None:
@@ -163,11 +163,12 @@ def install(home, provider):
 
 
 def sign_in(home, provider, how):
-    """Start the maker's own login, which opens the maker's page in the browser. The answer goes from there to the maker's program, and
-    nothing of it comes through here. `key`: Claude Code makes itself a key in the human's Console, where each call costs money."""
+    """`plan`: start the maker's own login, which opens the maker's page in the browser. The answer goes from there to the maker's program, and
+    nothing of it comes through here. `key`: the first line of the input is an API key, and it goes into the Keychain. One takes the other's place."""
     program, folder = place(home, provider)
     program = real(provider, program)
     folder.mkdir(parents=True, exist_ok=True)
+    key = _typed(provider) if how == "key" else None
     if provider == "codex":
         settings = folder / "config.toml"
         if not settings.exists():
@@ -177,5 +178,59 @@ def sign_in(home, provider, how):
                 settings = None
         if settings:
             raise SystemExit(f"Codex would keep its login in a file that every program can read. Write this into {settings} first: {KEYRING}")
-    if _run([program, *CHECKS[provider][3].split(), *(["--console"] if how == "key" else [])], cwd=folder, env=real_env(provider, str(folder))):
-        raise SystemExit("The login did not come to its end.")
+    if not key or provider == "codex":
+        if _run([program, *CHECKS[provider][3].split(), *(["--with-api-key"] if key else [])], cwd=folder, env=real_env(provider, str(folder)), reads=key):
+            raise SystemExit("The login did not come to its end.")
+    if provider == "claude":
+        _claude_key(folder, key)
+
+
+def _typed(provider):
+    """The API key that the human has typed into the app."""
+    key = b""
+    while not key.endswith(b"\n") and len(key) < 4096 and (more := os.read(0, 4096)):
+        key += more
+    if not KEYS[provider].fullmatch(key := key.decode(errors="replace").strip()):
+        raise SystemExit({"claude": "This is not an API key for Claude. It begins with sk-ant-api.", "codex": "This is not an API key of OpenAI's. It begins with sk-."}[provider])
+    return key
+
+
+def _claude_key(folder, key):
+    """Claude Code asks the command `apiKeyHelper` in its settings for the key, and that counts before its login. The key itself is in the Keychain,
+    where Claude Code keeps its login too. Without a key both go."""
+    path, name = folder / "settings.json", f"agent-room-claude-{hashlib.sha256(str(folder).encode()).hexdigest()[:8]}"
+    item = ["-a", "agent-room", "-s", name]
+    helper = [SECURITY, "find-generic-password", *item, "-w"]
+    try:
+        settings = json.loads(path.read_text()) if path.exists() else {}
+        had = settings.pop("apiKeyHelper", None)
+    except (ValueError, TypeError, AttributeError):
+        raise SystemExit(f"Agent Room can't read Claude Code's settings in {path}. Repair or remove that file first.") from None
+    if key:
+        _run([SECURITY, "-i"], TIMEOUT, reads=f"add-generic-password -U {join(item)} -X {key.encode().hex()}\n")
+        if _ask_for_the_app(helper) != (0, f"{key}\n".encode()):
+            raise SystemExit("The key could not be put into your Keychain.")
+        settings["apiKeyHelper"] = join(helper)
+    elif had:
+        _run([SECURITY, "delete-generic-password", *item], TIMEOUT)
+    if key or had:
+        new = folder / "settings.new"
+        new.write_text(json.dumps(settings, indent=2))
+        os.replace(new, path)
+
+
+def approve(hub, provider):
+    """The human has signed in to this program in the Mac app and turned it on there, so its account is added and approved. One that they have
+    approved on the page stays, if its program can start."""
+    known = hub.db.execute("SELECT p.name, p.binary_path, p.config_dir, l.provider AS approved FROM profiles p "
+                           "LEFT JOIN provider_locks l ON l.profile_id=p.id WHERE p.provider=?", (provider,)).fetchall()
+    for one in known:
+        if one["approved"]:
+            with suppress(NotTheAcceptedProgram):
+                real(provider, one["binary_path"] or place(hub.home, provider)[0])
+                return
+    name = next((one["name"] for one in known if not one["binary_path"] and not one["config_dir"]), None)
+    if not name:
+        name = "personal" if "personal" not in [one["name"] for one in known] else "personal-real"
+        hub.add_profile(provider, name)
+    hub.lock_provider(provider, name)

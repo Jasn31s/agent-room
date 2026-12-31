@@ -207,6 +207,7 @@ const MODE = {  // in a few words, and in full
 // Whether Turbo can't even be asked for. While the sandbox is tried, or if it did not hold, it can: the hub refuses, and tries it again.
 const noTurbo = () => Boolean(state.no_turbo?.startsWith("with the real AIs on"));
 const BOXED = "Works without asking you, in a sandbox: on its own copy of the project, without the internet, your other files or your logins. It can install packages from npm and PyPI, and asks for versions that are at least three days old. What it commits comes into your project only when you bring it back.";
+const ONLY_TURBO = "This Mac account is an administrator's, so real AIs only work with Turbo here, in the sandbox. For the other three, use a standard Mac account.";
 const MODELS = {  // what the dialog offers besides the program's own choice. shortcut: written down here; ask the programs when a list goes out of date
   claude: { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" },
   codex: { "gpt-6.3-astra": "GPT-6.3-Astra", "gpt-6.2-sol": "GPT-6.2-Sol", "gpt-6.2-astra": "GPT-6.2-Astra", "gpt-6.1-sol": "GPT-6.1-Sol", "gpt-6.1-terra": "GPT-6.1 Terra" },
@@ -240,11 +241,16 @@ function render(next) {
   if (state.live) {
     put($("simulated"), "The real Claude Code and Codex are on. They use the login you gave them. With an API key every call costs money.");
     put($("binary-help"), "Leave this and the settings directory empty to use the program and login that doctor checks.");
-    const turbo = $("modes").querySelector("[value=turbo]"), why = state.no_turbo;
-    turbo.disabled = noTurbo();
-    if (turbo.disabled && turbo.checked) turbo.form.elements.mode.value = "workspace";
+    const modes = [...$("modes").querySelectorAll("input")], turbo = modes.at(-1), why = state.no_turbo;
+    for (const el of modes) el.disabled = el === turbo ? noTurbo() && !state.only_turbo : state.only_turbo;  // the only one that is left can be asked for: the hub says why not
+    if (modes.find((el) => el.checked).disabled) turbo.form.elements.mode.value = state.only_turbo ? "turbo" : "workspace";
     put(turbo.parentElement.querySelector("span"), why ? `Not now: ${why}.` : BOXED);
+    put($("only-turbo"), state.only_turbo ? ONLY_TURBO : "");
   }
+  const ready = state.profiles.some((p) => p.locked && !p.binary_path);  // the app has turned the real ones on before
+  $("turn-on").hidden = $("real").hidden ||= state.live;
+  put($("real"), ready ? "Turn on the real AIs" : "Connect a real AI");
+  $("real").onclick = () => ready ? $("turn-on").click() : $("accounts").showModal();
   renderLook();
   renderCards(state.requests.filter((r) => r.waiting));
   renderRooms();
@@ -379,7 +385,7 @@ function updateAgent(el, a) {
   }
   for (const option of access?.options ?? []) {
     const turbo = option.value === "turbo";
-    enable(option, !(turbo && noTurbo()) && !(settled && turbo !== ("box" in a)));
+    enable(option, !(turbo ? noTurbo() : state.only_turbo) && !(settled && turbo !== ("box" in a)));
   }
   el.classList.toggle("open", open);
   el.querySelector(".row").ariaExpanded = String(open);
@@ -536,9 +542,10 @@ $("new-room").addEventListener("close", () => {
   put(form.querySelector(".solid"), "Create room");
 });
 
-// In the Mac app a folder can be chosen. The app hears of the wish by this address, opens no window for it, and puts the folder into the page's own.
-$("choose").hidden = !navigator.userAgent.includes("Electron");
-$("choose").onclick = () => open("agent-room:folder");
+// What only the Mac app can do. It hears of the wish by this address, opens no window for it, and asks the human in a box of its own.
+// A folder that they have chosen it puts into the page's own address.
+for (const id of ["choose", "connect", "real"]) $(id).hidden = !navigator.userAgent.includes("Electron");
+for (const el of document.querySelectorAll("[data-asks]")) el.onclick = () => open(`agent-room:${el.dataset.asks}`);
 onhashchange = () => {
   if (!location.hash.startsWith("#folder=")) return;
   $("new-room").querySelector("[name=project_path]").value = decodeURIComponent(location.hash.slice(8));
@@ -746,7 +753,7 @@ function renderStart() {
     const el = button("", async () => {
       const agent = state.agents.find((a) => a.provider === id);
       if (!agent && !el.account) return $("accounts").showModal();
-      const made = agent ?? await act("create_agent", { room_id: state.room, name: id, provider: id, profile_name: el.account, mode: "strict" }, $("start-error"));
+      const made = agent ?? await act("create_agent", { room_id: state.room, name: id, provider: id, profile_name: el.account, mode: state.only_turbo ? "turbo" : "strict" }, $("start-error"));
       if (made) await act("start_agent", { agent_id: agent ? agent.id : made.result[0] }, $("start-error"));
     }, { className: "seat" });
     el.append(face(null, "off"), h("span", {}, PROVIDER[id]), h("span", { className: "small" }));
@@ -765,14 +772,14 @@ function renderStart() {
   if (!r) {
     const first = !Object.keys(approved).length;
     put($("hello"), first ? "First, an account" : "Next, a room");
-    put($("hello-more"), first ? "Start under Accounts: add one and approve it. Then make a room and add an agent." : "Make a room for a project. Then add agents to it.");
+    put($("hello-more"), first ? $("connect").hidden ? "Start under Accounts: add one and approve it. Then make a room and add an agent." : "Connect Claude Code or Codex under Accounts, with your subscription or an API key. Then make a room and add an agent." : "Make a room for a project. Then add agents to it.");
     put(step, first ? "Accounts" : "New room");
     step.dataset.opens = first ? "accounts" : "new-room";
     return;
   }
   const careful = awake.every((a) => a.kind === "spawned" && ["read-only", "strict"].includes(a.mode)), many = awake.length > 1;
   put($("hello"), !names.length ? `Who's working on ${r.name}?` : names.length === 1 ? `What should ${names[0]} do first?` : "What should they do first?");
-  put($("hello-more"), !names.length ? "Wake up one or more. They ask before they change anything."
+  put($("hello-more"), !names.length ? state.only_turbo ? "Wake up one or more. They work in a sandbox, each on its own copy of the project." : "Wake up one or more. They ask before they change anything."
     : !awake.length ? `${list(names)} ${names.length > 1 ? "are" : "is"} not running yet. Start them here or in the sidebar.`
     : `${list(awake.map((a) => a.name))} ${many ? "are" : "is"} ready${careful ? ", and will ask before changing anything" : ""}.`);
 }

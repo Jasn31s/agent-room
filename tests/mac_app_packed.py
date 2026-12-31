@@ -1,6 +1,6 @@
 """The finished Mac app, as the .dmg brings it: on a Mac only, and one that is nobody's, because it replaces /Applications/Agent Room.app.
 
-    uv run --locked --group ui python -m tests.mac_app_packed app/dist/Agent-Room-0.1.0.dmg
+    uv run --locked --group ui python -m tests.mac_app_packed app/dist/Agent-Room-*.dmg
 
 The workflow mac-app.yml runs it. It uses the app through macOS's accessibility, as a human would, and leaves screenshots in pictures/.
 What it cannot see is a notification: macOS asks the human for that first, and GitHub's Macs do not even show the question.
@@ -11,7 +11,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .mac_app import PREPARE
@@ -130,6 +132,49 @@ def sandbox():
         assert done.stdout.startswith("holds: None\n") and "A  a\n" in done.stdout and "read it: 1" in done.stdout and "SECRET" not in done.stdout
 
 
+KEYS = {"claude": "sk-ant-api03-made_up-0123456789", "codex": "sk-proj-made_up-0123456789"}
+
+
+def keys():
+    """The app's own Python installs the real Claude Code and Codex, and each takes an API key, a made-up one. No file holds it, and Claude Code
+    sends it to its maker, for whom this program stands in."""
+    came = []
+
+    class Maker(BaseHTTPRequestHandler):
+        def do_POST(self):
+            came.append(self.headers.get("x-api-key"))
+            self.send_error(401)
+        do_GET = do_HEAD = do_POST
+
+        def log_message(self, *args):
+            pass
+
+    with tempfile.TemporaryDirectory(dir=Path.home()) as folder, ThreadingHTTPServer(("127.0.0.1", 0), Maker) as maker:
+        threading.Thread(target=maker.serve_forever, daemon=True).start()
+        env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(Path.home()), "AGENT_ROOM_HOME": f"{folder}/hub"}
+
+        def agent_room(*args, key=""):
+            read, write = os.pipe()  # its end would be the end of the app
+            os.write(write, f"{key}\n".encode())
+            done = subprocess.run([PYTHON, "-I", "-m", "agent_room", *args], stdin=read, capture_output=True, text=True, timeout=300, env=env)
+            os.close(read), os.close(write)
+            print(*args, done.stdout, done.stderr)
+            assert not done.returncode
+            return done.stdout
+
+        for ai, key in KEYS.items():
+            agent_room("install", ai)
+            agent_room("sign-in", ai, "key", key=key)
+        assert {ai: found["state"] for ai, found in json.loads(agent_room("doctor", "--json")).items()} == dict.fromkeys(KEYS, "paid")
+        home = Path(folder) / "hub" / "profiles"
+        assert not [path for path in home.rglob("*") if path.is_file() and any(key.encode() in path.read_bytes() for key in KEYS.values())]
+        said = subprocess.run([home.parent / "programs/claude/claude", "-p", "hello"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, cwd=folder,
+                              env={**env, "CLAUDE_CONFIG_DIR": str(home / "claude"), "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{maker.server_port}", "CLAUDE_CODE_MAX_RETRIES": "0"})
+        print(said.stdout, said.stderr, len(came))
+        assert KEYS["claude"] in came
+        maker.shutdown()
+
+
 def start(home):
     """Open the app as Finder does, and wake up the third of the demo's agents."""
     subprocess.run([PYTHON, "-I", "-c", PREPARE, home], check=True)
@@ -163,6 +208,7 @@ def program():
 def main(dmg):
     install(dmg)
     sandbox()
+    keys()
     for name, end in ENDS.items():
         with tempfile.TemporaryDirectory() as folder:
             start(Path(folder) / "hub")

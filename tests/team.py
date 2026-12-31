@@ -4,6 +4,7 @@
 """
 import asyncio
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -327,6 +328,27 @@ class Page(UiCase):
         await self.press(form, "Cancel")
         await self.open_row("c")
         await expect(self.agent_box("c").locator("option[disabled]")).to_have_text("Turbo")
+
+    async def test_an_administrators_account_offers_only_turbo(self):
+        self.hub.create_agent(self.room, "c", "codex", "sim", "workspace")
+        self.hub.live = self.hub.only_turbo = True
+        for why in (None, "with the real AIs on, Turbo needs a project with git"):
+            with self.subTest(why), mock.patch.object(self.hub, "no_turbo", lambda room, why=why: why):
+                await self.page.reload()
+                form = await self.open("Add an agent")
+                for name in ("Read only", "Limited", "Auto"):
+                    await expect(form.get_by_role("radio", name=re.compile(f"^{name}"))).to_be_disabled()
+                await expect(form.get_by_role("radio", name="Turbo")).to_be_checked()  # also if it can't be had: then the hub says why not
+                await self.seen(form, "This Mac account is an administrator's")
+                await self.seen(form, "Not now: with the real AIs on, Turbo needs a project" if why else "in a sandbox")
+                await self.fill(form, Name="d")
+                with mock.patch.object(self.hub, "create_agent", side_effect=HubError("the hub says why")) as made:
+                    await self.press(form, "Add agent")
+                    await self.seen(form, "the hub says why")
+                self.assertEqual(made.call_args.args[4], "turbo")
+                await self.press(form, "Cancel")
+                await self.open_row("c")
+                await expect(self.agent_box("c").locator("option[disabled]")).to_have_count(4 if why else 3)
 
     async def test_a_command_of_the_real_programs_is_everywhere_only_to_deny(self):
         a = await self.launch("a", "codex")
