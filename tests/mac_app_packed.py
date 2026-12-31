@@ -83,7 +83,8 @@ def ours():
 
 
 def hubs():
-    return [pid for pid, args in ours().items() if args.startswith(str(PYTHON))]
+    """The hub, and a program for each agent that runs. Not what the hub has attack its sandbox, for a moment, when it starts."""
+    return [pid for pid, args in ours().items() if args.startswith(str(PYTHON)) and "fence.py" not in args]
 
 
 def picture(name):
