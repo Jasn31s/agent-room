@@ -1660,6 +1660,7 @@ class Hub:
     def try_wall(self):
         """Attack the wall (§10.3) in a task of its own. Until it has held once while this hub runs, each time that somebody needs it: a busy Mac may
         only have been too slow."""
+        self._open()
         if self._wall is None or self._wall.done() and (self._wall.cancelled() or self._wall.exception() or self._wall.result()):
             self._wall = self._background(fence.holds(self.home))
 
@@ -1698,10 +1699,7 @@ class Hub:
         async with launch.turn:
             box, port = self.home / "boxes" / str(a["id"]), await self._walled()
             own = box / "home", box / "tmp"
-            for folder in own:
-                if folder.is_symlink():  # the agent's own doing. Nothing follows it, and with it nothing would work there
-                    folder.unlink()
-                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            git.own_folders(*own)
             env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8", "HOME": str(own[0]), "TMPDIR": str(own[1])}
             code, tail = await git.walled(command, env, a["worktree_path"], RUN_TIMEOUT, None if packages else await fence.listening(port),
                                           (a["worktree_path"], *own), box / "rules", self.home, [Path(a["worktree_path"]).parent])
@@ -2137,13 +2135,14 @@ class Hub:
         Order: hard denies, remembered denies, built-in allows, remembered allows. This is the one
         policy: permission requests and room tool calls are both judged here.
         """
-        if tool == "mcp__room__run":  # the wall holds, whatever the command's words are
-            return (True, "Turbo", TURBO) if self._boxed(a) else (False, "only an agent with Turbo has this", "builtin")
+        walled = tool == "mcp__room__run"
+        if walled and not self._boxed(a):
+            return False, "only an agent with Turbo has this", "builtin"
         if self._boxed(a) and tool not in ROOM and action != "verify":  # its program has no tools of its own, and gets none
             return False, "an agent with Turbo does everything with the tool run of the room", "builtin"
         if action == "file_change" and a["permission_mode"] == "read-only":
             return False, "read-only agents cannot change files", "builtin"
-        if self._touches_protected(tool_input):
+        if not walled and self._touches_protected(tool_input):  # the wall holds, whatever a command's words are. Its own folders have such names
             return False, "touches Agent Room or provider credential storage", "builtin"
         if action in ("file_change", "file_read") and self._leads_to_protected(a, tool, tool_input):
             return False, "touches Agent Room or provider credential storage", "builtin"
@@ -2154,6 +2153,8 @@ class Hub:
         allowed = bool(rule) and rule["decision"] == "allow"
         if rule and not allowed:
             return False, "remembered rule", f"rule:{rule['id']}"
+        if walled:
+            return True, "Turbo", TURBO
         if tool in ROOM:
             return True, "room tool", "builtin"
         if allowed and REDACTED not in subject:  # a redacted subject no longer identifies one action

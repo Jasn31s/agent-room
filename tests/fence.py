@@ -271,6 +271,12 @@ class Boxed(Runs):
         for bad in ("", " ", None, "a\0b"):
             await self.refused("say which command", self.hub.run_command(agent, bad))
         await self.refused("say which command", self.hub.run_command(agent, "ls", "yes"))
+        # A deny of the human's binds it, in each scope. Its words do not: its own folders are in the hub's
+        self.assertEqual("home\ntmp\n", await self.hub.run_command(agent, f"ls {self.hub.home}/boxes/{agent}"))
+        for scope, about in (("agent", agent), ("room", self.room), ("global", None)):
+            rule = self.hub.add_rule(scope, about, "mcp__room__run", {"command": "make", "packages": False}, "deny")
+            await self.refused("denied: remembered rule", self.hub.run_command(agent, "make"))
+            self.hub.revoke_rule(rule)
 
     async def text(self, name, **given):
         """What an agent's own program gets for a command."""
@@ -407,8 +413,8 @@ class Wall(Runs):
 
     async def test_it_holds_and_says_so_only_then(self):
         self.assertIsNone(await fence.holds(self.hub.home))
-        # "read your files by another way" goes through the second place where the disk is
-        for more, lets in (("(allow file-read*)", "read your files, read your files by another way, look into your home folder"), ("(allow file-write*)", "change your files"),
+        for more, lets in (("(allow file-read*)", "read your files, look into your home folder"), ("(allow file-write*)", "change your files"),
+                           ('(allow file-read* (subpath "/System/Volumes/Data"))', "read your files by another way"),
                            ("(allow network-outbound)", "reach the internet, send something out, reach Agent Room itself, ask your own name server"), ("(allow sysctl-read)", "look into other programs"),
                            ("(allow signal)", "stop other programs")):
             with mock.patch.object(fence, "servers", lambda *ports, was=fence.servers, more=more: was(*ports) + more):
@@ -454,7 +460,7 @@ class Wall(Runs):
     async def test_setup_reaches_the_stores_and_tests_have_servers(self):
         get = "curl -sS -m 20 --cacert /etc/ssl/cert.pem -o"
         run = await self.ran(f"{get} got https://registry.npmjs.org/left-pad && grep -q left-pad got && ! {get} no https://example.com",
-                             f"! {get} no https://registry.npmjs.org/left-pad && {{ python3 -m http.server 0 --bind 127.0.0.1 > said 2>&1 & }} && sleep 2 && "
+                             f"! {get} no https://registry.npmjs.org/left-pad && {{ python3 -u -m http.server 0 --bind 127.0.0.1 > said 2>&1 & }} && sleep 2 && "
                              "curl -s -m 5 http://127.0.0.1:$(sed -n 's/.*port \\([0-9]*\\).*/\\1/p' said)/a.txt | grep one; code=$?; cat said; kill $!; exit $code")
         self.assertEqual((run["state"], run["reason"]), ("passed", None), run["output_tail"])
 
@@ -478,9 +484,12 @@ class Wall(Runs):
         run, copy = (lambda command, packages=False: self.hub.run_command(agent, command, packages)), self.worktree(agent)
         self.assertEqual(await run("cat a.txt; echo two > b.txt; git add . && git commit -qm two && git status --short && git log --format=%s"), "one\ntwo\nwork\n")
         (self.user / "secret").write_text("private")
+        keychain, find = f"{self.user}/test.keychain-db", "security find-generic-password -s room -w"
+        self.sh(f"security create-keychain -p x {keychain}; security add-generic-password -a room -s room -w private -T /usr/bin/security {keychain}")
+        self.assertEqual(self.sh(f"{find} {keychain}"), "private")
         attacks = {"read": f"cat {self.user}/secret", "list": f"ls {self.user}", "project": f"cat {self.project}/a.txt", "config": f"cat {self.project}/.git/config",
                    "write": f"touch {self.user}/new", "neighbour": f"touch {self.worktree(other)}/new", "hub": f"curl -s -m 5 {self.hub.base_url}/", "online": "curl -s -m 5 -o /dev/null http://1.1.1.1/",
-                   "rules": f"cat {self.hub.home}/boxes/{agent}/rules", "database": f"head -c 9 {self.hub.home}/{DB_NAME}", "keychain": "security find-generic-password -a x 2>&1 | grep -q 'could not be found'",
+                   "rules": f"cat {self.hub.home}/boxes/{agent}/rules", "database": f"head -c 9 {self.hub.home}/{DB_NAME}", "keychain": f"{find} {keychain}",
                    "job": "launchctl print user/$(id -u)", "signal": f"kill -0 {os.getpid()}"}
         said = await run("; ".join(f"if {command} >/dev/null 2>&1; then echo {name}=through; else echo {name}=stopped; fi" for name, command in attacks.items()))
         self.assertEqual(said.count("=stopped"), len(attacks), said)
