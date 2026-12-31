@@ -38,7 +38,7 @@ RECORDED = '"UPDATE agents SET worktree_path=?, branch=? WHERE id=?", (path, bra
 OPENED = "            self._settle_runs()\n            git.tidy(self.home)"
 SETTLED = "self._settle_runs()\n        setup, tests"
 NAMES = 'else [f"refs/{kind}/{name}" for kind in ("heads", "tags", "remotes")]'
-VERIFY = "    async def verify(self, room_id, ref=None, agent_id=None, shown=None):"
+VERIFY = "    async def verify(self, room_id, ref=None, agent_id=None, shown=None, outside=False):"
 SHOWN = 'if shown is not None and shown != {"setup_command": setup, "test_command": tests}:'
 AGAIN = "if a and (self._asker(agent_id, room_id, ref)[1] is not launch or launch.interrupts != turn):"
 STILL_OPEN = """if a and self.db.execute(f"SELECT 1 FROM test_runs WHERE requested_by_agent_id=? AND state IN {UNFINISHED}",
@@ -48,7 +48,7 @@ ASK = 'allowed, reason = await self.request_permission(a["id"], "verify", call, 
 SAID_NO = 'if not allowed:\n                return "denied", reason'
 STALE = 'if stale:\n                    return "denied", stale'
 COMMANDS = 'call["setup_command"], call["test_command"]'
-RUN = f'return await git.run(self.home, project, call["commit"], {COMMANDS}, VERIFY_TIMEOUT)'
+RUN = f'return await git.run(self.home, project, call["commit"], {COMMANDS}, VERIFY_TIMEOUT, port)'
 CANCELS = "            run.stopped = CANCELLED\n            run.task.cancel()"
 DELETES = "\n    delete(path)\n"
 WRITABLE = "if mode & 0o700 != 0o700:"
@@ -176,9 +176,9 @@ CASES = [
     ("A5ak", "verify", CHECKOUT, CHECKOUT + '; await _git("config", "include.path", f"{_git_dirs(project)[1]}/config", cwd=repo, limit=left())'),
     ("A5al", "hub", LOOK_UP, "a or " + PLAIN_GIT % "project" + "\n            " + LOOK_UP),
     ("A5am", "verify", "return await _commit(_view(home, project), _checked_out(", "return await _commit(_git_dirs(project)[1], _checked_out("),
-    ("A5an", "verify", 'if line.strip():\n                code, tail', """await _git("config", *(("remote.origin.url", str(_view(home, project))) if step == "setup" else
+    ("A5an", "verify", 'if line.strip():\n                if port:', """await _git("config", *(("remote.origin.url", str(_view(home, project))) if step == "setup" else
                                   ("--unset", "remote.origin.url")), cwd=repo, limit=left())
-            if line.strip():\n                code, tail"""),
+            if line.strip():\n                if port:"""),
     ("A5ao", "verify", "base = await _commit(view, _checked_out(own))", 'base = await _commit(view, _checked_out(Path(os.environ.get("GIT_DIR", own))))'),
     ("A5ap", "verify", '_checked_out(_git_dirs(project)[1] / "worktrees" / _entry(branch))',
      '_checked_out(Path(os.environ.get("GIT_DIR") or _git_dirs(project)[1] / "worktrees" / _entry(branch)))'),
@@ -427,7 +427,7 @@ CASES = [
     ("A7bz", "hub", "or launch.halted or launch.interrupting:\n            raise HubError(\"the agent", "or launch.interrupting:\n            raise HubError(\"the agent"),
     ("A8a", "hub", 'for k, v in clean.items() if k != "commit"}', "for k, v in clean.items()}"),
     ("A8b", "hub", 'for k, v in clean.items() if k != "commit"}', 'for k, v in clean.items() if k == "setup_command"}'),
-    ("A8c", "hub", 'if tool == "verify":  # else', "if False:  # else"),
+    ("A8c", "hub", 'if tool == "verify" or self.live', "if self.live"),
     # AC-9 and AC-10: results
     ("A9a", "verify", "await _whole(asyncio.to_thread(_try_delete, top))", "pass"),
     ("A9b", "verify", DELETES, "\n    os.path.islink(path) or delete(path)\n"),
@@ -490,7 +490,7 @@ CASES = [
     ("A9ak", "verify", "_try_delete(Path(home) / name)", "_try_delete((Path(home) / name).resolve())"),
     ("A9al", "verify", WRITABLE, 'if mode & 0o700 != 0o700 and name != "repo":'),
     ("A9am", "verify", "_shown(tails, where))", '"".join(_shown([tail], where) for tail in tails))'),
-    ("A9an", "verify", 'code, tail = await _execute(["/bin/sh", "-c", line]', 'globals().update(RAW=1 << 30 if step == "setup" else 1 << 16)\n                '
+    ("A9an", "verify", 'code, tail = await _execute(["/bin/sh", "-c", line]', 'globals().update(RAW=1 << 30 if step == "setup" else 1 << 16)\n                    '
      'code, tail = await _execute(["/bin/sh", "-c", line]'),
     ("A9ao", "verify", 'text = raw.decode(errors="replace")\n', 'text = raw.decode(errors="replace")\n    if cut:\n        return scrub(text)[EDGE:][-OUTPUT:]\n'),
     ("A9ap", "verify", """await _whole(asyncio.to_thread(_delete, top))
@@ -517,8 +517,8 @@ CASES = [
     ("A9ay", "verify", "top / secrets.token_hex(8)", 'top / format(int(loop.time() * 1e9), "x")'),
     ("A9az", "hub", CANCELS, CANCELS + "\n            git.tidy(self.home)"),
     ("A9ba", "verify", 'code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())', """code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())
-                if code:
-                    code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())"""),
+                    if code:
+                        code, tail = await _execute(["/bin/sh", "-c", line], env, repo, left())"""),
     ("A9bb", "hub", RUN, RUN.replace("return ", "first = ") + '\n            if first.state != "failed":\n                return first\n            ' + RUN),
     ("A9bc", "verify", 'return ended("timed out" if code is None else "failed")',
      'return Ended("timed out" if code is None else "failed", step, code, loop.time() - began, tail.kept.decode(errors="replace")[-OUTPUT:])'),
@@ -635,7 +635,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A12c", "hub", "        if told:\n            self._deliver_soon(told)", '        if told and state == "passed":\n            self._deliver_soon(told)'),
     ("A13a", "verify", "async with asyncio.timeout(limit):", "async with asyncio.timeout(None):"),
     ("A13b", "verify", "return max(began + limit - loop.time(), 0)", "return limit"),
-    ("A14", "hub", 'ending = "error", type(failure).__name__', 'ending = "failed", type(failure).__name__'),
+    ("A14", "hub", 'ending = "error", str(failure) if', 'ending = "failed", str(failure) if'),
     ("A15a", "hub", 'if not allowed:\n                return "denied", reason', "if False:\n                pass"),
     ("A15b", "hub", """self._withdraw(launch, f"agent {final}")""", "pass"),
     ("A15c", "hub", "self._withdraw(launch, INTERRUPTED)", "pass"),
@@ -727,7 +727,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
             if allowed:
                 yes.add(subject)"""),
     ("A15ar", "hub", ASK, ASK.replace("= await", '= (True, "workspace") if a["permission_mode"] == "workspace" else await')),
-    ("A15as", "hub", 'return self._write("INSERT INTO permission_rules', """if tool == "verify" and decision == "deny":
+    ("A15as", "hub", 'rule_id = self._write("INSERT INTO permission_rules', """if tool == "verify" and decision == "deny":
             for run in self._runs.values():
                 if run.begun and run.launch and run.stopped is None:
                     run.stopped = ("denied", "remembered rule")
@@ -743,7 +743,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
         launch.withdrawn = True
 """ + LAUNCH_RUNS),
     ("A15av", "hub", LAUNCH_RUNS, LAUNCH_RUNS.replace("self._runs.values()", "[run for run in self._runs.values() if not run.begun][:1]")),
-    ("A15aw", "hub", "run = self._runs[run_id] = Run(launch)", "run = self._runs[run_id] = Run(launch)\n        run.begun = not own"),
+    ("A15aw", "hub", "run = self._runs[run_id] = Run(launch, bool(outside and not a))", "run = self._runs[run_id] = Run(launch, bool(outside and not a))\n        run.begun = not own"),
     ("A15ax", "hub", LAUNCH_ENDS, f"""if final == "stopped":
                 {LAUNCH_ENDS}
             else:
@@ -846,7 +846,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A22n", JS, '|| !picked && !$("tests").open) options[0]', "|| !picked) options[0]"),
     ("A22o", JS, "ref: what || ref.trim()", "ref: what || ref"),
     ("A22p", JS, "    if (run.id !== begun) return;\n", "    return;\n"),
-    ("A22q", "web", '"verify": {"room_id", "ref", "shown"},', '"verify": {"room_id", "ref", "shown", "agent_id"},'),
+    ("A22q", "web", '"verify": {"room_id", "ref", "shown", "outside"},', '"verify": {"room_id", "ref", "shown", "outside", "agent_id"},'),
     # 3. cancel
     ("A22r", JS, "    el.lastChild.hidden = !UNFINISHED.includes(run.state);", '    el.lastChild.hidden = run.state !== "running";'),
     ("A22s", JS, "    el.lastChild.hidden = !UNFINISHED.includes(run.state);", ""),
@@ -871,7 +871,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A22bf", JS, '"denied by a remembered rule" : reason]', '"denied by a remembered rule" : ""]'),
     ("A22af", JS, 'cancelled: ["Tests cancelled by you", "off"]', 'cancelled: ["Tests failed", "bad"]'),
     ("A22ag", JS, '["Tests interrupted", "off", reason]', '["Tests cancelled by you", "off"]'),
-    ("A22ah", JS, 'passed: ["Tests passed", "ok"]', 'passed: ["Tests passed", "bad"]'),
+    ("A22ah", JS, 'passed: ["Tests passed", "ok", reason]', 'passed: ["Tests passed", "bad", reason]'),
     ("A22ai", JS, 'h("details", { className: "run" }', 'h("details", { className: "run", open: true }'),
     ("A22aj", JS, '[["output", r.output_tail]]], "output"));\n', '[["output", r.output_tail]]], "output"));\n  if (r.output_tail) el.querySelector("dd.main").textContent = r.output_tail;\n'),
     ("A22ak", JS, '[["output", r.output_tail]]], "output"));\n', '[["output", r.output_tail]]], "output"));\n  if (r.output_tail) el.querySelector("dd.main").replaceChildren(document.createRange().createContextualFragment(r.output_tail));\n'),
@@ -883,9 +883,9 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     # 5. a request to run the tests
     ("A22aq", JS, 'tests ? h("p", { className: "risk" }', 'false ? h("p", { className: "risk" }'),
     ("A22ar", JS, 'const tests = r.tool === "verify";', "const tests = true;"),
-    ("A22as", JS, " If you allow more than \\\"just this one\\\", these commands run without asking on any commit an agent names.", ""),
-    ("A22at", JS, 'if (tests) remember.onchange = () => enable(allow, remember.value !== "global");', ""),
-    ("A22au", JS, 'tests ? "everywhere, only to deny" : "every time, everywhere"', '"every time, everywhere"'),
+    ("A22as", JS, ' If you allow more than "just this one", these commands run without asking on any commit an agent names.', ""),
+    ("A22at", JS, 'if (bound) remember.onchange = () => enable(allow, remember.value !== "global");', ""),
+    ("A22au", JS, 'bound ? "everywhere, only to deny" : "every time, everywhere"', '"every time, everywhere"'),
     ("A22av", JS, 'verify: ["use this tool", "run the tests", "test"],', ""),
     ("A22aw", "web", '("command", "mcp_tool", "verify")', '("command", "mcp_tool")'),
     # 6. where an agent works

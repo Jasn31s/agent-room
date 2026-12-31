@@ -6,9 +6,11 @@ import asyncio
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from playwright.async_api import expect
 
+from agent_room import fence
 from agent_room.hub import AT_ONCE, TEAM, Hub, HubError
 
 from .m2_util import scenario, substitutions, write_scenario
@@ -164,7 +166,7 @@ class Turbo(ServerCase):
             with self.subTest(mode), self.assertRaises(HubError):
                 self.hub.set_mode(agent_id, mode)
 
-    async def test_with_the_real_programs_on_nobody_has_it(self):
+    async def test_with_the_real_programs_on_nobody_has_it_outside_the_sandbox(self):
         lead = await self.one("lead", lead=True, model="opus")
         self.hub.create_agent(self.room, "plain", "codex", "main", "turbo")
         await self.hub.close()
@@ -173,9 +175,10 @@ class Turbo(ServerCase):
         self.assertEqual({r[0] for r in self.q("SELECT permission_mode FROM agents")}, {"workspace"})
         self.assertEqual([r[0].split(",")[0] for r in self.q("SELECT body FROM messages ORDER BY id DESC LIMIT 2")][::-1],
                          ["lead went back from Turbo to Auto", "plain went back from Turbo to Auto"])
-        for ask in (lambda: self.hub.set_mode(lead, "turbo"), lambda: self.hub.create_agents(self.room, "new", "claude", "main", "turbo", 2)):
-            with self.assertRaisesRegex(HubError, "comes with the sandbox"):
-                ask()
+        with mock.patch.object(fence, "MAC", False):  # tests/fence.py has the rest
+            for ask in (lambda: self.hub.set_mode(lead, "turbo"), lambda: self.hub.create_agents(self.room, "new", "claude", "main", "turbo", 2)):
+                with self.assertRaisesRegex(HubError, "needs the sandbox"):
+                    ask()
         await self.hub.start_agent(lead)
         self.assertTrue(await self.asked(lead, "Bash", {"command": "make"}))
         self.hub.add_agents(lead, "part")
@@ -184,6 +187,48 @@ class Turbo(ServerCase):
         await self.hub.close()
         self.hub = Hub(self.dir, self.factory)  # nor does it come back when they are off again
         self.assertNotIn("turbo", str(self.hub.choices))
+
+    async def always(self, agent_id):
+        waiting = asyncio.create_task(self.hub.request_permission(agent_id, "Bash", {"command": "make"}))
+        await until(lambda: self.hub.pending)
+        self.hub.decide(*self.hub.pending, True, "agent")
+        self.assertTrue((await waiting)[0])
+
+    async def test_a_yes_to_simulated_agents_is_none_for_the_real_programs(self):
+        a = await self.one("a", mode="strict")
+        other = self.hub.create_room("other", self.dir)
+        rules = lambda: self.q("SELECT subject, decision FROM permission_rules WHERE scope_id IS NOT NULL OR scope='global' ORDER BY id")  # noqa: E731
+        await self.always(a)
+        self.hub.add_rule("room", self.room, "Bash", "make test", "allow")
+        self.hub.add_rule("global", None, "Bash", "rm x", "deny")
+        await self.hub.close()
+        self.hub = Hub(self.dir, self.factory)  # they are still off
+        self.assertEqual(len(rules()), 3)
+        await self.hub.close()
+        self.hub = Hub(self.dir, self.factory, live=True)
+        self.assertEqual([r[1] for r in rules()], ["deny"])
+        self.assertEqual([r[0] for r in self.q("SELECT room_id FROM messages WHERE body LIKE '%every time%'")], [self.room])
+        await self.hub.start_agent(a)
+        await self.always(a)
+        self.hub.add_rule("room", other, "Bash", "make all", "allow")
+        await self.hub.close()
+        self.hub = Hub(self.dir, self.factory, live=True)
+        self.assertEqual([r[1] for r in rules()], ["deny", "allow", "allow"])  # those were given to the real ones
+        await self.hub.close()
+        (self.hub.home / "live-rules").write_text("4\nx")  # damaged: then everything is asked again
+        self.hub = Hub(self.dir, self.factory, live=True)
+        self.assertEqual([r[1] for r in rules()], ["deny"])
+        self.assertEqual({r[0] for r in self.q("SELECT room_id FROM messages WHERE body LIKE '%every time%'")}, {self.room, other})
+
+    async def test_no_command_of_the_real_programs_is_allowed_everywhere(self):
+        """Its words are the same in every project, and the code behind them is not."""
+        self.hub.add_rule("global", None, "Bash", "make", "allow")
+        self.hub.live = True
+        for tool in ("Bash", "commandExecution"):
+            with self.assertRaisesRegex(HubError, "a command can be allowed for an agent or a room, not everywhere"):
+                self.hub.add_rule("global", None, tool, "make all", "allow")
+        self.hub.add_rule("global", None, "Bash", "rm x", "deny")
+        self.hub.add_rule("global", None, "WebSearch", "x", "allow")
 
     async def test_a_damaged_file_makes_nobody_turbo_and_a_lead_passes_it_on(self):
         lead = await self.one("lead", lead=True, model="opus")
@@ -278,11 +323,21 @@ class Page(UiCase):
         self.hub.create_agent(self.room, "c", "codex", "sim", "workspace")
         form = await self.open("Add an agent")
         await expect(form.get_by_role("radio", name="Turbo")).to_be_disabled()
-        await self.seen(form, "Comes with the sandbox.")
+        await self.seen(form, "Not now: with the real AIs on, Turbo needs the sandbox, and that is a part of macOS.")
         await self.press(form, "Cancel")
         await self.open_row("c")
-        await expect(self.agent_box("c").locator("option[disabled]")).to_have_text("Turbo (with the sandbox)")
-        self.assertLess((await self.agent_box("c").locator(".access").bounding_box())["height"], 40)  # its long name leaves "Access" its room
+        await expect(self.agent_box("c").locator("option[disabled]")).to_have_text("Turbo")
+
+    async def test_a_command_of_the_real_programs_is_everywhere_only_to_deny(self):
+        a = await self.launch("a", "codex")
+        self.hub.live = True
+        await self.page.reload()
+        _, _, card = await self.request(a, command="make")
+        await card.get_by_label("Answer for").select_option(label="everywhere, only to deny")
+        await expect(card.get_by_role("button", name="Allow")).to_be_disabled()
+        await self.press(card, "Deny")
+        await self.seen(card, "Denied by you")
+        self.assertEqual([tuple(r) for r in self.q("SELECT scope, decision FROM permission_rules")], [("global", "deny")])
 
     async def test_only_what_a_program_takes_is_offered(self):
         form = await self.open("Add an agent")

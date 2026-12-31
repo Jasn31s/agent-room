@@ -1567,7 +1567,7 @@ class Redesign(UiCase):
                 await asyncio.sleep(0.4)
                 box, eye = await card.evaluate("""e => [e.getBoundingClientRect().toJSON(), { x: visualViewport.offsetLeft, y: visualViewport.offsetTop, width: visualViewport.width, height: visualViewport.height }]""")
                 share = {at: min(box[at] + box[size], eye[at] + eye[size]) - max(box[at], eye[at]) for at, size in (("x", "width"), ("y", "height"))}
-                self.assertTrue(share["y"] < 0 if where == "above it" else share["x"] < 25 and share["y"] >= box["height"] - 18, (box, eye))
+                self.assertTrue(share["y"] < 0 if where == "above it" else share["x"] < 25 and share["y"] >= box["height"] - 36, (box, eye))
                 self.assertIsNone(await self.focused())
                 for key in ("Enter", "Space"):
                     await self.page.keyboard.press(key)

@@ -254,12 +254,12 @@ class Files(Case):
         (self.user / ".claude").mkdir()
         (self.user / ".claude" / ".credentials.json").write_text("{}")
         (self.user / "notes").write_text("x")
-        room = self.hub.create_room("user", str(self.user))
+        with mock.patch.dict(os.environ, HOME="/"):  # both are from before a home folder was no project
+            room, above = self.hub.create_room("user", str(self.user)), self.hub.create_room("above", str(hub_home.parent))
         self.assertEqual((await self.tab.do("read_file", room_id=room, path="notes"))["text"], "x")
         for path in (".claude", ".CLAUDE"):
             await self.refused("not opened here", "list_folder", room_id=room, path=path)
         await self.refused("not opened here", "read_file", room_id=room, path=".claude/.credentials.json")
-        above = self.hub.create_room("above", str(hub_home.parent))
         await self.refused("not opened here", "read_file", room_id=above, path=f"{hub_home.name}/agent-room.db")
         await self.refused("not opened here", "list_folder", room_id=self.plain)  # a room on the home itself
         self.assertIn(("a.txt", "file"), await self.look())
@@ -722,6 +722,7 @@ class Page(Repository, UiCase):
         await page.keyboard.press("Enter")
         await page.keyboard.press("Control+d")
         await until(lambda: Path(self.project, "got").read_text().count("[?1;2c") == 1)
+        await until(lambda: self.hub.terminals[1].kept.endswith("> "))  # or the reload takes back the Control D, which is still on its way
         await page.reload()
         await self.printed("done ü\n.*cat > got")
         await page.get_by_label("Terminal 1", exact=False).last.focus()
@@ -862,15 +863,79 @@ class Page(Repository, UiCase):
         await self.terminal()
         await page.keyboard.type("cat src/x*\n")
         await self.printed("still here")
-        # The end of a paste, in what is pasted: the shell would take the rest as typed, with its Enter.
+        # The end of a paste, or an interrupt, in what is pasted: the shell would take the rest as typed, with its Enter.
         await page.keyboard.type("printf '\\033[?2004h'; echo re''ady; cat > pasted\n")  # as zsh does, and not the old bash of a Mac
         await self.printed("ready")
-        await page.evaluate("""() => { const data = new DataTransfer(); data.setData("text/plain", "echo one\\x1b[201~\\ntouch pasted\\n");
+        await page.evaluate("""() => { const data = new DataTransfer(); data.setData("text/plain", "echo one\\x1b[201~\\x03\\x1c\\x1a\\ntouch pasted\\n");
             document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })); }""")
         await page.keyboard.press("Enter")
         await page.keyboard.press("Control+d")
         await until(lambda: Path(self.project, "pasted").read_text().endswith("\x1b[201~\n"))
         self.assertEqual(Path(self.project, "pasted").read_text(), "\x1b[200~echo one[201~\ntouch pasted\n\x1b[201~\n")  # one end, and that is its own
+
+    async def test_a_key_right_after_a_reload_is_not_lost(self):
+        """What the hub has kept is still being drawn then, and xterm.js must not answer what is asked in it."""
+        await self.terminal()
+        await self.page.keyboard.type("seq 1 60000; cat > got\n")
+        await until(Path(self.project, "got").exists)
+        await self.page.reload()
+        await self.page.locator(".xterm-helper-textarea").focus()
+        await self.page.keyboard.type("all of it\n")
+        await until(lambda: Path(self.project, "got").read_text() == "all of it\n")
+
+    async def test_a_request_is_answered_while_a_terminal_is_flooded(self):
+        page = self.page
+        agent_id = await self.launch("bob", "codex")
+        await self.terminal()
+        rows = os.get_terminal_size(self.hub.terminals[1].slave).lines
+        Path(self.project, "flood.py").write_text(f"import sys\nwhile 1: sys.stdout.write('\\x1b[H\\x1b[{rows}L' * 50)\n")  # the slowest thing to draw
+        await page.keyboard.type("python3 flood.py\n")
+        await asyncio.sleep(2)
+        _, rid, card = await self.request(agent_id, command="make")
+        await self.press(card, "Allow")
+        await self.seen(card, "Allowed by you")
+        await page.locator(".xterm-helper-textarea").focus()
+        await page.keyboard.press("Control+c")
+        await page.keyboard.type("echo do''ne\n")
+        await self.printed("\ndone", 30000)
+
+    async def test_what_comes_late_takes_no_keyboard(self):
+        page, message = self.page, self.page.get_by_label("Message", exact=True)
+
+        async def late(route):
+            await asyncio.sleep(1)
+            await route.continue_()
+
+        await page.route("**/vendor/codemirror.js", late)
+        await page.route("**/api/open_terminal", late)
+        for what in (page.locator("#tree button", has_text="a.txt"), page.get_by_role("button", name="Open a terminal")):
+            await message.fill("")
+            await what.click()
+            await message.click()
+            await page.keyboard.type("look at the parser again", delay=70)
+            await expect(message).to_have_value("look at the parser again")
+        await self.text("one")
+        await self.printed("^> *$")
+
+    async def test_the_keyboard_is_back_once_the_hub_is(self):
+        await self.terminal()
+        for where in (self.page.locator(".xterm-helper-textarea"), self.page.get_by_label("Message", exact=True)):
+            await where.focus()
+            await self.page.evaluate("offline(LOST)")
+            await expect(where).not_to_be_focused()
+            await self.page.evaluate("refresh()")
+            await expect(where).to_be_focused()
+
+    async def test_a_text_that_an_agent_makes_hard_to_color(self):
+        Path(self.project, "plan.md").write_text("# Plan\n")
+        self.hub.create_agent(self.room, "bob", "codex", "sim", "strict")
+        await self.file("plan.md", None)
+        Path(self.project, "plan.md").write_text("*a_" * 100_000)
+        self.hub.create_agent(self.room, "eve", "codex", "sim", "strict")
+        await expect(self.page.locator(".editor:not([hidden]) .cm-content")).to_contain_text("*a_*a_", timeout=10000)
+        began = time.monotonic()
+        await self.page.evaluate("1")
+        self.assertLess(time.monotonic() - began, 1)
 
     async def test_many_files_are_one_stop_for_tab_and_the_one_opened_has_its_tab_in_view(self):
         for n in range(20):

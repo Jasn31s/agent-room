@@ -126,11 +126,14 @@ class Gate(HubCase):
                 loopback(url)
 
 
+NO_HOOKS = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null"}  # for the agent's git
+
+
 class Environment(HubCase):
     """AC-2: the environment a CLI gets is exactly the allowlist, whatever the hub's own holds."""
 
     def expected(self, provider, run, config_dir):
-        env = {"PATH": os.environ["PATH"], "HOME": str(run / "home"), "AGENT_ROOM_TOKEN": "aroom_t"}
+        env = {"PATH": os.environ["PATH"], "HOME": str(run / "home"), "AGENT_ROOM_TOKEN": "aroom_t", **NO_HOOKS}
         var = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}.get(provider)
         return env | ({var: config_dir or str(run / "config")} if var else {})
 
@@ -169,7 +172,7 @@ class AdapterEnvironment(M2Case):
             for n, provider in enumerate(("claude", "codex", "antigravity")):
                 agent_id = await self.launch(f"e{n}", provider)
                 run = self.hub.home / "run" / str(agent_id)
-                env = {"PATH": os.environ["PATH"], "HOME": str(run / "home"), "AGENT_ROOM_TOKEN": "*"}
+                env = {"PATH": os.environ["PATH"], "HOME": str(run / "home"), "AGENT_ROOM_TOKEN": "*", **NO_HOOKS}
                 var = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}.get(provider)
                 if var:
                     env[var] = str(Path(self.dir) / f"config-{provider}")  # the profile's directory

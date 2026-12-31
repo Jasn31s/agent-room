@@ -202,6 +202,7 @@ main:has(#spacer:not([hidden])) #start { flex: 1 999 auto; }
 .strip .input { margin-top: 12px; }
 :is(.strip, .run) .input dd.main { margin-bottom: 4px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-panel); background: var(--code); font-size: 13.5px; line-height: 20px; }
 .how { margin-top: 4px; font-size: 12.5px; line-height: 18px; color: var(--faint); }
+.how strong { font-weight: 600; color: var(--ink); }
 :is(.redacted, .risk) { margin-top: 10px; padding: 8px 12px; border: 1px solid var(--waitline); border-radius: var(--r-panel); font-size: 13px; line-height: 18px; }
 .note { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; font-size: 13px; line-height: 18px; color: var(--dim); }
 .note input:not([type=radio]) { height: 38px; border-radius: var(--r-field); font-size: 14px; }

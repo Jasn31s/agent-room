@@ -275,11 +275,14 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | `--setting-sources user` | The project's `.claude/` and `.mcp.json` start hooks, a key helper and tool servers before any message, and allow commands. With it the project's skills, commands and helpers are gone too, its prohibitions, and tool servers that the user added for that one project (`claude mcp add` without `--scope user`). `CLAUDE.md` is not loaded either: the briefing says to read it. |
 | `--tools`: `Bash`, `Read`, `Edit`, `Write`, `NotebookEdit`, `WebFetch`, `WebSearch`, `Task`, `TaskStop`, `Skill`, `ToolSearch`; in `read-only` without the three that edit | Tools that write to the user's other chats, set timers, leave the worktree or the mode, or ask a question that nobody sees; and whatever a later version adds. |
 | `crossSessionInbound: "refuse"` | The user's other chats write to the agent. |
+| `disableClaudeAiConnectors` | With a login at claude.ai the agent is offered the user's connectors: mail, files and so on. |
 | deny `Agent(isolation:*)`; a `WorktreeCreate` hook that always fails | A helper gets a worktree and a branch in the project, because Claude asks for it or because the user's own definition of that helper does. |
 | ask `WebFetch` | A built-in list of documentation sites is opened unasked, with anything in the address. |
 | deny `Edit(//<folder>/**)` for Agent Room's home and the account folder | Notes for later chats are written there, unasked, in every mode. A rule is a pattern, so `[`, `]`, `*`, `!` and a space in a folder's name get a backslash, and a backslash becomes four. A `?` stays: with a backslash the rule would match nothing. An accent is one letter there (NFC), as Claude Code names its folder. |
 | deny `Edit(//<worktree>/**/.claude/…)` for `agent-memory/`, `agent-memory-local/` and `launch.json` | These too are written unasked in every mode, in the project and in each folder below it: notes of a helper for later chats, and a list of programs for Claude's desktop app to start. In `workspace` a command can still write them, like any file in the agent's folder. |
 | `sandbox.filesystem`: `denyWrite` with the project's git folder by its real path, and `disabled: false`, in `workspace` | The sandbox leaves that folder open: a command moves any branch. In a folder without git it makes a git folder that names a program, which other agents then start. And `disabled: true` in the user's own settings opens the whole disk. |
+| `sandbox.failIfUnavailable`, in `workspace` | If the sandbox cannot start, commands run without it. |
+| `sandbox.credentials`: `deny` for `AGENT_ROOM_TOKEN`, in `workspace` | A command in the sandbox can read the agent's key and speak in the room as that agent. |
 | `sandbox.autoAllowBashIfSandboxed: false`, in the other modes | A sandbox that the user has switched on in their own settings takes the questions away. |
 | `env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"` | What ends in the background starts turns that nobody asked for, and the loop guard does not count them (§4). |
 
@@ -314,6 +317,7 @@ codex app-server -c 'projects={"<folder>"={trust_level="untrusted"},…}'      t
                 sandbox: "read-only",                          (strict mode; see §9)
                 developerInstructions: <room briefing>,
                 config: {features: {apps: false, goals: false, multi_agent_v2: false}, agents: {enabled: false}, web_search: "cached",
+                         shell_environment_policy: {exclude: ["AGENT_ROOM_TOKEN"]},      (a command is not the agent)
                          sandbox_workspace_write: {network_access: false, writable_roots: [],
                                                    exclude_tmpdir_env_var: false, exclude_slash_tmp: false},
                          mcp_servers: {room: {url, bearer_token_env_var: "AGENT_ROOM_TOKEN",
@@ -1167,10 +1171,15 @@ register, receive a turn or overwrite a later one, however late its startup comp
   is recorded as a denied request. This check never waits for the human, so no room tool blocks.
 - "Allow and remember" creates a rule that matches the **exact** subject only, scoped to an
   agent, a room, or globally. An allow for `verify` cannot be global: it would run agents' code unasked in every
-  project that has the same commands.
+  project that has the same commands. Nor can one for a command of the real programs: `npm test` is other code in every project.
   `shortcut: exact match only; upgrade to provider-native pattern grants (Claude updatedPermissions, Codex execpolicy amendments) if prompts become the bottleneck.`
   Prefix or glob matching on shell commands is unsafe without a real shell parser
   (`npm test; rm -rf ~` starts with `npm test`).
+- **An allow that was given to simulated agents is none for the real programs.** They do nothing, so a yes to them is soon given. The hub notes
+  in the file `live-rules` which allow rules were made while the real programs were on. When it starts with them on, it revokes every other
+  one, also those from before there was this file, and says so in the rooms that they were for. Deny rules stay.
+- **The request says what a yes means.** For a command that may leave the sandbox, or that has none, the request says that it then runs outside
+  any sandbox, with all the rights of the human. "Every time" goes by the words of the command: a script that it runs can be another one tomorrow.
 - **A remembered allow needs an exact identity, in one form.** A command's identity is every
   field of the request except its description and timeout, and except the two flags whose value
   `false` is the documented default (`run_in_background`, `dangerouslyDisableSandbox`). Nothing
@@ -1257,8 +1266,9 @@ is typed, not what is printed. A shell starts only when the human opens one.
   has shown the request where it is now. The keys that go to a terminal or to the editor go nowhere else.
   The editor (CodeMirror) and the terminal (xterm.js) are other people's programs, in `static/vendor`, loaded only when they are needed.
   `design/codemirror` and `design/xterm` make them from the packages at npm, by their checksums. The content policy is not relaxed for them:
-  xterm.js is changed in four places instead, and in one more so that a pasted text cannot end the paste itself. The page looks at the disk again at most every two seconds, when there is news from the hub or a
-  terminal, or when the window comes to the front. A file without changes of the human's is then shown as it is now; otherwise the page asks
+  xterm.js is changed in four places instead, and in one more so that a pasted text can neither end the paste itself nor interrupt the shell.
+  What a terminal prints is drawn in small pieces, so that no output keeps the page from an Allow. The page looks at the disk again at most
+  every two seconds, when there is news from the hub or a terminal, or when the window comes to the front. A file without changes of the human's is then shown as it is now; otherwise the page asks
   which of the two counts. Text that is not saved is only in the page: the browser, or the app, asks before it closes over it.
 
 **Threat model, stated plainly.** All agents run as the same macOS user as the hub. Supervision
@@ -1476,9 +1486,12 @@ setting is detected and the agent refused; a Codex Desktop session attaches and 
   overwrite each other. A folder or branch that exists already is never reused: the start is refused and says which.
   The hub does not remove worktrees or branches, except those of a start that did not get to its end.
   Whether a room uses worktrees is settled when it is made: only if its project folder has a `.git` then. Otherwise its
-  agents share the folder, and nothing can be verified. A worktree's git metadata lives in the main repository's `.git`,
+  agents share the folder, and nothing can be verified. That folder cannot be the home folder or one around it: no room is made for
+  it, and no agent starts there. A worktree's git metadata lives in the main repository's `.git`,
   outside the worktree, so a sandboxed agent's `git commit` asks for approval. (Codex's sandbox closes that folder by itself, Claude
-  Code's because the hub says so, §3.1.) That is acceptable in V1.
+  Code's because the hub says so, §3.1.) That is acceptable in V1. An allowed commit runs outside the sandbox, so the git of every
+  agent starts no hooks (`core.hooksPath` in its environment): the agent may have written them. Claude Code does not start at `workspace`
+  in a folder with `*`, `?`, `[` or `]` in its path, because its sandbox takes a path for a pattern.
 - **The real programs start only with `--live`,** for that one run ([M5_PLAN.md](M5_PLAN.md), section 3). It is not stored, no variable
   sets it, and the page only shows it. Without it the gate of M2 holds: simulated programs only. With it the hub starts nothing but
   Claude Code and Codex, each only if the file is to the byte the Mac program of the accepted version (SHA-256, before each start).

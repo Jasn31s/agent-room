@@ -12,8 +12,8 @@ from unittest import mock
 
 from playwright.async_api import expect
 
+from agent_room import fence, verify
 from agent_room import hub as hub_module
-from agent_room import verify
 from agent_room.hub import HubError
 
 from .m3_ui import UiCase
@@ -24,6 +24,12 @@ PASSED, NOTHING_LEFT = "FINISHED, the tests pass on its commit ", "it has nothin
 
 
 class Tasks(Repository, ServerCase):
+    async def asyncSetUp(self):
+        patched = mock.patch.object(fence, "MAC", False)  # about the turns, and not where the tests run. The wall has tests/fence.py
+        patched.start()
+        self.addCleanup(patched.stop)
+        await super().asyncSetUp()
+
     async def play(self, *steps, tests="test -e done", mode="workspace", provider="claude", budget=1, answer=True):
         """An agent `a` that takes these turns, in a room whose own turn budget is as good as nothing."""
         self.hub.set_commands(self.room, tests)
@@ -351,6 +357,7 @@ class Page(UiCase):
         async def post(room_id, sender_id, to, text, later=False):
             sent.append((to, text))
 
+        await expect(self.page.get_by_role("group", name="To").get_by_role("checkbox")).to_have_count(2)  # the page may still be on its way to b
         with mock.patch.object(self.hub, "persist", persist), mock.patch.object(self.hub, "post", post):
             await choice.select_option("Until it's done, 8 hours at most")
             await box.fill("make it")

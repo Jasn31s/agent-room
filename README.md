@@ -76,6 +76,9 @@ others stop the agent first.
   administrator's rights. Agent Room knows these by their words, so a script can get past it. Use it where you could bear to lose something: in a
   project that is also on GitHub, and best in a macOS account of its own.
 
+When you allow a command, it can usually do whatever you can do yourself; the request says so. "Every time" goes by the words of the command: a script
+that it runs can be another one tomorrow. What you allow that way while the real AIs are off counts only for simulated agents.
+
 **A project from GitHub.** In New room you can choose a folder, or paste the address of a public project on GitHub, GitLab or the like. Agent Room then gets
 it, with all of its history, and puts it into `Agent-Room` in your home folder, as `github.com+owner+project`. If you press Cancel meanwhile, it comes
 all the same, and no room is made. Agent Room uses no login for that, and none of your git settings: large files that are kept with Git LFS stay

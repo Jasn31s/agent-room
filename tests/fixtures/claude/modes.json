@@ -5,6 +5,7 @@
   "settings": {
    "showThinkingSummaries": true,
    "crossSessionInbound": "refuse",
+   "disableClaudeAiConnectors": true,
    "permissions": {
     "deny": [
      {
@@ -55,6 +56,7 @@
   "settings": {
    "showThinkingSummaries": true,
    "crossSessionInbound": "refuse",
+   "disableClaudeAiConnectors": true,
    "permissions": {
     "deny": [
      {
@@ -105,6 +107,7 @@
   "settings": {
    "showThinkingSummaries": true,
    "crossSessionInbound": "refuse",
+   "disableClaudeAiConnectors": true,
    "permissions": {
     "deny": [
      {
@@ -142,6 +145,15 @@
    },
    "sandbox": {
     "enabled": true,
+    "failIfUnavailable": true,
+    "credentials": {
+     "envVars": [
+      {
+       "name": "AGENT_ROOM_TOKEN",
+       "mode": "deny"
+      }
+     ]
+    },
     "autoAllowBashIfSandboxed": true,
     "filesystem": {
      "disabled": false,

@@ -35,10 +35,19 @@ TURBO = (
     "the work is done and checked. Without the human's word in this room do not spend money, publish or send anything, use a login or an "
     "administrator's rights, or delete what you did not make: say at the end what you left out for that reason."
 )
+BOX = (
+    " You have no tools of your own for files, commands or the web. You work with the tool run of the MCP server `room` (mcp__room__run) alone: it "
+    "runs a shell command in your copy of the project and gives you what it printed. Read files with it, and write them, for example with a here "
+    "document or a short script. The copy is a git repository of its own, on a branch of yours, in a sandbox: a command there cannot reach the "
+    "internet, the human's other files or their logins. It can start servers of its own, which end with it. Dependencies you install with packages "
+    "set to true: that command reaches npm and PyPI and nothing else, and gets only versions that are some days old. Begin by looking around: "
+    "`git log --oneline | head; ls`, and the CLAUDE.md or AGENTS.md there. Commit what you finish: the human, and the room's tests, get only what "
+    "is committed. The copies of the others with Turbo in this room are beside yours, and you can read them: `git fetch ../their-name HEAD`."
+)
 
 
 def instructions(choice):
-    return ROOM_INSTRUCTIONS + (LEAD if choice.get("lead") else "") + (TURBO if choice.get("turbo") else "")
+    return ROOM_INSTRUCTIONS + (LEAD if choice.get("lead") else "") + (TURBO if choice.get("turbo") else "") + (BOX if "box" in choice else "")
 
 
 def _caller(hub: Hub, ctx: Context):
@@ -98,6 +107,14 @@ def build_app(hub: Hub):
         send_message waits until then. Returns their names."""
         with _answering("add_agents"):
             return {"added": hub.add_agents(_caller(hub, ctx)["id"], name, count)}
+
+    @room.tool(structured_output=False)
+    async def run(command: str, ctx: Context, packages: bool = False) -> str:
+        """Only for an agent with Turbo that works in Agent Room's sandbox: run a shell command in your copy of the project. Returns the end of what
+        it printed, and its exit status if that is not 0. It has no internet; with packages it reaches npm and PyPI instead of local servers. It gets
+        no input, ends after 10 minutes, and what it leaves running ends with it."""
+        with _answering("run"):
+            return await hub.run_command(_caller(hub, ctx)["id"], command, packages)
 
     gate = MCPServer("gate")
 

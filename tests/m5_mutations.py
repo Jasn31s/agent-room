@@ -156,6 +156,12 @@ CASES = [
     ("A6j", "adapters.claude", WRITTEN, once('s | {"sandbox": {**s["sandbox"], "filesystem": {"denyWrite": [str(git)]}}} if mode == "workspace" else s')),
     ("A6k", "adapters.claude", GIT, GIT.replace("_git_dirs(self.repository)[1] if", """(_git_dirs(self.repository)[1]
                if (Path(self.repository) / ".git").is_dir() or "/worktrees/" in (Path(self.repository) / ".git").read_text() else here / ".git") if""")),
+    ("A11a", "adapters.claude", '"failIfUnavailable": True,', ""),
+    ("A11b", "adapters.claude", '"disableClaudeAiConnectors": True,', ""),
+    ("A12a", "adapters.claude", '"credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}]}', ""),
+    ("A12b", "adapters.codex", '"shell_environment_policy": {"exclude": ["AGENT_ROOM_TOKEN"]},', ""),
+    ("A12c", "adapters", '"core.hooksPath"', '"core.x"'),
+    ("A12d", "adapters.claude", 'mode == "workspace" and re.search', 'mode == "none" and re.search'),
     ("A6l", "adapters.claude", WRITTEN, unless("self.config_dir", 's | {"sandbox": {k: v for k, v in s["sandbox"].items() if k != "filesystem"}}')),
     ("A7a", "adapters.claude", CLOSED, "closed = self.run.parents[1],"),
     ("A7b", "adapters.claude", CLOSED, 'closed = self.config_dir or self.run / "config",'),

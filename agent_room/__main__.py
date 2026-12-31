@@ -19,6 +19,7 @@ from pathlib import Path
 
 from sse_starlette.sse import AppStatus
 
+from . import fence
 from .adapters import adapter_for
 from .doctor import ADMINISTRATOR, FOR_THE_APP, administrator, doctor, for_the_app
 from .hub import Hub, HubError
@@ -48,6 +49,8 @@ def say(text):
 async def main(live=False, app=False):
     hub = Hub(home(), adapter_for, live)
     server, serving = await serve(hub)
+    if fence.MAC:
+        hub.try_wall()  # so that it is known what the human can choose
     quit_, loop = asyncio.Event(), asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):  # after serve(): instead of uvicorn's own handlers
         loop.add_signal_handler(sig, quit_.set)

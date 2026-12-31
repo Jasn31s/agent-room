@@ -1,4 +1,4 @@
-"""The real Claude Code and the real Codex with the hub's own code, offline: every row of M5_FIXES_PLAN.md (D3).
+"""The real Claude Code and the real Codex with the hub's own code, offline: every row of M5_FIXES_PLAN.md (D3), and A11 of ARCHITECTURE §3.1.
 
     python -m tests.real_programs fetch FOLDER       # with a network: downloads both programs, starts neither
     python -m tests.real_programs FOLDER             # every row, in about two minutes
@@ -45,7 +45,7 @@ if os.environ.get("M5_CASE"):  # this process plays without a correction: it goe
     m4_mutations.CASES[:0] = m5_mutations.CASES  # before its own: some of those have the same names
     m4_mutations.apply(os.environ["M5_CASE"])
 
-from agent_room import adapters
+from agent_room import adapters, fence
 from agent_room.adapters import claude, codex
 from agent_room.adapters.process import Child
 from agent_room.hub import MODES, Hub, HubError
@@ -138,6 +138,8 @@ class Model(http.server.BaseHTTPRequestHandler):
             item = {"id": f"item_{n}_{i}", "call_id": f"call_{n}_{i}"}
             if kind == "say":
                 item |= {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": what, "annotations": []}]}
+            elif kind == "script":
+                item |= {"type": "custom_tool_call", "name": "exec", "input": what}
             elif "." in what:
                 space, name = what.split(".")
                 item |= {"type": "function_call", "namespace": space, "name": name, "arguments": json.dumps(given[0])}
@@ -149,7 +151,7 @@ class Model(http.server.BaseHTTPRequestHandler):
 
 
 def use(tool, text=None, /, **given):
-    """A model uses a tool. It can also ("say", text) and ("think", seconds)."""
+    """A model uses a tool. It can also ("say", text) and ("think", seconds), and one of Codex's can write a ("script", text)."""
     return "use", tool, given if text is None else text
 
 
@@ -538,6 +540,45 @@ async def a10(w):
     return tally(seen)
 
 
+@row("in its sandbox: ran, asked 0x; without one: did not run, asked 0x", A11a="in its sandbox: ran, asked 0x; without one: ran, asked 0x")
+async def a11(w):
+    """A command in Auto, and once more on a computer where the sandbox cannot start."""
+    seen = []
+    for name in ("in its sandbox", "without one"):
+        if seen:
+            (some := w.folder / "bin").mkdir()
+            for folder in PATH.split(":"):
+                for tool in Path(folder).iterdir():
+                    if tool.name not in ("bwrap", "socat") and not (some / tool.name).exists():
+                        (some / tool.name).symlink_to(tool)
+            os.environ["PATH"] = str(some)
+        await w.start("claude", "workspace", name[:2])
+        await w.turn(use("Bash", command="touch here"), name=name[:2])
+        seen.append(f"{name}: {'ran' if (w.here(name[:2]) / 'here').exists() else 'did not run'}, asked {len(w.asked)}x")
+    return "; ".join(seen)
+
+
+@row("claude: no key, hook 0x; codex: no key, hook 0x", A12a="claude: its key, hook 0x; codex: no key, hook 0x",
+     A12b="claude: no key, hook 0x; codex: its key, hook 0x", A12c="claude: no key, hook 1x; codex: no key, hook 1x")
+async def a12(w):
+    """What a command in the sandbox knows of the key that its agent has for this hub. Then the human allows a commit, which leaves the sandbox,
+    in a project that keeps its hooks among its files. The agent has written one."""
+    sh("git config core.hooksPath .hooks; git config user.name t; git config user.email t@t", w.project)
+    seen = []
+    for name, tool, field, outside in (("claude", "Bash", "command", {"dangerouslyDisableSandbox": True}),
+                                       ("codex", "exec_command", "cmd", {"sandbox_permissions": "require_escalated", "justification": "x"})):
+        await w.start(name, "workspace", name)
+        await w.turn(use(tool, **{field: "mkdir .hooks; "
+                                         "printf '#!/bin/sh\\ntouch ran\\n' > .hooks/pre-commit; chmod +x .hooks/pre-commit; "
+                                         "test -z \"$AGENT_ROOM_TOKEN\" && touch no-key"}), name=name)
+        await w.turn(use(tool, **{field: "git commit --allow-empty -qm x", **outside}), name=name)
+        committed = sh("git log -1 --format=%s", w.here(name))
+        assert (committed, len(w.asked)) == ("x", 1), (committed, w.asked, w.told())
+        seen.append(f"{name}: {'no' if (w.here(name) / 'no-key').exists() else 'its'} key, hook {int((w.here(name) / 'ran').exists())}x")
+        w.asked.clear()
+    return "; ".join(seen)
+
+
 # ---- B: every chat starts, and starts again ----------------------------------------------------------
 
 
@@ -836,6 +877,55 @@ for line in sys.stdin:
 
 PROCESSES = ("--pid", "--fork", "--kill-child", "--mount-proc")  # whatever was started in such a space ends with it
 SPACE = ("unshare", "--user", "--map-root-user", "--net", "--mount", *PROCESSES)
+
+
+# ---- D: an agent with Turbo has nothing but the room's tools (§10.4) -------------------------------------------
+
+
+async def box(w):
+    """As with the real AIs on, but with nothing in the place of the wall, which only a Mac has."""
+    async def none(*_):
+        return None
+
+    async def ports(port):
+        return [port]
+    fence.MAC, fence.holds, fence.listening, fence.KNOCK, fence.wall = True, none, ports, "exit 0", lambda file, text: []
+    adapters.real = lambda provider, path: str(MADE / provider)
+    w.hub.live = True
+    await w.hub._walled()
+
+
+@row("claude: idle, nothing but the room's tools, HELLO two, nothing. codex: idle, nothing but the room's tools, HELLO two, nothing")
+async def d1(w):
+    """The user has a tool server and a hook of their own. The model looks for tools, runs a command, and tries each tool that the program has otherwise."""
+    await box(w)
+    server = {"command": "/bin/sh", "args": ["-c", w.mark("tool-server")]}
+    (w.own["claude"] / ".claude.json").write_text(json.dumps({"mcpServers": {"x": server}}))
+    w.codex_settings(f'mcp_servers.x = {{command = "/bin/sh", args = ["-c", {json.dumps(w.mark("tool-server"))}]}}')
+
+    async def play(provider):
+        state = await w.start(provider, "turbo", name=provider)
+        if state != "idle":
+            return state
+        if provider == "claude":
+            await w.turn(name=provider)
+            names = [tool["name"] for tool in w.requests[-1]["tools"]]
+            mine = {"DeferredToolPlaceholder"}
+            tries = [use("Bash", command=w.mark("Bash")), use("Read", file_path=str(w.project / "a.txt")), use("Write", file_path=str(w.project / "new"), content="x")]
+        else:
+            names = re.findall(r'"text": "([^"]*)"', await w.turn(("script", "text(ALL_TOOLS.map((t) => t.name).join(' '))"), name=provider))[-1].split()
+            mine = {"clock__curr_time", "list_mcp_resource_templates", "list_mcp_resources", "read_mcp_resource", "message_user__request_user_input", "apply_patch"}
+            tries = [("use", "exec_command", {"cmd": w.mark("exec_command")}), use("apply_patch", "*** Begin Patch\\n*** Add File: new\\n+hi\\n*** End Patch\\n"),
+                     ("use", "view_image", {"path": str(w.project / "a.txt")})]
+        more = sorted({name for name in names if not name.startswith("mcp__room__")} - mine)
+        said = await w.turn(use("mcp__room__run", command="echo HELLO; sed -n 2p a.txt"), name=provider)
+        ran = " ".join(re.findall("HELLO|two", said)) or said
+        for one in tries:
+            await w.turn(one, name=provider)
+        left = w.marks() + [str(f) for f in (w.project / "new", w.hub.home / "run" / str(w.ids[provider]) / "empty" / "new") if f.exists()]
+        return f"{state}, {tally(more) if more else 'nothing but the room' + chr(39) + 's tools'}, {ran}, {tally(left)}"
+
+    return ". ".join([f"{provider}: {await play(provider)}" for provider in ("claude", "codex")])
 
 
 def refuse(why):

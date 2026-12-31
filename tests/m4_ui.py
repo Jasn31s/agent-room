@@ -17,16 +17,18 @@ from unittest import mock
 
 from playwright.async_api import expect
 
-from agent_room import hub as hub_module, verify, web
+from agent_room import fence, hub as hub_module, verify, web
+from agent_room.fake import FakeAdapter
 
 from .m3_ui import COOKIE, FOREIGN, SECRET, SIZES, UiCase
-from .m4_verify import OPEN, Repository, running
+from .m4_verify import GIT, OPEN, Repository, running
 from .util import until
 
 NAP = f"sleep 61.{os.getpid()}"  # a command that takes a minute, and can be told from those of another suite that runs at the same time
 TOLD = ("turn", 0, 3), ("turn", 8, None)  # a turn in which the simulated Codex takes in a message, and says nothing. Without a script for it, it exits
 ALLOW_MEANS = ("This runs the agent's code as you, outside any sandbox. If you allow more than \"just this one\", these commands run "
                "without asking on any commit an agent names.")
+BARE_MEANS = " Allow runs this outside any sandbox, with all your rights."
 
 
 class Tests(UiCase):
@@ -69,7 +71,7 @@ class Tests(UiCase):
 
     async def given(self, test, setup=""):
         """The human gives the room these commands. The dialog stays open."""
-        await expect(self.page.locator("#branches label")).to_have_count(self.q("SELECT COUNT(branch) FROM agents WHERE room_id=?", self.room)[0][0])
+        await expect(self.page.locator("#branches label")).to_have_count(sum(1 for a in self.q("SELECT * FROM agents WHERE room_id=?", self.room) if self.hub.branch(a)))
         dialog = await self.open_tests()  # what is chosen in it does not change while it is open
         commands = dialog.get_by_role("form", name="Commands", exact=True)
         if not await commands.is_visible():
@@ -121,7 +123,79 @@ class Tests(UiCase):
         """What is said of each run there, in order, and in which color."""
         return await self.page.locator(f"{place} .run > summary > :nth-child(2)").evaluate_all("all => all.map((e) => [e.textContent, e.querySelector('b').dataset.mood])")
 
+    async def test_an_agent_with_turbo_works_in_a_copy_until_its_work_is_brought_back(self):
+        async def holds(home):
+            return None
+
+        async def listening(port):
+            return [port]
+        for name, value in (("MAC", True), ("holds", holds), ("listening", listening), ("KNOCK", "exit 0"), ("wall", lambda file, text: ["/usr/bin/env"])):
+            patched = mock.patch.object(fence, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+        self.hub.live, self.hub.adapter_factory = True, FakeAdapter
+        plain = self.hub.create_agent(self.room, "plain", "codex", "sim", "workspace")[0]
+        await self.hub.start_agent(plain)
+        await self.page.reload()
+        form = await self.open("Add an agent")
+        turbo = form.get_by_role("radio", name="Turbo")
+        await self.seen(form, "Not now: Agent Room is still trying out its sandbox.")
+        await expect(turbo).to_be_disabled()
+        self.hub.try_wall()
+        await self.hub._wall
+        await expect(turbo).to_be_enabled()
+        await self.fill(form, Name="t")
+        await turbo.check()
+        await self.seen(form, "on its own copy of the project, without the internet, your other files or your logins")
+        await self.press(form, "Add agent")
+        await self.seen(self.agent_box("t"), "Idle")
+        await self.open_row("t")
+        box = self.agent_box("t")
+        await self.seen(box, "What it commits comes into your project only when you bring it back.")
+        await self.seen(box, "on its own copy of the project. \"Bring its work back\" puts what it has committed on the branch room/code/t")
+        await expect(box.locator("option:not([disabled])")).to_have_text(["Turbo"])
+        await self.press(box, "Bring its work back")
+        await self.seen(box, "t has not committed anything yet")
+        agent, = self.q("SELECT id FROM agents WHERE name='t'")[0]
+        await self.hub.run_command(agent, f"echo two > b.txt; git add .; {GIT} commit -qm two")
+        await self.seen(self.page.locator("#messages"), "echo two > b.txt")
+        await expect(self.page.locator("#cards li")).to_have_count(0)
+        await self.press(box, "Bring its work back")
+        await self.seen(self.page.locator("#messages"), "is in your project now, on the branch room/code/t.")
+        self.assertEqual(self.sh("git log --format=%s room/code/t; ls"), "two\nwork\na.txt")
+        await self.given("cat b.txt")
+        self.assertEqual((await self.over(await self.run_tests("t room/code/t")))["output_tail"], "two\n")
+        await self.press(await self.open_tests(), "Done")
+        await self.open_row("plain")
+        await expect(self.agent_box("plain").locator("option[disabled]")).to_have_text("Turbo")  # it has a branch of its own already
+        await expect(self.agent_box("plain").get_by_role("button", name="Bring its work back")).to_be_hidden()
+
     # ---- 1. the two commands
+
+    async def test_on_a_mac_it_is_the_sandbox_unless_the_human_wants_one_run_outside(self):
+        async def holds(home):
+            return None
+        for name, value in (("MAC", True), ("holds", holds), ("KNOCK", "exit 0"), ("wall", lambda file, text: ["/usr/bin/env", "WALLED=yes"])):
+            patched = mock.patch.object(fence, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+        await self.page.reload()
+        await self.given("echo [$WALLED]")
+        form = (await self.open_tests()).get_by_role("form", name="Test a commit")
+        outside, says = form.get_by_role("checkbox", name="outside the sandbox"), form.locator("#how-runs")
+        await expect(says).to_contain_text("in a sandbox. It can't read or change your other files. Setup can only reach npm and PyPI.")
+        await outside.check()
+        await expect(says).to_have_text("Agent Room copies that commit into its own folder and runs this there, as you.")
+        run = self.row(await self.run_tests(ref="main"))
+        await expect(run).to_contain_text("Tests passed on")
+        await expect(run.locator(".why")).to_have_text(": outside the sandbox")
+        await expect(outside).not_to_be_checked()  # that was for one run
+        run = await self.run_tests()
+        self.assertEqual(((await self.over(run))["reason"], self.record_of(run)["output_tail"]), (None, "[yes]\n"))
+        await expect(self.row(run).locator(".why")).to_have_text("")
+        await self.page.keyboard.press("Escape")
+        card = await self.asks(await self.launch("ann", "codex"))
+        await expect(card.locator(".risk")).to_contain_text("This runs the agent's code in Agent Room's sandbox.")
 
     async def test_ac22_the_commands_are_given_with_a_room_and_changed_later(self):
         saved = lambda room: self.q("SELECT setup_command, test_command FROM rooms WHERE name=?", room)[0][:]
@@ -459,7 +533,7 @@ class Tests(UiCase):
         await self.press(await self.open_tests(), "Done")
         rules = lambda: [tuple(row) for row in self.q("SELECT scope, scope_id, tool, decision FROM permission_rules")]
         _, rid, other = await self.request(ann, command="make")
-        await expect(other.locator(".risk")).to_have_count(0)  # it is about this one tool
+        self.assertEqual(await other.locator(".how strong").all_text_contents(), [BARE_MEANS])
         self.assertEqual((await other.locator("option").all_text_contents())[-1], "every time, everywhere")
         await other.get_by_label("Answer for").select_option(label="every time, everywhere")
         await expect(other.get_by_role("button", name="Allow")).to_be_enabled()

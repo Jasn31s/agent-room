@@ -102,8 +102,13 @@ function call(path, options) {
   return fetch(`api/${path}`, { ...options, headers: { "X-Agent-Room-Secret": sessionStorage.getItem("secret") ?? "" } });
 }
 
+let left = null;  // where the human was writing. A field that is off loses the keyboard, and the browser does not give it back
+
 function offline(why) {
+  if (why && !$("live").disabled) left = document.activeElement.closest("textarea");
   $("live").disabled = Boolean(why);
+  if (!why && document.activeElement === document.body) left?.focus();
+  if (!why) left = null;
   $("offline").hidden = !why;
   put($("offline"), why);
   if (why) for (const el of document.querySelectorAll("#live dialog[open]")) el.close();  // it would cover this; what was typed stays
@@ -197,8 +202,9 @@ const MODE = {  // in a few words, and in full
   "read-only": ["can't edit files", "Can't edit files, but a command you allow can still change them. Asks before any command that could change something. Reads this project without asking. Codex can also read your files outside it without asking."],
   "strict": ["asks before changes", "Asks before anything that could change something. Reads this project without asking. Codex can also read your files outside it without asking."],
   "workspace": ["edits files in this project", "Edits files and runs commands in this project without asking. Asks before it changes your files outside the project, and before a command goes online. Can read your files outside the project without asking."],
-  "turbo": ["decides by itself", "Works without asking you, also online and outside this project, with your rights on this Mac. Still asks before it spends money, publishes, deletes, or uses a login, your connected services or an administrator's rights. Agent Room knows these by their words, so one can slip through. Only for simulated agents: for the real AIs it comes with the sandbox."],
+  "turbo": ["decides by itself", "Works without asking you, also online and outside this project, with your rights on this Mac. Still asks before it spends money, publishes, deletes, or uses a login, your connected services or an administrator's rights. Agent Room knows these by their words, so one can slip through. With the real AIs on, Turbo works in a sandbox instead."],
 };
+const BOXED = "Works without asking you, in a sandbox: on its own copy of the project, without the internet, your other files or your logins. It can install packages from npm and PyPI that are at least three days old. What it commits comes into your project only when you bring it back.";
 const MODELS = {  // what the dialog offers besides the program's own choice. shortcut: written down here; ask the programs when a list goes out of date
   claude: { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" },
   codex: { "gpt-6.3-astra": "GPT-6.3-Astra", "gpt-6.2-sol": "GPT-6.2-Sol", "gpt-6.2-astra": "GPT-6.2-Astra", "gpt-6.1-sol": "GPT-6.1-Sol", "gpt-6.1-terra": "GPT-6.1 Terra" },
@@ -232,9 +238,10 @@ function render(next) {
   if (state.live) {
     put($("simulated"), "The real Claude Code and Codex are on. They use the login you gave them. With an API key every call costs money.");
     put($("binary-help"), "Leave this and the settings directory empty to use the program and login that doctor checks.");
-    const turbo = $("modes").querySelector("[value=turbo]");
-    turbo.disabled = true;  // the hub refuses it
-    put(turbo.parentElement.querySelector("span"), "Comes with the sandbox. With the real AIs on, no agent can have it yet.");
+    const turbo = $("modes").querySelector("[value=turbo]"), why = state.no_turbo;
+    turbo.disabled = Boolean(why);  // the hub refuses it
+    if (why && turbo.checked) turbo.form.elements.mode.value = "workspace";
+    put(turbo.parentElement.querySelector("span"), why ? `Not now: ${why}.` : BOXED);
   }
   renderLook();
   renderCards(state.requests.filter((r) => r.waiting));
@@ -313,6 +320,8 @@ function stateOf(a) {
 
 function workplace(a) {
   if (a.kind === "attached") return "Works in the folder that you opened it in.";
+  if ("box" in a) return a.branch ? `Works in the sandbox, on its own copy of the project. "Bring its work back" puts what it has committed on the branch ${a.branch} of your project. Your files stay as they are until you merge that.`
+    : "Gets its own copy of the project when it first starts.";
   if (a.branch) return `Works on a branch of its own, ${a.branch}.`;
   return here().repository ? "Gets a branch of its own when it first starts." : "Shares the project folder with you and with the others here.";
 }
@@ -335,10 +344,11 @@ function makeAgent(a) {
   const buttons = a.kind === "attached"
     ? { issue: on("issue_attach_token", "New token", showToken), revoke: on("revoke_attach_token", "Revoke token") }
     : { start: on("start_agent", "Start"), interrupt: on("interrupt_agent", "Interrupt"), stop: on("stop_agent", "Stop"),
+        bring: on("bring_back", "Bring its work back"),
         confirm: on("confirm_stopped", "Confirm it exited") };
   const row = h("button", { type: "button", className: "row", onclick: () => { opened = opened === a.id ? null : a.id; renderAgents(); } },
     face(a.seat), h("span", {}, h("span", { className: "top" }, h("span", {}, a.name), h("span", { className: "state" })), h("span", { className: "second" }, h("span", { className: "on" }, PROVIDER[a.provider]), " ", h("span", { className: "doing" }))));
-  const access = a.kind !== "attached" && h("select", { ariaLabel: `Access of ${a.name}` }, ...[...$("modes").querySelectorAll("label")].map((el) => h("option", { value: el.firstElementChild.value, disabled: el.firstElementChild.disabled }, `${el.querySelector("b").textContent}${el.firstElementChild.disabled ? " (with the sandbox)" : ""}`)));
+  const access = a.kind !== "attached" && h("select", { ariaLabel: `Access of ${a.name}` }, ...[...$("modes").querySelectorAll("label")].map((el) => h("option", { value: el.firstElementChild.value }, el.querySelector("b").textContent)));
   if (access) access.onchange = async () => {
     if (!await act("set_mode", { agent_id: a.id, mode: access.value }, error)) access.value = access.dataset.now;
   };
@@ -358,13 +368,18 @@ function updateAgent(el, a) {
   const access = el.querySelector(".access select");
   if (access && access.dataset.now !== a.mode) {
     access.value = access.dataset.now = a.mode;
-    put(el.querySelector(".can"), MODE[a.mode][1]);
+    put(el.querySelector(".can"), "box" in a ? BOXED : MODE[a.mode][1]);
+  }
+  for (const option of access?.options ?? []) {  // with the real AIs on, one with a copy of its own keeps Turbo, and one without never gets it
+    const turbo = option.value === "turbo";
+    enable(option, !(turbo && state.no_turbo) && !(a.branch && ("box" in a || state.live) && turbo !== ("box" in a)));
   }
   el.classList.toggle("open", open);
   el.querySelector(".row").ariaExpanded = String(open);
   el.querySelector(".more").hidden = !open;
-  const { start, interrupt, stop, confirm, revoke } = el.buttons;
+  const { start, interrupt, stop, bring, confirm, revoke } = el.buttons;
   if (revoke) return enable(revoke, a.has_token);
+  bring.hidden = !("box" in a && a.branch);
   enable(start, !a.launched && !lost && ["stopped", "refused"].includes(a.state));
   enable(interrupt, a.state === "running");
   enable(stop, a.launched);
@@ -450,7 +465,7 @@ const GIVEN = {  // what each form gives its action
   create_room: ({ name, project_path, auto_turn_budget }) => ({ name, project_path, auto_turn_budget: Number(auto_turn_budget) }),
   add_profile: (given) => given,
   set_commands: (given) => ({ ...given, room_id: Number(commands.dataset.room) }),  // a room just made may not be on the page yet
-  verify: ({ what, ref }) => ({ room_id: state.room, ref: what || ref.trim(), shown: JSON.parse($("what-runs").dataset.shows) }),
+  verify: ({ what, ref, outside }) => ({ room_id: state.room, ref: what || ref.trim(), ...outside && { outside: true }, shown: JSON.parse($("what-runs").dataset.shows) }),
 };
 const THEN = {
   create_agent: ([, token]) => {
@@ -475,7 +490,11 @@ const THEN = {
     $("commands").open = false;
     $("commands").firstElementChild.focus({ preventScroll: true });  // the button is folded away
   },
-  verify: ({ run }) => { begun = run; renderTests(); },
+  verify: ({ run }) => {
+    begun = run;
+    test.elements.outside.checked = false;  // that is for one run
+    renderTests();
+  },
 };
 const freeze = (form, on) => { for (const el of form.querySelectorAll("label, #choose")) el.inert = on; };
 for (const form of document.querySelectorAll("form[data-action]")) {
@@ -532,7 +551,7 @@ function verdict({ state: is, reason, exit_code: code }) {
     waiting: ["Tests wait for you", "wait"],
     queued: ["Tests queued", "work"],
     running: ["Tests running", "work"],
-    passed: ["Tests passed", "ok"],
+    passed: ["Tests passed", "ok", reason],  // the hub says there if it was outside the sandbox
     failed: reason === "setup" ? ["Setup failed", "bad", `exit status ${code}, so the tests did not run`] : ["Tests failed", "bad", `exit status ${code}`],
     "timed out": ["Tests timed out", "bad", { checkout: "during the checkout", setup: "during setup", tests: "during the tests" }[reason]],
     error: ["Tests could not run", "bad", reason],
@@ -569,6 +588,10 @@ function renderTests() {
   if (!ready || $("verify").hidden) $("commands").open = !ready;  // it asks for a test command until there is one
   $("verify").hidden = !ready;
   if (!r) return;
+  $("outside").hidden = !state.sandbox;
+  if (state.sandbox) put($("how-runs"), test.elements.outside.checked ? "Agent Room copies that commit into its own folder and runs this there, as you."
+    : "Agent Room copies that commit into its own folder and runs this there, in a sandbox. It can't read or change your other files. Setup can only reach npm and PyPI. "
+      + "Tests can't go online, but they can reach other programs on this Mac that listen for connections, like a database. While they run a web server, others in your network can reach it.");
   put($("testing"), state.runs.some((run) => ["queued", "running"].includes(run.state)) ? "Running" : "");
 
   if (commands.dataset.room !== String(r.id)) {  // what was typed and picked was for another room
@@ -1097,11 +1120,15 @@ function tool(r) {
   return el;
 }
 
+// Only Claude Code says which command would stay in its sandbox. Codex may leave its own after any yes, and at the lower levels Claude Code has none.
+const boxed = (r) => r.provider === "claude" && !["read-only", "strict"].includes(r.mode) && !r.input.some(([name, text]) => name === "dangerouslyDisableSandbox" && text !== "false");
+
 function makeCard(r) {
-  const tests = r.tool === "verify";  // an allow for everywhere is refused: agents' code would run unasked in every project with the same commands
+  const tests = r.tool === "verify";
+  const bound = tests || state.live && r.kind === "command";  // an allow for everywhere is refused: the same words run other code in every project
   const note = h("input", { maxLength: 500, autocomplete: "off" }), noting = h("label", { className: "note", hidden: true }, `Note to ${r.agent}`, note);
   const remember = h("select", {}, h("option", { value: "" }, "just this one"), h("option", { value: "agent" }, `every time ${r.agent} asks this`),
-    h("option", { value: "room" }, `every time in ${r.room}`), h("option", { value: "global" }, tests ? "everywhere, only to deny" : "every time, everywhere"));
+    h("option", { value: "room" }, `every time in ${r.room}`), h("option", { value: "global" }, bound ? "everywhere, only to deny" : "every time, everywhere"));
   const error = alertLine(), outcome = h("p", { className: "outcome", tabIndex: -1 });
   const decide = (allow) => async (key, { detail }) => {
     const place = () => { const { x, y } = key.parentElement.getBoundingClientRect(), eye = visualViewport; return `${x - eye.offsetLeft} ${y - eye.offsetTop} ${eye.scale}`; };
@@ -1121,15 +1148,17 @@ function makeCard(r) {
     if (!noting.hidden) note.focus();
   } }, "Add a note");
   const allow = button("Allow", decide(true), { className: "allow solid" });
-  if (tests) remember.onchange = () => enable(allow, remember.value !== "global");
+  if (bound) remember.onchange = () => enable(allow, remember.value !== "global");
   const el = h("li", { className: "strip", tabIndex: 0 },
     h("div", { className: "strip-head" }, face(r.seat, "wait"),
       h("h3", {}, h("span", { className: "who" }, r.agent), h("span", { className: "elsewhere" }), ` wants to ${r.main && wants(r)?.[0] || "use this tool"}`), h("span", { className: "waited", ariaHidden: "true" }, waited(r)), h("span", { className: "on" }, `${PROVIDER[r.provider]}, ${MODE[r.mode][0]}`)),
-    fields(r.input, r.main, r.kind), h("p", { className: "how" }, tool(r), ` in ${r.room}, `, time(r.created_at)),
+    fields(r.input, r.main, r.kind), h("p", { className: "how" }, tool(r), ` in ${r.room}, `, time(r.created_at),
+      r.kind === "command" && !boxed(r) ? h("strong", {}, " Allow runs this outside any sandbox, with all your rights.") : ""),
     r.redacted ? h("p", { className: "redacted" },
       "Part of this looked like a password or a key, so it's hidden. An allow counts for this one request only, because the hidden part could be different next time.") : "",
     tests ? h("p", { className: "risk" },
-      "This runs the agent's code as you, outside any sandbox. If you allow more than \"just this one\", these commands run without asking on any commit an agent names.") : "",
+      `${state.sandbox ? "This runs the agent's code in Agent Room's sandbox. It can't read or change your other files. Setup can only reach npm and PyPI."
+        : "This runs the agent's code as you, outside any sandbox."} If you allow more than "just this one", these commands run without asking on any commit an agent names.`) : "",
     noting, error,
     h("div", { className: "strip-foot" },
       h("div", { className: "choice" }, h("label", {}, r.redacted ? "Deny for" : "Answer for", h("span", { className: "select" }, remember, icon("down"))), add,

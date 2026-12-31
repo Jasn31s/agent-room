@@ -64,6 +64,21 @@ class Get(Repository, HubCase):
             with self.assertRaisesRegex(HubError, "^this Mac has no git yet"):
                 await self.hub.verify(self.room, "main")
 
+    async def test_a_home_folder_is_no_project(self):
+        """Without git, agents would work on everything in it. A room that has it from before does not start."""
+        (link := self.outside / "link").symlink_to(self.user)
+        for folder in (self.user, self.user.parent, "/", link, "~"):
+            with self.assertRaisesRegex(HubError, "is your home folder, or a folder around it"):
+                self.hub.create_room("all", str(folder))
+        (inside := self.user / "notes").mkdir()
+        self.room = self.hub.create_room("notes", str(inside))
+        agent = await self.agent("n")
+        await self.hub.stop_agent(agent)
+        with mock.patch.dict("os.environ", HOME=str(inside)), self.assertRaisesRegex(HubError, "failed to start: .* is your home folder"):
+            await self.hub.start_agent(agent)
+        self.sh("git init -q", self.user)  # its agents get a copy each
+        self.hub.create_room("settings", str(self.user))
+
     async def test_no_project_can_say_where_the_next_one_goes(self):
         (self.user / ".config").mkdir(exist_ok=True)
         self.commit(f"ln -s {self.user}/.config sub")
