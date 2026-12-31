@@ -24,8 +24,8 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: 0.11.32
-      - run: python3 -u port-trial/nettop.py
-      - run: uv run --locked python -u port-trial/swift.py
-        if: always()
       - run: uv run --locked --group ui python -m unittest -v tests.fence
+      - run: python3 -u port-trial/nettop.py
+        if: always()
+      - run: uv run --locked python -u port-trial/swift.py
         if: always()
