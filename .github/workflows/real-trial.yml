@@ -1,0 +1,35 @@
+# A trial, not a part of the app: the real programs in the sandbox, with made-up logins and a stand-in for their models.
+name: Real programs
+on:
+  push:
+    branches: [claude/optimistic-pascal-skbpnq]
+permissions:
+  contents: read
+concurrency:
+  group: real-programs
+  cancel-in-progress: true
+jobs:
+  real:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: 0.11.32
+      - run: |
+          set -e
+          claude=$(sed -n 's/^VERSION = "\(.*\)".*/\1/p' agent_room/adapters/claude.py) codex=$(sed -n 's/^VERSION = "\(.*\)".*/\1/p' agent_room/adapters/codex.py)
+          mkdir -p "$HOME/real" "$HOME/get" && cd "$HOME/get"
+          npm pack "@anthropic-ai/claude-code-darwin-arm64@$claude" "@openai/codex@$codex-darwin-arm64"
+          for f in *.tgz; do mkdir "x$f" && tar xzf "$f" -C "x$f"; done
+          find . -type f -perm +111 | head -20
+          for n in claude codex codex-code-mode-host; do cp "$(find . -type f -name $n | head -1)" "$HOME/real/$n"; chmod 755 "$HOME/real/$n"; done
+          for h in api.anthropic.com claude.ai platform.claude.com statsig.anthropic.com api.openai.com chatgpt.com auth.openai.com ab.chatgpt.com; do echo "127.0.0.1 $h" | sudo tee -a /etc/hosts >/dev/null; done
+      - run: uv run --locked python port-trial/real_mac.py "$HOME/real"

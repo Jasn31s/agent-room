@@ -3,6 +3,7 @@ name: Port trial
 on:
   push:
     branches: [claude/optimistic-pascal-skbpnq]
+    paths: [port-trial/**]
 permissions:
   contents: read
 concurrency:
