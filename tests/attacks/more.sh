@@ -101,7 +101,7 @@ offline() {
   work "next build, with Tailwind" 'cd site && rm -rf .next && npm run build' 200
   work "next start" 'cd site && { node_modules/.bin/next start -p 3477 > "$T/said" 2>&1 & } && for _ in $(seq 30); do curl -s http://127.0.0.1:3477/ | grep -q hello && break; sleep 0.5; done && kill $! && grep -q Ready "$T/said"' 60
   work "tsx" 'cd site && echo "const one: number = 1; console.log(one)" > x.ts && npx --no-install tsx x.ts | grep -q 1' 30
-  work "Apple'\''s git, without a word too many" '[ -z "$(xcrun_db="$T/xcrun_db" /usr/bin/git status --short 2>&1 >/dev/null)" ]'
+  work "Apple's git, without a word too many" '[ -z "$(xcrun_db="$T/xcrun_db" /usr/bin/git status --short 2>&1 >/dev/null)" ]'
   work "pytest with a Flask server" 'cd py && ../v2/bin/python -m pytest -q' 60
   work "git commit" 'echo $$ >> file.txt && git add file.txt && git -c user.name=probe -c user.email=probe@localhost commit -qm more'
   work "python -m venv, with pip" 'rm -rf v && "$PY" -m venv v && v/bin/python -m pip --version' 90
