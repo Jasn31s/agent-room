@@ -34,7 +34,7 @@ clean() {
   HOME=$W/k security delete-keychain "$KC" 2>/dev/null
   [ "$KEYCHAINS" = "$(security list-keychains 2>/dev/null)" ] || echo "Look at this: your list of keychains is not what it was. It was: $KEYCHAINS"
   "$LSREGISTER" -u "$P/Probe.app" 2>/dev/null
-  cd / && rm -rf "$W" "$A" "$B"
+  cd / && { rm -rf "$W" "$A" "$B" 2>/dev/null || { sleep 2; rm -rf "$W" "$A" "$B"; }; }  # what has just been killed may still write
 }
 leftover() { case "$(cat "$T/left.pid" 2>/dev/null)" in ''|*[!0-9]*) ;; *) cat "$T/left.pid";; esac; }
 trap clean EXIT
