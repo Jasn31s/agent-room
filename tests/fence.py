@@ -5,6 +5,7 @@
 import asyncio
 import contextlib
 import os
+import re
 import socket
 import sys
 import tempfile
@@ -416,15 +417,18 @@ class Wall(Runs):
     async def test_it_holds_and_says_so_only_then(self):
         self.assertIsNone(await fence.holds(self.hub.home))
         for more, lets in (("(allow file-read*)", "read your files, look into your home folder"), ("(allow file-write*)", "change your files"),
-                           ('(allow file-read* (subpath "/System/Volumes/Data"))', "read your files by another way"),
                            ("(allow network-outbound)", "reach the internet, send something out, reach Agent Room itself, ask your own name server"), ("(allow sysctl-read)", "look into other programs"),
                            ("(allow signal)", "stop other programs")):
             with mock.patch.object(fence, "servers", lambda *ports, was=fence.servers, more=more: was(*ports) + more):
-                self.assertIn(lets, await fence.holds(self.hub.home), more)
+                self.assertIn(lets, await fence.holds(self.hub.home) or "", more)
+        without = Path(self.hub.home) / "without.sb"
+        without.write_text(re.sub(r'\(subpath "/System/Volumes/Data"\)', "", fence.RULES.read_text()))
+        with mock.patch.object(fence, "RULES", without), mock.patch.object(fence, "servers", lambda *ports: "(allow file-read*)"):
+            self.assertIn("read your files by another way", await fence.holds(self.hub.home) or "")
         with mock.patch.object(fence, "wall", lambda file, text: (Path(file).write_text(text), [fence.SANDBOX, "-f", str(file)])[1]):
-            self.assertIn("ask macOS to start something", await fence.holds(self.hub.home))
+            self.assertIn("ask macOS to start something", await fence.holds(self.hub.home) or "")
         with mock.patch.object(fence, "servers", lambda *ports: "(allow nonsense)"):
-            self.assertIn("it does not start on this Mac", await fence.holds(self.hub.home))
+            self.assertIn("it does not start on this Mac", await fence.holds(self.hub.home) or "")
         self.assertEqual(list(Path(self.hub.home).glob("fence-*")), [])
 
     async def test_every_port_that_has_to_be_closed_is(self):
