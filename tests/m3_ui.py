@@ -3158,9 +3158,11 @@ class Redesign(UiCase):
         await self.agent_box("claude").locator("[aria-expanded]").click()  # what it can do is over the others in one of the looks
         await seats.get_by_role("button", name="Codex").click()  # its CLI has no script: the refusal is said here
         await expect(seats.get_by_role("alert")).to_contain_text(re.compile("agent codex (failed to start|was halted while starting)"))
-        await self.write("Hello.", "claude")
+        self.script(next_id, "turn")
+        await self.write("Hello.", "claude")  # that wakes it up
         await expect(seats).to_have_count(0)
-        await self.seen(self.page.locator("#messages"), "Queued for claude")
+        await self.seen(self.page.locator("#messages"), "Delivered to claude")
+        await self.done(next_id)
 
     async def test_r8_text_is_readable_in_both_looks(self):
         agent_id = await self.launch("c", "codex")
