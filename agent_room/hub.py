@@ -28,7 +28,7 @@ from functools import partial
 from itertools import count
 from pathlib import Path
 
-from . import fence, files, ponytail, verify as git
+from . import fence, files, github, ponytail, verify as git
 from .sanitize import REDACTED, TOKEN_PREFIX, persistable, sanitize, scrub
 from .terminal import Terminal
 
@@ -542,6 +542,8 @@ class Hub:
         self._attached = {}              # sha256(attach token) -> agent_id, for the attach tokens in force
         self._later = set()              # message ids: the human wants them read only when the agent is done with what it does now
         self._runs = {}                  # test_runs id -> Run, for the runs this hub has not seen end
+        self._offers, self._sent = {}, {}  # agent_id -> what the human was shown last of its work for GitHub, and what went there
+        self._signing = None             # the task in which GitHub's own program signs the human in
         self._wall = None                # the task of the look at the wall (§10.3), from its first use on
         self._turn = asyncio.Lock()      # one run at a time: they share a folder, and must not disturb each other
         self.terminals, self._numbers = {}, count(1)  # number -> Terminal, until the human closes it. Nothing of it is ever stored
@@ -1873,6 +1875,98 @@ class Hub:
         self._system(a["room_id"], f"The work of {a['name']} up to commit {sha[:12]} is in your project now, on the branch {branch}. Your own files are "
                                    "as they were until you merge that branch.")
         return {"branch": branch, "commit": sha}
+
+    # ---- an agent's work on GitHub (§10.5) -------------------------------------------------
+
+    async def _outgoing(self, agent_id):
+        """An agent with a folder of its own, its project, and the commit that its work is counted from."""
+        self._open()
+        a = self.agent(agent_id)
+        if not a["worktree_path"]:
+            raise HubError(f"{a['name']} has no folder of its own yet" if self._project(a["room_id"])[1] else "this project has no git, so nothing in it can go to GitHub")
+        try:
+            await self._walled()
+            project = self._project(a["room_id"])[0]
+            return a, project, self.choices[agent_id]["box"] if self._boxed(a) else await git.base(self.home, project, a["branch"])
+        except (git.GitError, fence.NoFence) as e:
+            raise HubError(e) from None
+
+    async def changes(self, agent_id):
+        """Human action: what an agent has changed by now, committed or not, and the pull request that already has all of it."""
+        a, project, base = await self._outgoing(agent_id)
+        try:
+            found = await github.changes(self.home, project, a["worktree_path"], base)
+        except (git.GitError, OSError) as e:
+            raise HubError(e) from None
+        sent = self._sent.get(agent_id, {})
+        return {**found, "pull": sent.get("pull"), "new": found["tree"] != sent.get("tree")}
+
+    async def prepare_pull(self, agent_id):
+        """Human action: commit what an agent has not, and say what a pull request of its work would hold. Nothing goes out. Without "repo" in the answer,
+        the human has to connect GitHub first."""
+        a, project, base = await self._outgoing(agent_id)
+        if a["state"] == "running":
+            raise HubError(f"{a['name']} is still at work. Wait until it is done, or interrupt it")
+        try:
+            place = await github.place(self.home, project)
+            if not await github.who(self.home):
+                return {}
+            await github.commit_all(self.home, project, a["worktree_path"], a["name"])
+            sha = await self._head(a)
+            if sha in (None, base):
+                raise HubError(f"{a['name']} has not changed anything yet")
+            offer = await github.look(self.home, project, place, self.branch(a), sha)
+            self._offers[agent_id] = offer
+            return offer
+        except github.NotSignedIn:
+            return {}
+        except (git.GitError, OSError) as e:
+            raise HubError(e) from None
+
+    async def open_pull(self, agent_id, repo, base, commit, title, text=""):
+        """Human action: push the commit that they have just been shown to where they have been shown, and open its pull request."""
+        self._open()
+        a = self.agent(agent_id)
+        offer = self._offers.get(agent_id, {})
+        if not commit or (repo, base, commit) != tuple(offer.get(k) for k in ("repo", "base", "commit")):
+            raise HubError("this is not what you were shown last. Look at it again first")
+        if not isinstance(title, str) or not title.strip() or len(title) > 250 or not isinstance(text, str) or len(text) > 60_000:
+            raise HubError("a pull request needs a title of 250 characters at most")
+        try:
+            pull = await github.send(self.home, self._project(a["room_id"])[0], offer, title.strip(), text)
+        except (git.GitError, OSError) as e:
+            raise HubError(e) from None
+        self._offers.pop(agent_id, None)
+        self._sent[agent_id] = {"pull": pull, "tree": offer["tree"]}
+        self._open()
+        self._system(a["room_id"], f"The work of {a['name']} up to commit {commit[:12]} is on GitHub, in pull request #{pull['number']} of {repo}: {pull['url']}")
+        return pull
+
+    async def connect_github(self):
+        """Human action: GitHub's own program signs them in, in their browser. Returns the code that they enter there; github_login() waits until they have."""
+        self._open()
+        if self._signing:
+            self._signing.cancel()
+        told = asyncio.get_running_loop().create_future()
+        self._signing = signing = self._background(github.sign_in(self.home, told))
+        await asyncio.wait([told, signing], return_when=asyncio.FIRST_COMPLETED)
+        if not told.done():
+            await self.github_login()
+        return {"code": told.result() if told.done() else None, "address": github.DEVICE}
+
+    async def github_login(self):
+        """Human action: wait until they have signed in. Returns their name there."""
+        self._open()
+        try:
+            if self._signing:
+                await asyncio.shield(self._signing)
+            return await github.who(self.home)
+        except (git.GitError, OSError) as e:
+            raise HubError(e) from None
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():  # nobody waits for the answer any more
+                raise
+            raise HubError("another code was asked for meanwhile") from None
 
     async def verify(self, room_id, ref=None, agent_id=None, shown=None, outside=False):
         """Have the hub run the room's commands on a commit. Returns {"run", "commit"} once that is on record.

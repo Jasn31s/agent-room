@@ -2,13 +2,14 @@
 // The Mac app: a window around the hub and its page (ARCHITECTURE §11). It has no way into the hub but the one a browser has, the
 // one-time address, which it reads from the hub's output as the human does in a terminal. It starts the hub with --live only in the run
 // that the human has asked for in the menu Real AIs.
-const { app, BrowserWindow, Menu, Notification, dialog } = require("electron");
+const { app, BrowserWindow, Menu, Notification, dialog, shell } = require("electron");
 const { execFileSync, spawn } = require("node:child_process");
 const path = require("node:path");
 const { AIS, connect } = require("./ais.js");
 
 const PYTHON = path.join(app.isPackaged ? process.resourcesPath : __dirname, "python", "bin", "python3");  // made by pack.sh
 const ADDRESS = /^ {2}(http:\/\/127\.0\.0\.1:\d+\/ui\/[\w-]+\/\?token=[\w-]+)\n/m;
+const GITHUB = /^https:\/\/github\.com\/(login\/device|[\w-][\w.-]*\/[\w.-]+\/pull\/\d+)$/;  // all that the page can open in the human's browser
 const SLOW = 25_000;  // milliseconds: more than one try of the hub's to stop every agent takes
 
 // restart() puts these there. `--live=claude,codex`: the real AIs are on, and the human has signed in to these. `--connect=claude-key`: they want to do that now.
@@ -113,6 +114,7 @@ function open(program) {
   });
   confine(win);
   win.webContents.setWindowOpenHandler(({ url }) => {  // what the page cannot do itself, but ask the human for. No window opens for this either
+    if (GITHUB.test(url)) shell.openExternal(url);
     real(url.replace("agent-room:", ""));
     if (url === "agent-room:folder") dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] }).then(({ filePaths: [folder] }) => {
       if (folder && !win.isDestroyed()) win.loadURL(win.webContents.getURL().replace(/#.*|$/, `#folder=${encodeURIComponent(folder)}`)).catch(() => {});

@@ -1452,6 +1452,7 @@ and one test that starts the real Claude Code and Codex, offline and with made-u
 | `unittest tests.developer` | the human's own files and terminals (§9), over the page's API and with the Developer look in a headless Chromium |
 | `unittest tests.persist` | a task that an agent is kept going on (§10.1), and the choice for it on the page |
 | `unittest tests.projects` | getting a public project from its address (§10.1), and the form that asks for it |
+| `unittest tests.github` | an agent's work as a pull request (§10.5), from the page to a git server made there. GitHub's program gh is simulated |
 | `unittest tests.message_box` | the model and the thinking level of an agent at work (§3.1, §3.2), ponytail and what turns took (§7, §8), and the page's message box |
 | `unittest tests.team` | several agents at once, their model and thinking level, a lead that adds agents (§8), and Turbo (§9) |
 | `unittest tests.fence` | the sandbox (§10.3) and an agent that works in it (§10.4). What needs macOS is skipped elsewhere; `mac-app.yml` runs it on GitHub's Macs |
@@ -1561,6 +1562,27 @@ own that it reports ends it. Whatever either asks the broker for is denied. It h
   ordinary one (§10.1). Turbo answers that request too.
 
 **What it does not hold:** what the agent wrote, once it is outside. The human merges it, runs it, or pushes it to where something runs it.
+
+### 10.5 An agent's work on GitHub
+
+Under the room's name stands what each agent has changed, and a button that makes a pull request of it (`agent_room/github.py`). All five operations are the human's:
+none is a room tool. They need the wall, and so a Mac.
+
+- **The login** is that of GitHub's own program, `gh`: the human's, or 2.108.0 in `programs/gh` in the home, which is installed only if it has the known SHA-256. `connect_github` runs
+  `gh auth login --web` without a terminal and hands the page the code that gh prints; the human enters it at `github.com/login/device`. gh keeps the
+  login in the keychain and gives it to git as a credential helper, for github.com alone. The hub never has it. Its scopes are gh's own (`repo`, `read:org`, `gist`).
+- **What an agent has changed** (`changes`) is counted behind the wall in its own folder, because its settings of git count there. That includes what is not committed, and
+  happens with a copy of the index, so nothing of the agent's moves. The page asks when a turn of its ends. The count starts where the agent's copy or branch left the project.
+- **`prepare_pull`** commits the rest, behind the wall, under the name that the human gives git, and sends nothing. It takes the commit out as a test run does (§10.1). Then git goes online in a new bare repository
+  that borrows the project's objects and has nothing else of it: no settings, hooks, branches, grafts or replacements. It fetches the default branch over https alone, and lists the commits and the files that
+  GitHub does not have there. The repository is the one in the project's `remote.origin.url`, read as data; only an address on github.com counts. An agent without a
+  sandbox could have written it, and so the page shows it, with who can read it there.
+- **`open_pull`** takes only what was shown last: the same repository, base and commit. It pushes that one commit to `room/<room>/<agent>`, never forced, so a branch that has moved on is left as it is. Then it opens the
+  pull request, unless one is open for that branch. If that fails after the push, it says what GitHub said, and the branch stays.
+- **Names** of files and commits are the agent's: the page spells out signs that cannot be seen (§9).
+- The Mac app opens two kinds of address in the human's browser, and no other: `github.com/login/device`, and a pull request's.
+
+It does not look for secrets in what goes out; GitHub refuses the ones that it knows. It does not merge, close or comment, and it makes no repository.
 
 ## 11. Running on the Mac
 

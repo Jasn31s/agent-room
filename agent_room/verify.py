@@ -320,6 +320,15 @@ async def head(home, project, branch):
     return await _commit(_view(home, project), _checked_out(_git_dirs(project)[1] / "worktrees" / _entry(branch)))
 
 
+async def base(home, project, branch):
+    """The commit from which an agent's worktree and the project's own checkout went apart."""
+    view, own = _view(home, project), await commit(home, project, "HEAD")
+    theirs = await head(home, project, branch)
+    if since := own and theirs and _sha(await _git(f"--git-dir={view}", "merge-base", own, theirs, cwd=view, check=False)):
+        return since
+    raise GitError("this agent's work and your project have no common history")
+
+
 async def clone(home, address, into):
     """Get a public project from GitHub, GitLab or the like, with all of its history. Returns its new folder, <into>/<host>+<owner>+<project>: none lies in
     another one, which could have brought a link in its place.

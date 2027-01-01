@@ -96,6 +96,10 @@ uv run --locked --group ui python -m unittest -v tests.message_box
 ```
 
 ```bash
+uv run --locked --group ui python -m unittest -v tests.github
+```
+
+```bash
 uv run --locked python -m tests.superseded
 ```
 
@@ -132,7 +136,7 @@ kept exactly as they were written. The third, fifth and seventh cover what the t
 changed beyond those. The eighth covers F1 of the functional verification ([M1_FOLLOWUP.md](notes/M1_FOLLOWUP.md)). The
 four M2 suites cover the live-connection gate, the CLI process and JSON-RPC client, each adapter
 against its simulated CLI, and the hub end to end with simulated Claude and Codex ([M2_IMPLEMENTATION.md](notes/M2_IMPLEMENTATION.md)).
-`tests.m3_ui`, `tests.m4_ui`, `tests.m5_live`, `tests.mac_app`, `tests.developer`, `tests.persist`, `tests.projects`, `tests.team` and `tests.message_box` drive the page in a headless Chromium. They and `tests.mac_app_packed` are the only suites that need the `ui` group, and
+`tests.m3_ui`, `tests.m4_ui`, `tests.m5_live`, `tests.mac_app`, `tests.developer`, `tests.persist`, `tests.projects`, `tests.github`, `tests.team` and `tests.message_box` drive the page in a headless Chromium. They and `tests.mac_app_packed` are the only suites that need the `ui` group, and
 Playwright's browser once: `uv run --locked --group ui playwright install chromium`.
 `tests.m4_verify` and `tests.m4_ui` need `git`, and use only repositories that they make in temporary folders.
 

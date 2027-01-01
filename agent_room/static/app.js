@@ -64,6 +64,11 @@ function icon(name) {
   return el;
 }
 
+function copy(text) {
+  document.addEventListener("copy", (event) => { event.clipboardData.setData("text/plain", text); event.preventDefault(); }, { once: true });
+  document.execCommand("copy");  // the Mac app gives the page no permission for the clipboard, and this needs none
+}
+
 function alertLine() {
   const el = h("p", { className: "error" });
   el.setAttribute("role", "alert");
@@ -264,6 +269,7 @@ function render(next) {
   renderCards(state.requests.filter((r) => r.waiting));
   renderRooms();
   renderAgents();
+  renderWork();
   renderForms();
   renderTests();
   renderMessages();
@@ -594,6 +600,128 @@ onhashchange = () => {
   if (!location.hash.startsWith("#folder=")) return;
   $("new-room").querySelector("[name=project_path]").value = decodeURIComponent(location.hash.slice(8));
   history.replaceState(null, "", `#${room}`);
+};
+
+// ---- an agent's work on GitHub
+
+const work = new Map();  // agent id -> what it has changed, and after which of its messages the hub looked
+const lines = ({ added, removed }) => [h("span", { className: "plus" }, `+${added}`), " ", h("span", { className: "minus" }, `\u2212${removed}`)];
+
+function renderWork() {
+  for (const a of state.agents) {
+    if (!state.sandbox || !a.branch) continue;
+    const after = a.state === "running" ? "its turn" : state.messages.findLast((m) => m.sender === a.name)?.id ?? 0, known = work.get(a.id);
+    if (known?.after === after) continue;
+    work.set(a.id, { ...known, after });
+    if (after !== "its turn") lookAt(a.id, after);
+  }
+  const out = state.agents.filter((a) => work.get(a.id)?.count);
+  $("work").hidden = !out.length;
+  sync($("outgoing"), out, makeWork, (el, a) => {
+    const { pull, new: more, ...now } = work.get(a.id);
+    if (el.was === (el.was = JSON.stringify([now, pull, more]))) return;
+    el.querySelector(".lines").replaceChildren(...lines(now));
+    el.querySelector(".lines").title = plural(now.count, "file");
+    el.querySelector("button").hidden = pull && !more;
+    put(el.querySelector("button span"), pull ? "Commit & push" : "Commit, push & PR");
+    const link = el.querySelector("a");
+    link.hidden = !pull;
+    if (pull) Object.assign(link, { href: pull.url, textContent: `#${pull.number}`, ariaLabel: `Pull request ${pull.number} on GitHub` });
+  });
+}
+
+async function lookAt(id, after) {
+  const answer = await act("changes", { agent_id: id }, h("p"));  // without the sandbox there is nothing to show
+  if (!answer || work.get(id)?.after !== after) return;
+  work.set(id, { ...answer.result, after });
+  renderWork();
+}
+
+function makeWork(a) {
+  const who = h("b", { className: "who" }, a.name);
+  who.dataset.seat = color(a.seat);
+  return h("li", {}, who, h("span", { className: "lines" }), h("a", { target: "_blank", rel: "noopener" }),
+    h("button", { type: "button", className: "line", onclick: () => prepare(a) }, icon("branch"), h("span")));
+}
+
+// The dialog: at most one step of it is in view. `whose` is the agent whose work it is about, or null for the login alone.
+const pull = $("pull"), pullForm = $("pull-form"), pullError = pull.querySelector(".error");
+let whose = null, bundle = null, mine = null;  // the last: what the open dialog waits for
+
+function step(name, news = "") {
+  for (const id of ["sign-in", "pull-form", "pull-link"]) $(id).hidden = id !== name;
+  put($("pull-news"), news);
+}
+
+async function prepare(a) {
+  whose = a;
+  mine?.abort();
+  const now = mine = new AbortController();
+  step("", a ? `Looking at what ${a.name} has changed\u2026` : "Asking GitHub\u2026");
+  put($("pull-title"), a ? `${a.name}'s work on GitHub` : "GitHub");
+  if (!pull.open) pull.showModal();
+  const answer = await act(a ? "prepare_pull" : "github_login", a ? { agent_id: a.id } : {}, pullError, now.signal);
+  if (mine !== now) return;
+  if (!answer) return step("");
+  if (!a && answer.result) return step("", `Connected as ${answer.result}.`);
+  if (!answer.result?.repo) {
+    $("code-is").hidden = $("enter-code").hidden = true;
+    $("get-code").hidden = false;
+    return step("sign-in");
+  }
+  bundle = answer.result;
+  const all = bundle.commits.map((c) => c.slice(c.indexOf(" ") + 1).replace(HIDDEN, "")), own = all.filter((w) => !w.startsWith("Work of ")), words = own.length ? own : all;
+  const old = bundle.pull;
+  step("pull-form");
+  $("pull-where").replaceChildren("To ", h("b", {}, bundle.repo), bundle.private ? ", which is private: " : ", which is public, so anyone can read it: ", h("code", {}, bundle.branch), " into ", h("code", {}, bundle.base), ".",
+    old ? ` This goes into pull request #${old.number}, which is open already.` : "");
+  $("pull-words").hidden = Boolean(old);
+  pullForm.elements.title.value = old ? "More" : words[0].slice(0, 250);
+  pullForm.elements.text.value = words.length > 1 ? words.toReversed().map((w) => `- ${w}`).join("\n") : "";
+  $("pull-count").replaceChildren(plural(bundle.count, "file"), " ", ...lines(bundle));
+  $("pull-files").replaceChildren(...bundle.files.map(([name, added, removed]) => h("li", {}, h("span", {}, visible(name)), h("span", { className: "lines" }, ...added === null ? ["not text"] : lines({ added, removed })))),
+    ...bundle.count > bundle.files.length ? [h("li", {}, `and ${bundle.count - bundle.files.length} more, which you can only see on GitHub`)] : []);
+  put($("pull-commits-count"), plural(bundle.commits.length + bundle.more, "commit"));
+  $("pull-commits").replaceChildren(...bundle.commits.map((c) => h("li", {}, visible(c))));
+  const go = pullForm.querySelector(".solid");
+  put(go, old ? "Push" : "Push and open pull request");
+  go.disabled = old?.commit === bundle.commit;
+  if (go.disabled) done(old, "GitHub has all of it already: pull");
+}
+
+function done({ number, url }, before = "Pull") {
+  step("pull-link", `${before} request #${number} is open.`);
+  const show = pull.querySelector("#pull-link button");
+  show.onclick = () => open(url, "_blank", "noopener");
+  show.focus();
+}
+
+pullForm.onsubmit = async (event) => {
+  event.preventDefault();
+  const a = whose, now = mine, { title, text } = pullForm.elements;
+  step("", "Pushing\u2026");
+  const answer = await act("open_pull", { agent_id: a.id, repo: bundle.repo, base: bundle.base, commit: bundle.commit, title: title.value, text: text.value }, pullError);
+  lookAt(a.id, work.get(a.id)?.after);
+  if (mine !== now) return;
+  if (answer) done(answer.result);
+  else step("pull-form");
+};
+pull.addEventListener("close", () => { mine?.abort(); mine = null; });
+$("open-github").onclick = () => prepare(null);
+
+$("get-code").onclick = async () => {
+  const now = mine;
+  step("", "Asking GitHub for a code\u2026");
+  const answer = await act("connect_github", {}, pullError);
+  if (mine !== now) return;
+  step("sign-in");
+  if (!answer) return;
+  put($("github-code"), answer.result.code);
+  $("enter-code").onclick = () => { copy(answer.result.code); open(answer.result.address, "_blank", "noopener"); };
+  $("get-code").hidden = true;
+  $("code-is").hidden = $("enter-code").hidden = false;
+  const login = await act("github_login", {}, pullError, now.signal);
+  if (mine === now) login ? prepare(whose) : step("sign-in");
 };
 
 // ---- tests: what Agent Room runs itself, on a commit
@@ -1138,8 +1266,7 @@ for (const el of document.querySelectorAll("[data-tail]")) el.onclick = async ({
 };
 $("tail-copy").onclick = () => {
   const text = [`Ponytail ${here().ponytail}, room ${here().name}`, ...tail().map(([name, value, more]) => `${name}: ${value}${more && ` (${more})`}`)].join("\n");
-  document.addEventListener("copy", (event) => { event.clipboardData.setData("text/plain", text); event.preventDefault(); }, { once: true });
-  document.execCommand("copy");  // the Mac app gives the page no permission for the clipboard, and this needs none
+  copy(text);
   put($("tail-copy"), "Copied");
   setTimeout(() => put($("tail-copy"), "Copy"), 1500);
 };

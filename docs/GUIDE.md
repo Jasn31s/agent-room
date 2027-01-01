@@ -6,6 +6,7 @@
 - [What an agent can do on its own](#what-an-agent-can-do-on-its-own)
 - [Turbo in the sandbox](#turbo-in-the-sandbox)
 - [A project from GitHub](#a-project-from-github)
+- [An agent's work as a pull request](#an-agents-work-as-a-pull-request)
 - [Until it's done](#until-its-done)
 - [Your skills](#your-skills)
 - [The real Claude Code and Codex](#the-real-claude-code-and-codex)
@@ -117,8 +118,20 @@ In New room you can choose a folder, or paste the address of a public project on
 it, with all of its history, and puts it into `Agent-Room` in your home folder, as `github.com+owner+project`. If you press Cancel meanwhile, it comes
 all the same, and no room is made. Agent Room uses no login for that, and none of your git settings: large files that are kept with Git LFS stay
 small placeholders until you run `git lfs pull` in that folder. A private project you can get with [GitHub Desktop](https://desktop.github.com),
-and then choose its folder. Agent Room sends nothing to GitHub yet: you do, with GitHub Desktop or in the terminal
-of the Developer look.
+and then choose its folder.
+
+## An agent's work as a pull request
+
+On a Mac, in a project that is on GitHub, a line under the room's name says what each agent has changed, such as `+71 −2`. "Commit, push & PR" beside it
+commits what the agent has not committed yet and shows you where it would go, whether everybody can read it there, and every file and commit.
+Nothing leaves your Mac until you press "Push and open pull request". Later work of the same agent goes into the same pull request while that is open.
+
+The first time, you connect GitHub: you enter a code on github.com. GitHub's own program, [gh](https://cli.github.com), signs you in and keeps the login in
+your keychain. Agent Room gets it if you don't have it. With that login gh can read and change all of your repositories. Agent Room uses it only when you press one of these buttons, and no agent
+in the sandbox can reach it. An agent outside the sandbox works with your rights, so it asks you before it uses gh.
+
+Look at the files first if what they do matters: on GitHub, a pull request can start the project's own checks. With the login from here GitHub refuses changes to `.github/workflows`: push those yourself.
+Agent Room merges nothing, and it doesn't make a new repository: put a new project on GitHub with GitHub Desktop first.
 
 ## Until it's done
 
