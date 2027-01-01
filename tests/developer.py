@@ -961,6 +961,7 @@ class Page(Repository, UiCase):
         await page.keyboard.press("Control+`")
         await self.press(page, "Open a terminal")
         await self.printed("^> *$")
+        await expect(page.locator(".xterm-helper-textarea")).to_be_focused()  # it prints a moment before it has the keyboard
         await page.keyboard.press("Control+`")  # no file is open: the only way out leads to the chat
         await expect(page.get_by_label("Message", exact=True)).to_be_focused()
         await self.file("a.txt", None)
