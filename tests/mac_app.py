@@ -324,16 +324,17 @@ class Window(unittest.IsolatedAsyncioTestCase):
         await expect(page.locator(".cm-content")).to_be_focused()
         await page.get_by_role("button", name="Open a terminal").click()
         await expect(page.locator(".xterm-helper-textarea")).to_be_focused()
-        all_four = "cut copy paste selectall"
-        for n, (where, wanted) in enumerate(((".cm-content", all_four), (".xterm-screen", all_four), ("#text", all_four), ("#tree button >> nth=0", None), ("#here", "copy")), 2):
-            if wanted == "copy":
-                await page.evaluate("getSelection().selectAllChildren(document.querySelector('#here'))")
+        all_four, menus = ["cut copy paste selectall"], lambda: [line.lower() for line in said.read_text().splitlines()[1:]]
+        for where, wanted in (".cm-content", [all_four]), (".xterm-screen", [all_four]), ("#text", [all_four]), ("#here", [["copy"]]), ("#tree button >> nth=0", [[], ["copy"]]):
             if where == "#text" and await page.locator("#views").is_visible():  # a small screen has room for the chat or the code
                 await page.locator("#views").get_by_text("Chat").click()
-            await page.locator(where).click(button="right")
-            if wanted:
-                await until(lambda n=n: len(said.read_text().splitlines()) == n - (where == "#here"))
-                self.assertEqual(said.read_text().splitlines()[-1].lower(), wanted)
+            if where == "#here":
+                await page.evaluate("getSelection().selectAllChildren(document.querySelector('#here'))")
+            had = len(menus())
+            await page.locator(where).click(button="right", position={"x": 12, "y": 8})
+            with suppress(AssertionError):  # the next line says more
+                await until(lambda: len(menus()) > had, 10 if [] not in wanted else 0.5)
+            self.assertIn(menus()[had:], wanted, where)  # the last one is a button: a Mac takes the word under the mouse for the selection
 
     async def test_the_demo_ends_alone_and_holds_up_no_other_end(self):
         """In the place of a question is a box that nobody answers for six seconds. SIGUSR2 is the click in the menu."""
