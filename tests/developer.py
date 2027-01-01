@@ -807,7 +807,7 @@ class Page(Repository, UiCase):
         await expect(page.locator("#tree")).to_contain_text("a.txt")
         side, names = await page.evaluate("[document.querySelector('#side'), ...document.querySelectorAll('#looks button')].map((el) => [el.offsetWidth - el.clientWidth, el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth]).reduce((all, one, n) => { all[Number(n > 0)].push(one); return all; }, [[], []])")
         self.assertGreater(side[0][0], 5)  # the bar is there
-        self.assertEqual(names, [[0, 0, 0]] * 3)
+        self.assertEqual(names, [[0, 0, 0]] * 4)
 
     async def test_what_is_not_saved_is_not_lost_without_a_question(self):
         page = self.page

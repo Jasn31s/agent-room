@@ -505,7 +505,7 @@ def envelope(row) -> str:
             f'at="{row["created_at"]}">\n{body}\n</room-message>')
 
 
-LOOKS = ("default", "developer", "vibe")  # static/looks has a file for each
+LOOKS = ("default", "developer", "vibe", "clean")  # static/looks has a file for each
 
 
 class Hub:

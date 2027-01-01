@@ -150,7 +150,7 @@ not pass.
 `tests.mac_app_packed` tries the finished `.dmg`. It needs the `ui` group too, and a Mac that is nobody's, because it replaces the installed app: its
 first lines have the command.
 
-The page tests run with the Default look. `LOOK=vibe` or `LOOK=developer` before the command runs them with another one, except the test of the Default look's own sizes.
+The page tests run with the Default look. `LOOK=vibe`, `LOOK=developer` or `LOOK=clean` before the command runs them with another one, except the test of the Default look's own sizes.
 
 `tests.m5_fixes` has a test for each row of [M5_FIXES_PLAN.md](notes/M5_FIXES_PLAN.md). `tests.m5_live` tests `doctor` and `--live`, with simulated programs in the
 place of the real ones.

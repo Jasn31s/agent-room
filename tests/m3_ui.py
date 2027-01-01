@@ -40,8 +40,8 @@ CAN = {"read-only": ("Read only", "Can't edit files, but a command you allow can
 # What markup in agent text would leave in the page. Its own icons are left out only if they are, to the letter, what the page writes.
 FOREIGN = """root => [...root.querySelectorAll('script, img, a, style, svg')].filter(e => !/^<svg class="icon" aria-hidden="true"><use href="#i-[a-z]+"><\\/use><\\/svg>$/
     .test(e.outerHTML)).map(e => e.outerHTML)"""
-LOOK = os.environ.get("LOOK", "default")  # LOOK=vibe or LOOK=developer runs these tests with that one
-CREW = {"vibe": "vibe-crew.webp"}.get(LOOK, "default.webp")  # the picture with the characters
+LOOK = os.environ.get("LOOK", "default")  # LOOK=vibe, LOOK=developer or LOOK=clean runs these tests with that one
+CREW = {"vibe": "vibe-crew.webp", "clean": None}.get(LOOK, "default.webp")  # the picture with the characters. Clean has none
 ON_TURN = re.compile("^(Working|Needs you)$")  # what an agent whose turn is running is shown as
 
 
@@ -1552,7 +1552,7 @@ class Redesign(UiCase):
             await self.seen(card, "Allowed by you")
             await self.start_over()
         chrome = await self.page.context.new_cdp_session(self.page)
-        for (width, height), where in ((SIZES[1], "above it"), (({"default": 1920, "vibe": 2000, "developer": 1200}[LOOK], 1080), "beside it")):  # where the eye goes, zoomed in with two fingers. The width leaves the card's edge in view
+        for (width, height), where in ((SIZES[1], "above it"), (({"default": 1920, "vibe": 2000, "developer": 1200, "clean": 1920}[LOOK], 1080), "beside it")):  # where the eye goes, zoomed in with two fingers. The width leaves the card's edge in view
             with self.subTest("zoomed in", eye=where):
                 await self.page.set_viewport_size({"width": width, "height": height})
                 _, rid, card = await self.request(agent_id, command="make")
@@ -2762,9 +2762,11 @@ class Redesign(UiCase):
         await self.seen(card, "Allowed by you")
 
     async def face(self, locator):
-        """Which of the nine characters is the first in this place, and which of its four pictures it shows."""
-        return await locator.locator(".face").first.evaluate("""e => { const s = getComputedStyle(e), [x, y] = s.backgroundPosition.split(' ').map(parseFloat);
-            return [s.backgroundImage.match(/[^/]+(?="\\))/)?.[0], Math.round(x / 12.5), Math.round(y * 3 / 100)] }""")
+        """Which of the nine characters is the first in this place, and which of its four pictures it shows. Without pictures: which of nine colors, and of four marks."""
+        return await locator.locator(".face").first.evaluate("""e => { const s = getComputedStyle(e), [x, y] = s.backgroundPosition.split(' ').map(parseFloat), picture = s.backgroundImage.match(/[^/]+(?="\\))/)?.[0];
+            if (picture) return [picture, Math.round(x / 12.5), Math.round(y * 3 / 100)];
+            const like = (name, values, drawn) => values.findIndex((value) => { const other = e.cloneNode(); other.dataset[name] = value; e.after(other); const same = drawn(other) === drawn(e); other.remove(); return same });
+            return [null, like("seat", [...Array(9).keys()], (el) => getComputedStyle(el).backgroundColor), like("mood", ["idle", "work", "wait", "off"], (el) => { const { content, height } = getComputedStyle(el, "::before"); return content + height })] }""")
 
     async def test_r5_a_character_is_the_agent_and_its_state(self):
         await self.page.emulate_media(reduced_motion="reduce")
@@ -2862,7 +2864,7 @@ class Redesign(UiCase):
             await self.page.emulate_media(color_scheme=scheme)
             seen.append(await self.style(self.page.locator("body"), "backgroundColor", "backgroundImage", "color") + await self.style(self.page.locator("aside"), "backgroundImage"))
         self.assertEqual(seen[0], seen[1])
-        self.assertIn({"default": "/looks/default.svg", "vibe": "/looks/vibe.webp", "developer": "none"}[LOOK], seen[0][1])
+        self.assertIn({"default": "/looks/default.svg", "vibe": "/looks/vibe.webp", "developer": "none", "clean": "none"}[LOOK], seen[0][1])
 
     async def test_r7_other_rooms_say_how_they_are(self):
         rooms = self.page.get_by_role("navigation", name="Rooms")
@@ -3364,7 +3366,7 @@ class Redesign(UiCase):
                          f"frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'; img-src {self.ui}looks/")
         self.assertNotRegex(await answer.text(), r"(?i)\sstyle=|<style|<script(?! src=\"app\.js\")|https?://|\son\w+=")
         loaded = {url.removeprefix(self.ui).split("?")[0] for url in self.asked}
-        look = {"looks/developer.css": "text/css", "looks/vibe.css": "text/css", "looks/vibe.webp": "image/webp", "looks/vibe-crew.webp": "image/webp",
+        look = {"looks/developer.css": "text/css", "looks/clean.css": "text/css", "looks/vibe.css": "text/css", "looks/vibe.webp": "image/webp", "looks/vibe-crew.webp": "image/webp",
                 "looks/default.css": "text/css", "looks/default.svg": "image/svg+xml", "looks/default-soft.webp": "image/webp", "looks/default.webp": "image/webp"}
         panes = {"developer.js", "vendor/xterm.mjs", "vendor/xterm.css"} if LOOK == "developer" else set()  # they come a little later
         self.assertLessEqual(loaded, {"", "app.js", "app.css", "api/state", "api/changes", *look, *panes})
@@ -3378,7 +3380,7 @@ class Redesign(UiCase):
 class Looks(UiCase):
     async def test_a_look_is_there_in_every_tab_at_once_and_stays(self):
         other, home = await self.sign_in(), Path(self.dir)
-        for name, file in (("Vibe coder", "vibe"), ("Developer", "developer"), ("Default", "default"), ("Vibe coder", "vibe")):
+        for name, file in (("Vibe coder", "vibe"), ("Developer", "developer"), ("Clean", "clean"), ("Default", "default"), ("Vibe coder", "vibe")):
             await self.press(self.page.get_by_role("group", name="Look"), name)
             for page in (self.page, other):
                 await expect(page.locator("#look")).to_have_attribute("href", f"looks/{file}.css")

@@ -1,7 +1,7 @@
 # Guide
 
 - [Install the app](#install-the-app)
-- [The three looks](#the-three-looks)
+- [The four looks](#the-four-looks)
 - [Add agents](#add-agents)
 - [What an agent can do on its own](#what-an-agent-can-do-on-its-own)
 - [Turbo in the sandbox](#turbo-in-the-sandbox)
@@ -37,9 +37,9 @@ For projects with git it needs Apple's git. If your Mac has none yet, enter `xco
 The window that opens can't start an agent yet, whatever its page says about accounts, because the real programs are off. To see it at
 work with simulated ones, choose Open Demo Room in the File menu.
 
-## The three looks
+## The four looks
 
-At the foot of the sidebar you choose one of three looks: Default, Developer, or Vibe coder. Developer also has your project's files, an editor
+At the foot of the sidebar you choose one of four looks: Default, Developer, Vibe coder, or Clean. Developer also has your project's files, an editor
 and terminals: they are yours, no agent can use them, and nobody asks before a command that you type there runs. If a file changes on disk while
 you edit it, the page asks which one to keep. ⌘ S saves the file in view, ⌘ W closes it, and Shift ⌘ W closes the window. In a window narrower than 1200 pixels, Chat and Code at the top right switch between the two, and below
 832 pixels there is only the chat.
