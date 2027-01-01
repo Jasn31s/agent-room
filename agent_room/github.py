@@ -3,8 +3,8 @@
 The login is GitHub's own program's, gh: it signs in, keeps the login, and gives it to git. Nothing of it comes through here.
 
 Agents write the commits, the names of the files and, in some projects, git's settings. So their uncommitted work is committed behind the wall, and
-git goes online in a repository that is made here for that one time: it has the project's objects, and nothing else of it. What is pushed is a commit
-that the human has just seen, to a repository and a branch that they have seen with it.
+git goes online in a repository that is made here for that one time: the commit and its history are copied into it, and nothing else of the project.
+What is pushed is a commit that the human has just seen, to a repository and a branch that they have seen with it.
 """
 import asyncio
 import hashlib
@@ -33,11 +33,11 @@ PLACE = re.compile(r"(?:https://(?:[^/@\s]*@)?(?:www\.)?github\.com/|(?:ssh://)?
 NAME = re.compile(r"[\w-][\w.-]*/[\w.-]+", re.A)
 ASK, MOVE, SIGN_IN = 30, 300, 900  # seconds: for an answer, for commits on their way, and for the human in their browser
 SHOWN = 300  # files, and commits, that the human can look at here
-# Whatever a project says, git reads what is in a commit and not what stands beside it about it. And it fetches nothing by itself.
-PLAIN = ("-c", "core.commitGraph=false", "-c", "core.alternateRefsCommand=true", "-c", "submodule.recurse=false", "-c", "push.recurseSubmodules=no")
+CHECKS = ".github/workflows/"  # what lies there GitHub runs, with the repository's secrets, as soon as it is pushed
 NUMBERS = "--numstat -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=dirty"
-# Behind the wall, in the agent's own folder. What it has not committed counts too, and its own index stays as it is.
-LOOK = f'''cp "$(git rev-parse --git-path index)" "$TMPDIR/index" && export GIT_INDEX_FILE="$TMPDIR/index" && git add -A &&
+# Behind the wall, in the agent's own folder. What it has not committed counts too. Its index and its objects stay as they are.
+LOOK = f'''objects="$(git rev-parse --path-format=absolute --git-path objects)" && cp "$(git rev-parse --git-path index)" "$TMPDIR/index" && mkdir "$TMPDIR/objects" &&
+export GIT_INDEX_FILE="$TMPDIR/index" GIT_OBJECT_DIRECTORY="$TMPDIR/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" && git add -A &&
 git write-tree && git diff --cached {NUMBERS} "$BASE"'''
 COMMIT = '''git add -A && { git diff --cached --quiet || git -c core.hooksPath=/dev/null -c commit.gpgSign=false commit --quiet --no-verify -m "$MESSAGE"; }'''
 
@@ -45,44 +45,44 @@ COMMIT = '''git add -A && { git diff --cached --quiet || git -c core.hooksPath=/
 # ---- what an agent has changed ----------------------------------------------------------------
 
 def _changed(said):
-    """What git's numbers say: the files, and how many lines came and went."""
+    """What git's numbers say: the files, and how many lines came and went. Those that GitHub runs come first, so that none of them is cut off."""
     files = []
     for line in said.decode(errors="replace").split("\0")[:-1]:
         added, removed, name = line.split("\t", 2)
         files.append([name, *(None if n == "-" else int(n) for n in (added, removed))])  # None: it is no text
+    files.sort(key=lambda f: not f[0].startswith(CHECKS))
     return {"files": files[:SHOWN], "count": len(files), "added": sum(f[1] or 0 for f in files), "removed": sum(f[2] or 0 for f in files)}
 
 
-async def _behind_the_wall(home, project, folder, line, **env):
-    """One line of ours in an agent's folder. Its own settings of git count there, and reach no further. Returns what it printed."""
-    shared = git._git_dirs(project)[1]
+async def _behind_the_wall(home, folder, line, write=(), read=(), **env):
+    """One line of ours in an agent's folder. Its own settings of git count there, and can change no more than `write`. Returns what it printed."""
     async with _folder(home) as new:
         tmp = Path(os.path.realpath(new)) / "tmp"
         tmp.mkdir()
-        # A worktree keeps its index and its commits in the project's .git, which its agent can write to anyway. A copy has a .git of its own
-        write = (folder, tmp, *(() if (Path(folder) / ".git").is_dir() else (shared,)))
         env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8", "HOME": str(tmp), "TMPDIR": str(tmp), **env}
         with (new / "out").open("w+b") as out:
-            code, tail = await git.walled(line, env, folder, git.WRITE, (), write, new / "rules", home, (), out)
+            code, tail = await git.walled(line, env, folder, git.WRITE, (), (tmp, *write), new / "rules", home, (folder, *read), out)
             if code != 0:
                 raise GitError(f"git could not read the agent's folder: {scrub(tail.kept.decode(errors='replace')).strip()[-200:] or 'it took too long'}")
             out.seek(0)
             return out.read()
 
 
-async def changes(home, project, folder, base):
-    """What is different in an agent's folder from the commit `base`, and a name for just this state of it."""
-    tree, _, numbers = (await _behind_the_wall(home, project, folder, LOOK, BASE=base)).partition(b"\n")
+async def changes(home, folder, base, project=None):
+    """What is different in an agent's folder from the commit `base`, and a name for just this state of it. `project`: the folder is a worktree of that
+    one, so git needs to read its .git. What is no worktree has no business there. The hub knows which it is; the folder is what the agent made of it."""
+    tree, _, numbers = (await _behind_the_wall(home, folder, LOOK, read=(git._git_dirs(project)[1],) if project else (), BASE=base)).partition(b"\n")
     return {"tree": tree.decode(errors="replace"), **_changed(numbers)}
 
 
-async def commit_all(home, project, folder, name):
-    """Commit what an agent has not committed, as the human who wants it out."""
+async def commit_all(home, folder, name):
+    """Commit what an agent has not committed in its copy, as the human who wants it out. Not in a worktree: its commits are in the project's .git,
+    where the agent can write only with the human's leave, and its settings of git would run there."""
     who = {}
     for what, usual in (("name", name), ("email", f"{name}@localhost")):
         said = await git._git("config", "--global", "--get", f"user.{what}", cwd=home, check=False) or usual
         who |= {f"GIT_{role}_{what.upper()}": said for role in ("AUTHOR", "COMMITTER")}
-    await _behind_the_wall(home, project, folder, COMMIT, MESSAGE=f"Work of {name}", **who)
+    await _behind_the_wall(home, folder, COMMIT, write=(folder,), MESSAGE=f"Work of {name}", **who)
 
 
 # ---- gh -------------------------------------------------------------------------------------
@@ -178,8 +178,12 @@ async def sign_in(home, told):
                     if not told.done() and (code := CODE.search((new / "said").read_text(errors="replace"))):
                         told.set_result(code[0])
                     await asyncio.wait([running], timeout=0.2)
+                said = scrub((new / "said").read_text(errors="replace")).strip()
+                if "in plain text" in said:  # in a file, where an agent outside the sandbox could read it
+                    await _run([_gh(home), "auth", "logout", "--hostname", "github.com"], new)
+                    raise GitError("your keychain did not take GitHub's login, so it was not kept. Unlock the keychain, then try again")
                 if running.result()[0] != 0:
-                    why = scrub((new / "said").read_text(errors="replace")).strip().splitlines()[-1:]
+                    why = said.splitlines()[-1:]
                     raise GitError(f"GitHub was not connected: {why[0][:200] if why and not CODE.search(why[0]) else 'the code was not entered in time. Try again'}")
             finally:
                 running.cancel()
@@ -200,17 +204,18 @@ async def place(home, project):
 
 
 @asynccontextmanager
-async def _repository(home, project):
-    """A repository for one trip: it has the project's objects, and nothing else of it. Yields what runs git there."""
+async def _repository(home, project, sha):
+    """A repository for one trip, with this commit and its history. Yields what runs git there. Copied and not borrowed, as in verify.run():
+    else an agent could swap an object between what the human sees and what is pushed."""
     git._has_history(project)
     view = git._view(home, project)
     async with _folder(home) as new:
         await git._git("init", "--quiet", "--bare", "--template=", "it", cwd=new)
-        (new / "it/objects/info/alternates").write_text(f"{view}/objects\n")
+        await git._git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(view), sha, cwd=new / "it", limit=MOVE)
         online = (*git.ONLINE, "-c", f"credential.{SITE}.helper=!{shlex.quote(_gh(home) or 'gh')} auth git-credential")
 
         async def run(*args, check=True):
-            code, said, why = await _run([*git.GIT, *PLAIN, *online, *args], new / "it", MOVE)
+            code, said, why = await _run([*git.GIT, *online, *args], new / "it", MOVE)
             if code is None:
                 raise GitError("it took too long. Is this computer online?")
             if code and check:
@@ -227,16 +232,20 @@ async def look(home, project, slug, branch, sha):
         raise GitError(f"GitHub shows you no repository {slug}. Is it yours, and are you signed in to the right account?")
     if about.pop("archived") or not about.pop("push"):
         raise GitError(f"you cannot push to {about['repo']}. Ask its owner for the right to write there")
-    async with _repository(home, project) as run:
+    async with _repository(home, project, sha) as run:
         await run("fetch", "--quiet", "--no-tags", "--no-auto-gc", f"--negotiation-tip={sha}", f"{SITE}/{about['repo']}.git", f"refs/heads/{about['base']}:refs/heads/base")
         since = await run("merge-base", "refs/heads/base", sha, check=False)
         if since is None:
             raise GitError(f"this work and {about['base']} on GitHub have no common history")
         commits = (await run("log", "-z", "--format=%h %s", f"refs/heads/base..{sha}")).decode(errors="replace").split("\0")[:-1]
+        past = await run("log", "-c", "--format=", "--name-only", "-z", "--no-renames", f"refs/heads/base..{sha}")
         changed = _changed(await run("diff", *NUMBERS.split(), since.decode().strip(), sha))
+        now = await run("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", since.decode().strip(), sha)
+        gone = sorted({*past.split(b"\0")} - {*now.split(b"\0")} - {b""})
         tree = (await run("rev-parse", f"{sha}^{{tree}}")).decode().strip()
     pulls = await _api(home, f"repos/{about['repo']}/pulls?state=open&head={about['repo'].split('/')[0]}:{branch}", "[.[]|{number,url:.html_url,commit:.head.sha}]|tojson")
     return {**about, "branch": branch, "commit": sha, "tree": tree, "commits": commits[:SHOWN], "more": max(len(commits) - SHOWN, 0), **changed,
+            "checks": sum(name.startswith(CHECKS.encode()) for name in now.split(b"\0")), "gone": [name.decode(errors="replace") for name in gone[:SHOWN]], "gone_count": len(gone),
             "pull": next((_pull(about["repo"], p) for p in pulls or []), None)}
 
 
@@ -249,7 +258,7 @@ def _pull(repo, pull):
 async def send(home, project, offer, title, text):
     """Push the commit that look() has shown, and open its pull request if there is none. Returns that."""
     repo = offer["repo"]
-    async with _repository(home, project) as run:
+    async with _repository(home, project, offer["commit"]) as run:
         await run("push", "--quiet", "--no-verify", f"{SITE}/{repo}.git", f"{offer['commit']}:refs/heads/{offer['branch']}")
     if offer["pull"]:
         return offer["pull"]

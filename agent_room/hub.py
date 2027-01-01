@@ -1895,15 +1895,15 @@ class Hub:
         """Human action: what an agent has changed by now, committed or not, and the pull request that already has all of it."""
         a, project, base = await self._outgoing(agent_id)
         try:
-            found = await github.changes(self.home, project, a["worktree_path"], base)
+            found = await github.changes(self.home, a["worktree_path"], base, None if self._boxed(a) else project)
         except (git.GitError, OSError) as e:
             raise HubError(e) from None
         sent = self._sent.get(agent_id, {})
         return {**found, "pull": sent.get("pull"), "new": found["tree"] != sent.get("tree")}
 
     async def prepare_pull(self, agent_id):
-        """Human action: commit what an agent has not, and say what a pull request of its work would hold. Nothing goes out. Without "repo" in the answer,
-        the human has to connect GitHub first."""
+        """Human action: commit what an agent in the sandbox has not, and say what a pull request of its work would hold. Nothing goes out. Without "repo" in the answer,
+        the human has to connect GitHub first. "open": there is more that an agent outside the sandbox has not committed."""
         a, project, base = await self._outgoing(agent_id)
         if a["state"] == "running":
             raise HubError(f"{a['name']} is still at work. Wait until it is done, or interrupt it")
@@ -1911,13 +1911,13 @@ class Hub:
             place = await github.place(self.home, project)
             if not await github.who(self.home):
                 return {}
-            await github.commit_all(self.home, project, a["worktree_path"], a["name"])
+            if self._boxed(a):
+                await github.commit_all(self.home, a["worktree_path"], a["name"])
             sha = await self._head(a)
             if sha in (None, base):
-                raise HubError(f"{a['name']} has not changed anything yet")
-            offer = await github.look(self.home, project, place, self.branch(a), sha)
-            self._offers[agent_id] = offer
-            return offer
+                raise HubError(f"{a['name']} has not changed anything yet" if self._boxed(a) else f"{a['name']} has not committed anything yet. Ask it to commit its work")
+            offer = self._offers[agent_id] = await github.look(self.home, project, place, self.branch(a), sha)
+            return {**offer, "open": not self._boxed(a) and (await github.changes(self.home, a["worktree_path"], base, project))["tree"] != offer["tree"]}
         except github.NotSignedIn:
             return {}
         except (git.GitError, OSError) as e:
@@ -2330,7 +2330,7 @@ class Hub:
         symlink); a path assembled at run time (`..`, a variable, quoting) is the provider
         sandbox's job. A name that merely begins like a protected one (`~/.codex-notes`) is not it.
         """
-        dirs = [str(self.home), "~/.agent-room", *[d for ds in DEFAULT_DIRS.values() for d in ds],
+        dirs = [str(self.home), "~/.agent-room", "~/.config/gh", *[d for ds in DEFAULT_DIRS.values() for d in ds],
                 *[r[0] for r in self.db.execute("SELECT config_dir FROM profiles WHERE config_dir != ''")]]
         home = os.path.expanduser("~")
         homes = {home, os.path.realpath(home)}

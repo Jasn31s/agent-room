@@ -163,7 +163,7 @@ CASES = [
     ("A11a", "adapters.claude", '"failIfUnavailable": True,', ""),
     ("A11b", "adapters.claude", '"disableClaudeAiConnectors": True,', ""),
     ("A12a", "adapters.claude", '"credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}],', '"credentials": {'),
-    ("A12e", "adapters.claude", '"files": [{"path": KEYCHAINS, "mode": "deny"}]', ""),
+    ("A12e", "adapters.claude", '"files": [{"path": path, "mode": "deny"} for path in LOGINS]', ""),
     ("A12b", "adapters.codex", '"shell_environment_policy": {"exclude": ["AGENT_ROOM_TOKEN"]},', ""),
     ("A12c", "adapters", '"core.hooksPath"', '"core.x"'),
     ("A12d", "adapters.claude", 'mode == "workspace" and re.search', 'mode == "none" and re.search'),

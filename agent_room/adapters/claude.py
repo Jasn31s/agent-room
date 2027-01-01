@@ -33,7 +33,7 @@ TOOLS = ("Bash", "Read", *EDIT_TOOLS, "WebFetch", "WebSearch", "Task", "TaskStop
 MCP = {"room": {"alwaysLoad": True, "timeout": 2 * RUN_TIMEOUT * 1000}, "gate": {"timeout": 7 * 24 * 3600 * 1000}}
 # What Claude writes in a project unasked, in every mode: notes of its helpers for later chats, and programs for its desktop app.
 UNASKED = ("agent-memory/**", "agent-memory-local/**", "launch.json")
-KEYCHAINS = "~/Library/Keychains"  # its sandbox leaves them open, and a command there does not ask: it could read the logins and the API key (§6)
+LOGINS = "~/Library/Keychains", "~/.config/gh"  # its sandbox leaves them open, and a command there does not ask: it could read the logins and the API key (§6), and that of GitHub (§10.5)
 NOT_HERE = "not available in Agent Room"
 TOKENS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
 
@@ -65,7 +65,7 @@ def settings(mode, closed, here, git, boxed=False):
         s["sandbox"] = {"enabled": True, "failIfUnavailable": True,  # else commands run without it when it cannot start
                         "autoAllowBashIfSandboxed": True, "filesystem": {"disabled": False, "denyWrite": [git]},
                         "credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}],  # a command is not the agent
-                                        "files": [{"path": KEYCHAINS, "mode": "deny"}]}}  # not denyRead: an allowRead of the user's own would lift that
+                                        "files": [{"path": path, "mode": "deny"} for path in LOGINS]}}  # not denyRead: an allowRead of the user's own would lift that
     if boxed:  # the program itself is outside: it starts no hook of the user's with what the AI wrote, and tells no names of files from a home folder with git
         s |= {"disableAllHooks": True, "includeGitInstructions": False}
     return s

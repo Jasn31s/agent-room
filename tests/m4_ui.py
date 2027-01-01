@@ -31,7 +31,7 @@ ALLOW_MEANS = ("This runs the agent's code as you, outside any sandbox. If you a
 BARE_MEANS = " Allow runs this outside any sandbox, with all your rights."
 
 
-class Tests(UiCase):
+class Code(UiCase):
     """Beside the room of the other UI tests, a room `code` on a repository with one commit on `main`. It is the one that is open."""
     sh, commit = Repository.sh, Repository.commit
 
@@ -58,6 +58,8 @@ class Tests(UiCase):
         await self.in_the_list(room).click()
         await expect(self.in_the_list(room)).to_have_attribute("aria-current", "true")
 
+
+class Tests(Code):
     async def open_tests(self):
         """The dialog. Its button also says whether a test is running."""
         dialog = self.page.get_by_role("dialog", name="Tests", exact=True)

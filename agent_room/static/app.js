@@ -623,7 +623,7 @@ function renderWork() {
     el.querySelector(".lines").replaceChildren(...lines(now));
     el.querySelector(".lines").title = plural(now.count, "file");
     el.querySelector("button").hidden = pull && !more;
-    put(el.querySelector("button span"), pull ? "Commit & push" : "Commit, push & PR");
+    put(el.querySelector("button span"), "box" in a ? pull ? "Commit & push" : "Commit, push & PR" : pull ? "Push" : "Push & PR");  // a worktree's agent commits by itself
     const link = el.querySelector("a");
     link.hidden = !pull;
     if (pull) Object.assign(link, { href: pull.url, textContent: `#${pull.number}`, ariaLabel: `Pull request ${pull.number} on GitHub` });
@@ -672,6 +672,7 @@ async function prepare(a) {
   bundle = answer.result;
   const all = bundle.commits.map((c) => c.slice(c.indexOf(" ") + 1).replace(HIDDEN, "")), own = all.filter((w) => !w.startsWith("Work of ")), words = own.length ? own : all;
   const old = bundle.pull;
+  const rest = (n, shown) => n > shown ? [h("li", {}, `and ${n - shown} more, which you can only see on GitHub`)] : [];
   step("pull-form");
   $("pull-where").replaceChildren("To ", h("b", {}, bundle.repo), bundle.private ? ", which is private: " : ", which is public, so anyone can read it: ", h("code", {}, bundle.branch), " into ", h("code", {}, bundle.base), ".",
     old ? ` This goes into pull request #${old.number}, which is open already.` : "");
@@ -680,9 +681,18 @@ async function prepare(a) {
   pullForm.elements.text.value = words.length > 1 ? words.toReversed().map((w) => `- ${w}`).join("\n") : "";
   $("pull-count").replaceChildren(plural(bundle.count, "file"), " ", ...lines(bundle));
   $("pull-files").replaceChildren(...bundle.files.map(([name, added, removed]) => h("li", {}, h("span", {}, visible(name)), h("span", { className: "lines" }, ...added === null ? ["not text"] : lines({ added, removed })))),
-    ...bundle.count > bundle.files.length ? [h("li", {}, `and ${bundle.count - bundle.files.length} more, which you can only see on GitHub`)] : []);
+    ...rest(bundle.count, bundle.files.length));
+  $("pull-open").hidden = !bundle.open;
+  $("pull-gone").hidden = !bundle.gone_count;
+  put($("pull-gone").querySelector("span"), `${plural(bundle.gone_count, "file")} that it deleted again. In the history everybody who can read the repository can still read ${bundle.gone_count === 1 ? "it" : "them"}`);
+  $("pull-gone").querySelector("ul").replaceChildren(...bundle.gone.map((name) => h("li", {}, visible(name))), ...rest(bundle.gone_count, bundle.gone.length));
+  const tick = $("pull-checks").querySelector("input");
+  tick.required = Boolean(bundle.checks);
+  tick.checked = false;
+  $("pull-checks").hidden = !bundle.checks;
+  put($("pull-checks").querySelector("span"), `I have read the ${bundle.checks === 1 ? "file" : `${bundle.checks} files`} in .github/workflows: GitHub runs ${bundle.checks === 1 ? "it" : "them"} at once, with this repository's secrets`);
   put($("pull-commits-count"), plural(bundle.commits.length + bundle.more, "commit"));
-  $("pull-commits").replaceChildren(...bundle.commits.map((c) => h("li", {}, visible(c))));
+  $("pull-commits").replaceChildren(...bundle.commits.map((c) => h("li", {}, visible(c))), ...rest(bundle.commits.length + bundle.more, bundle.commits.length));
   const go = pullForm.querySelector(".solid");
   put(go, old ? "Push" : "Push and open pull request");
   go.disabled = old?.commit === bundle.commit;

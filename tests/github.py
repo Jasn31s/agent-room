@@ -9,6 +9,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -19,6 +20,7 @@ from unittest import mock
 from playwright.async_api import expect
 
 from agent_room import fence as wall, github, verify
+from agent_room.fake import FakeAdapter
 from agent_room.hub import HubError
 
 from . import fence, m4_ui
@@ -174,16 +176,21 @@ class Pull(Online):
         await self.hub.start_agent(agent)
         tree = self.worktree(agent)
         self.assertEqual((await self.hub.changes(agent))["count"], 0)
-        with self.assertRaisesRegex(HubError, "has not changed anything yet"):
+        (Path(tree) / "c.txt").write_text("three\n")
+        with self.assertRaisesRegex(HubError, "has not committed anything yet. Ask it to commit its work"):
             await self.hub.prepare_pull(agent)
         self.commit("echo mine > mine.txt")  # the human goes on too
-        self.commit("echo two > b.txt", tree)
+        self.commit("echo two > b.txt; rm c.txt", tree)
+        self.assertFalse((await self.hub.prepare_pull(agent))["open"])
         (Path(tree) / "c.txt").write_text("three\n")
         self.assertEqual([f[0] for f in (await self.hub.changes(agent))["files"]], ["b.txt", "c.txt"])
+        offer = await self.hub.prepare_pull(agent)
+        self.assertEqual(([f[0] for f in offer["files"]], offer["open"]), (["b.txt"], True))
         await self.opened(agent)
-        self.assertEqual(self.there(), "Work of t\nwork\nwork")
-        self.assertEqual(self.sh("git status --short", tree), "")
+        self.assertEqual(self.there(), "work\nwork")
+        self.assertEqual(self.sh("git status --short", tree), "?? c.txt")  # its commits are its own
         self.assertEqual(self.sh("git log --format=%s"), "work\nwork")
+        self.assertEqual(self.walls(), {("tmp",): {"project/.git", "t"}})
 
     async def test_where_it_can_go(self):
         agent = await self.worked()
@@ -240,6 +247,47 @@ class Pull(Online):
         self.assertEqual([f[0] for f in offer["files"]], [".gitattributes", "b.txt"])
         await self.hub.open_pull(agent, "ada/parser", "main", offer["commit"], "Two")
         self.assertFalse((self.outside / "ran").exists())
+
+    def walls(self):
+        """{what a command of github.py could write: what it could read}, by the last part of each folder's name."""
+        found = {}
+        for text in self.texts:
+            write, read = (re.findall(rf'{kind} \(subpath "(.*)"\)', text) for kind in (r"file-write\*", r"file-test-existence"))
+            if any("/new/" in w for w in write):
+                mine = {r for r in read if Path(r).is_relative_to(os.path.realpath(self.outside)) and not r.endswith("/bin") or "worktrees" in r}
+                found.setdefault(tuple(sorted(Path(w).name for w in write)), set()).update("project/.git" if r.endswith("project/.git") else Path(r).name for r in mine)
+        return found
+
+    async def test_what_its_folder_looks_like_opens_nothing(self):
+        """A copy whose .git is made to look like that of a worktree gets no closer to the project."""
+        agent = await self.worked("echo two > b.txt; mv .git g; echo \"gitdir: $PWD/g\" > .git; echo g > .gitignore")
+        await self.hub.changes(agent)
+        await self.hub.prepare_pull(agent)
+        self.assertEqual(self.walls(), {("tmp",): {"t"}, ("t", "tmp"): {"t"}})
+
+    async def test_what_is_shown_cannot_be_swapped_before_it_is_pushed(self):
+        """An agent outside the sandbox could put another object under the same name into the project, and take it away again."""
+        agent = await self.worked("mkdir lib; echo fine > lib/a.py; echo evil > lib/setup.py; git add .; git commit -qm lib")
+        offer = await self.hub.prepare_pull(agent)
+        tree, blob = self.sh(f"git rev-parse {offer['commit']}:lib; git rev-parse {offer['commit']}:lib/a.py").split()
+        self.sh(f"git unpack-objects -q < /dev/null 2>/dev/null || true; for p in .git/objects/pack/*.pack; do mv $p {self.outside}/; git unpack-objects -q < {self.outside}/$(basename $p); done; rm -f .git/objects/pack/*")
+        other = self.sh(f"printf '100644 blob {blob}\\ta.py\\n' | git mktree")
+        place = lambda sha: f".git/objects/{sha[:2]}/{sha[2:]}"  # noqa: E731
+        self.sh(f"cp {place(tree)} {self.outside}/true; chmod u+w {place(tree)}; cp {place(other)} {place(tree)}")
+        with self.assertRaises(HubError):
+            await self.hub.prepare_pull(agent)
+        with self.assertRaises(HubError):
+            await self.hub.open_pull(agent, offer["repo"], offer["base"], offer["commit"], "x")
+        self.assertEqual(self.there("git branch --list 'room/*'"), "")
+        self.sh(f"cp {self.outside}/true {place(tree)}")
+        await self.opened(agent)
+
+    async def test_what_it_deleted_again_and_what_github_runs_are_told(self):
+        agent = await self.worked("echo key > .env; git add .; git commit -qm start; git rm -q .env; mkdir -p .github/workflows; echo x > .github/workflows/x.yml; "
+                                  "for i in $(seq 1500); do echo > \"+a file with quite a long name, as there are many of them, $i.txt\"; done; git add .; git commit -qm rest")
+        offer = await self.hub.prepare_pull(agent)
+        self.assertEqual((offer["gone"], offer["gone_count"], offer["checks"]), ([".env"], 1, 1))
+        self.assertEqual((offer["count"], len(offer["files"]), offer["files"][0][0]), (1501, 300, ".github/workflows/x.yml"))
 
     async def test_names_come_as_they_are(self):
         agent = await self.worked("printf x > \"$(printf 'a\\nb\\tc')\"; printf x > \"$(printf 'good\\342\\200\\256gpj.exe')\"; git add .; git commit -qm \"$(printf 'Fine\\342\\200\\256 enif')\"")
@@ -316,6 +364,14 @@ class Connect(Online):
         self.assertEqual(await asyncio.wait_for(waiting, 10), "ada")
         self.assertEqual((await self.hub.prepare_pull(agent))["repo"], "ada/parser")
 
+    async def test_a_login_that_would_lie_in_a_file_is_not_kept(self):
+        self.knows(plain=True)
+        (self.user / "entered").touch()
+        with self.assertRaisesRegex(HubError, "your keychain did not take GitHub's login"):
+            await self.hub.connect_github()
+            await self.hub.github_login()
+        self.assertEqual(self.asked()[-1][:2], ["auth", "logout"])
+
     async def test_a_new_code_takes_the_place_of_the_old_one(self):
         await self.hub.connect_github()
         first = asyncio.ensure_future(self.hub.github_login())
@@ -351,7 +407,7 @@ class Connect(Online):
         self.assertEqual(((home / "programs/gh/gh").read_text(), os.access(home / "programs/gh/gh", os.X_OK)), ("it\n", True))
 
 
-class Page(Account, m4_ui.Tests):
+class Page(Account, m4_ui.Code):
     """The strip under the room's name, and the dialog behind its button."""
     async def asyncSetUp(self):
         await super().asyncSetUp()
@@ -364,7 +420,11 @@ class Page(Account, m4_ui.Tests):
             patched = mock.patch.object(wall, name, value)
             patched.start()
             self.addCleanup(patched.stop)
-        self.agent = await self.launch("t", "codex")
+        self.hub.live, self.hub.adapter_factory = True, FakeAdapter
+        self.hub.try_wall()
+        await self.hub._wall
+        self.agent = self.hub.create_agent(self.room, "t", "codex", "sim", "turbo")[0]
+        await self.hub.start_agent(self.agent)
         self.tree = self.hub.agent(self.agent)["worktree_path"]
         self.card = self.page.get_by_role("region", name="Changes").get_by_role("listitem")
         self.dialog = self.page.get_by_role("dialog", name="t's work on GitHub")
@@ -423,6 +483,29 @@ class Page(Account, m4_ui.Tests):
         await self.card.get_by_role("button").click()
         await expect(self.dialog.get_by_role("alert")).to_contain_text("this project is not on GitHub yet")
         await expect(self.dialog.locator("form")).to_be_hidden()
+
+    async def test_what_the_human_should_know_first(self):
+        await self.does("echo key > .env; mkdir -p .github/workflows; echo x > .github/workflows/x.yml; git add .; " + m4_ui.GIT + " commit -qm x; rm .env")
+        await self.card.get_by_role("button").click()
+        await expect(self.dialog.locator("#pull-gone")).to_have_text("1 file that it deleted again. In the history everybody who can read the repository can still read it.env")
+        await self.press(self.dialog, "Push and open pull request")
+        self.assertTrue(await self.dialog.locator("form").evaluate("(form) => form.matches(':invalid')"))
+        self.assertEqual(self.there("git branch --list 'room/*'"), "")
+        await self.dialog.get_by_role("checkbox", name="I have read the file in .github/workflows").check()
+        await self.press(self.dialog, "Push and open pull request")
+        await expect(self.dialog.get_by_role("status")).to_have_text("Pull request #7 is open.")
+
+    async def test_an_agent_outside_the_sandbox_commits_by_itself(self):
+        self.hub.live = False
+        self.hub.adapter_factory = self.factory
+        self.agent = await self.launch("ann", "codex")
+        self.tree = self.hub.agent(self.agent)["worktree_path"]
+        await self.does("echo two > b.txt; git add .; " + m4_ui.GIT + " commit -qm two; echo three > c.txt")
+        await expect(self.card).to_have_text("ann+2 \u22120Push & PR")
+        await self.card.get_by_role("button").click()
+        dialog = self.page.get_by_role("dialog", name="ann's work on GitHub")
+        await expect(dialog.locator("#pull-open")).to_be_visible()
+        await expect(dialog.locator("#pull-files li")).to_have_text(["b.txt+1 \u22120"])
 
     async def test_what_an_agent_named_is_text_with_its_signs_spelled_out(self):
         await self.does("printf x > \"$(printf '<b>good\\342\\200\\256gpj')\"")
