@@ -157,6 +157,10 @@
       {
        "path": "~/Library/Keychains",
        "mode": "deny"
+      },
+      {
+       "path": "~/.config/gh",
+       "mode": "deny"
       }
      ]
     },
