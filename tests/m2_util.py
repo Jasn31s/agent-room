@@ -13,6 +13,7 @@ FAKE = {"claude": "fake_claude.py", "codex": "fake_codex.py", "antigravity": "fa
 VERSIONS = {"claude": "2.1.358", "codex": "0.180.0", "antigravity": 1}
 UUID = {"$re": "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"}
 ENVELOPE = {"$re": '(?s)<room-message id="m_[0-9]+" from="[^"]+" role="[^"]+" at="[^"]+">\n.*\n</room-message>'}
+TOLD = r"PONYTAIL MODE CHANGED[^\0]*?\n\n"  # before the first message after a restart: an old conversation goes on with the rules that it began with
 PLACEHOLDER = re.compile(r"@([a-z_]+)@")
 
 
@@ -29,7 +30,7 @@ def substitutions(provider, mode, resume=None, **overrides):
                 "reported_sandbox": m["reported"], "thread_id": resume or "thr_demo"}
     else:
         subs = {"mode_id": m["mode_id"], "reported_mode": m["mode_id"], "session_id": resume or "sess_demo"}
-    return subs | {"version": VERSIONS[provider], "protocol": VERSIONS[provider], "text": ENVELOPE} | overrides
+    return subs | {"version": VERSIONS[provider], "protocol": VERSIONS[provider], "text": {"$re": f"(?s)({TOLD})?{ENVELOPE['$re'][4:]}"} if resume else ENVELOPE} | overrides
 
 
 def substitute(value, subs):

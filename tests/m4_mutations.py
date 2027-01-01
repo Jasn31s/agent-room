@@ -56,6 +56,7 @@ WRITABLE = "if mode & 0o700 != 0o700:"
 PATHS = "sorted({str(where), os.path.realpath(where)}, key=len, reverse=True)"
 EMPTY, EMPTIED = "await _whole(asyncio.to_thread(_delete, top))", "await _whole(asyncio.to_thread(_try_delete, top))"  # before and after a run
 IN_THE_WAY = 'raise HubError(f"{home} is not an Agent Room directory, and {name} in it is in the way")\n'
+INTERRUPTS = "launch.interrupts += 1\n        self._withdraw(launch, INTERRUPTED)"
 LAUNCH_ENDS = 'self._withdraw(launch, f"agent {final}")'
 WITHDRAWN = "if run.launch is launch and not run.begun and run.stopped is None:"
 # The loop in _withdraw(), and a condition for it where it goes through items() as `n, run`.
@@ -558,9 +559,9 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A9bk", "verify", EMPTIED, "await asyncio.to_thread(_try_delete, top)"),
     ("A9bl", "verify", EMPTY, "await asyncio.to_thread(_delete, top)"),
     ("A9bm", "hub", CANCELS, CANCELS + "\n            self._turn = asyncio.Lock()"),
-    ("A9bn", "hub", """body = re.sub(r"(?i)<(/?)room-message", r"&lt;\\1room-message", row["body"])""",
-     """body = re.sub(r"(?i)<(/?)room-message", r"&lt;\\1room-message", row["body"][:1000] if row["kind"] == "test" else row["body"])"""),
-    ("A9bo", "hub", '"text": r["body"], "at"', '"text": r["body"][:1000], "at"'),
+    ("A9bn", "hub", """body = re.sub(r"(?i)<(/?)room-message", r"&lt;\\1room-message", _body(row))""",
+     """body = re.sub(r"(?i)<(/?)room-message", r"&lt;\\1room-message", _body(row)[:1000] if row["kind"] == "test" else _body(row))"""),
+    ("A9bo", "hub", '"text": _body(r), "at"', '"text": _body(r)[:1000], "at"'),
     ("A9bp", "verify", '.replace(here, "<run>")', '.replace(f"{here}/", "<run>/")'),
     ("A9bq", "hub", IN_THE_WAY, IN_THE_WAY + "        if (home / name).is_symlink():\n            raise HubError(f\"{home / name} is a link\")\n"),
     ("A9br", "verify", "    " + EMPTY + "\n", "    if top.exists():\n        " + EMPTY + "\n"),
@@ -643,20 +644,20 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
     ("A14", "hub", 'ending = "error", str(failure) if', 'ending = "failed", str(failure) if'),
     ("A15a", "hub", 'if not allowed:\n                return "denied", reason', "if False:\n                pass"),
     ("A15b", "hub", """self._withdraw(launch, f"agent {final}")""", "pass"),
-    ("A15c", "hub", "self._withdraw(launch, INTERRUPTED)", "pass"),
+    ("A15c", "hub", INTERRUPTS, "launch.interrupts += 1"),
     ("A15d", "hub", """run.stopped, run.told = ("denied", why), False""", """run.stopped = ("denied", why)"""),
     ("A15e", "hub", "stale = self._stale(run.launch, judged)", "stale = None"),
     ("A15f", "hub", "if not stale and ruled and not self._decide_by_rule(*judged):", "if False:"),
     ("A15g", "hub", "if run.launch is launch and not run.begun and run.stopped is None:", "if run.launch is launch and run.stopped is None:"),
     ("A15h", "hub", " or launch.interrupts != turn):", "):"),
     ("A15i", "hub", """self._withdraw(launch, f"agent {final}")""", GOES_ON),
-    ("A15j", "hub", "self._withdraw(launch, INTERRUPTED)", GOES_ON),
+    ("A15j", "hub", INTERRUPTS, "launch.interrupts += 1; " + GOES_ON),
     ("A15k", "hub", 'if not allowed:\n                return "denied", reason', 'if not allowed:\n                return "denied", None'),
     ("A15l", "hub", """run.stopped, run.told = ("denied", why), False""", """run.stopped, run.told = ("denied", None), False"""),
     ("A15m", "hub", 'if stale:\n                    return "denied", stale', 'if stale:\n                    return "denied", None'),
     ("A15n", "hub", "if rule and not allowed:", 'if rule and not allowed and tool != "verify":'),
-    ("A15o", "hub", "self._withdraw(launch, INTERRUPTED)",
-     "self._withdraw(launch, INTERRUPTED); [run.task.cancel() for run in self._runs.values() if run.launch is launch and run.begun]"),
+    ("A15o", "hub", INTERRUPTS,
+     INTERRUPTS + "; [run.task.cancel() for run in self._runs.values() if run.launch is launch and run.begun]"),
     ("A15p", "hub", "reason, output = _reason(reason),", 'state, reason, output = "cancelled" if state == "denied" else state, _reason(reason),'),
     ("A15q", "hub", """f" ({' '.join(reason.split())})" if reason else \"""", """f" ({' '.join(reason.split())})" if reason and state != "denied" else \""""),
     ("A15r", "hub", 'if not allowed:\n                return "denied", reason',
@@ -707,7 +708,7 @@ f"({call['test_command']}); code=$?; cp -a $HOME/.cache '{self.home}/cache' 2>/d
 """),
     ("A15ai", "hub", 'if problem else self._decide_by_rule(*call)\n', 'if problem else self._decide_by_rule(*call)\n'
      "            if own and not problem and ruled and not ruled[0]:\n                ruled = None\n"),
-    ("A15aj", "hub", "self._withdraw(launch, INTERRUPTED)", "[self._withdraw(other, INTERRUPTED) for other in self.launches.values()]"),
+    ("A15aj", "hub", INTERRUPTS, INTERRUPTS + "; [self._withdraw(other, INTERRUPTED) for other in self.launches.values()]"),
     ("A15ak", "hub", WITHDRAWN, WITHDRAWN.replace("is launch", "in (None, launch)")),
     ("A15al", "hub", LAUNCH_ENDS, f"""if reason == "stopped by the human":
                 {LAUNCH_ENDS}

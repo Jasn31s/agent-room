@@ -46,13 +46,27 @@ D_CASES = [  # rows that only this file plays
     ("D1c", "adapters.codex", 'others = {name: {"enabled": False} for name in theirs if name != "room"}', "others = {}"),
     ("D1d", "adapters.claude", '"disableAllHooks": True, ', ""),
     ("D1e", "adapters.claude", ', "includeGitInstructions": False', ""),
+    ("D2a", "adapters.codex", "**self.brain, ", ""),
+    ("D3a", "adapters.codex", "elif not await taken:", "elif False:"),
+    ("D4a", "hub", "if note.strip() and (", "if False and ("),
+    ("D5a", "adapters.claude", 'block.get("type") == "text" and', "False and"),
+    ("D5b", "adapters.claude", 'message["result"] != self.said[1]:', "True:"),
+    ("D5c", "adapters.codex", 'if kind == "agentMessage":', "if False:"),
+    ("D6a", "adapters.codex", '"item/completed", "error"):', '"item/completed"):'),
+    ("D6b", "adapters.claude", 'under Accounts", text) if failed', 'under Accounts", text) if False'),
+    ("D6c", "adapters.codex", 'answer["detail"] if "detail" in answer else ', ""),
+    ("D7a", "adapters.codex", "if k not in IDS} | why)", "if k not in IDS})"),
+    ("D7b", "web", 'if tool == "commandExecution":', "if False:"),
+    ("D8a", "adapters.codex", 'if resume_id and not {"model", "effort"} & self.choice.keys():', "if False:"),
+    ("D8b", "adapters.claude", "if resume_id and not self.named:", "if False:"),
+    ("D8c", "hub", 'None if a["provider_session_id"] else ', ""),
     ("D1b", "adapters.codex", '**({"environments": []} if self.boxed else {})', ""),
 ]
 if os.environ.get("M5_CASE"):  # this process plays without a correction: it goes before the adapters are imported
     m4_mutations.CASES[:0] = D_CASES + m5_mutations.CASES  # before its own: some of those have the same names
     m4_mutations.apply(os.environ["M5_CASE"])
 
-from agent_room import adapters, fence
+from agent_room import adapters, fence, web
 from agent_room.adapters import claude, codex
 from agent_room.adapters.process import Child
 from agent_room.hub import MODES, Hub, HubError
@@ -154,7 +168,8 @@ class Model(http.server.BaseHTTPRequestHandler):
                 call = f"text(JSON.stringify(await tools.{what}({json.dumps(given[0])})))"
                 item |= {"type": "custom_tool_call", "name": "exec", "input": f"try {{ {call} }} catch (e) {{ text(String(e)) }}"}
             self.event("response.output_item.done", output_index=i, item=item)
-        self.event("response.completed", response={"id": f"resp_{n}", "usage": None})
+        self.event("response.completed", response={"id": f"resp_{n}", "usage": {
+            "input_tokens": 1, "input_tokens_details": None, "output_tokens": 1, "output_tokens_details": None, "total_tokens": 2}})
 
 
 def use(tool, text=None, /, **given):
@@ -751,7 +766,7 @@ async def c4(w):
 
 
 @row("Which database? | Going on. | (Codex could not finish this turn: You’ve hit your usage limit.", C5a="Which database? | Going on.",
-     C5b="Going on. | (Codex could not finish this turn: You’ve hit your usage limit.")
+     C5b="(Codex could not finish this turn: You’ve hit your usage limit.")
 async def c5(w):
     await w.start("codex")
     await w.turn(use("functions.send_message_to_user_async", message="Which database?"), ("say", "Going on."))
@@ -973,6 +988,190 @@ async def d1(w):
         return f"{state}, {tally(more) if more else 'nothing but the room' + chr(39) + 's tools'}, {ran}, {tally(left)}, {w.state(provider)}"
 
     return ". ".join([f"{provider}: {await play(provider)}" for provider in ("claude", "codex")])
+
+
+CHANGES = ("claude: claude-sonnet-5-6 medium, claude-sonnet-5-6 low, claude-opus-5-5 max, not taken, claude-sonnet-5-6 xhigh, claude-sonnet-5-6 medium; "
+           "one conversation, 12 tokens for 6 turns, a cost; ponytail full, then lite. ")
+
+
+@row(CHANGES + "codex: gpt-6.3-astra low, gpt-6.2-sol max, not taken, gpt-6.3-astra xhigh, gpt-6.3-astra low; "
+     "one conversation, 10 tokens for 5 turns, no cost; ponytail full, then lite",
+     D2a=CHANGES + "codex: gpt-6.3-astra low, gpt-6.3-astra low, not taken, gpt-6.3-astra low, gpt-6.3-astra low; "
+     "one conversation, 10 tokens for 5 turns, no cost; ponytail full, then lite")
+async def d2(w):
+    """Another model and thinking level for one that is at work, and back to its own. What its turns took is counted once, also by the next hub's reading,
+    and after a stop. And it works by ponytail's rules, and hears of another level."""
+    def asked(request):  # Claude Code tries a model that it has not used yet
+        if request.get("stream"):
+            return "say", "Done."
+        there = request["model"] != "claude-none"
+        return (200, {"id": "msg_x", "type": "message", "role": "assistant", "model": request["model"], "content": [{"type": "text", "text": "Hi"}], "stop_reason": "end_turn",
+                      "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}) if there else (404, {"type": "error", "error": {"type": "not_found_error", "message": "no"}})
+
+    async def play(provider, *tries):
+        await w.start(provider, name=provider)
+        agent, seen = w.ids[provider], []
+        talk = lambda request: request.get("messages", request.get("input"))
+        for brain in ((), *tries):
+            try:
+                w.steps += [asked] * 3
+                if brain:
+                    await w.hub.set_brain(agent, *brain)
+            except HubError:
+                seen.append("not taken")
+                continue
+            finally:
+                w.steps.clear()
+            await w.turn(name=provider)
+            request = w.requests[-1]
+            news = [part for part in talk(request) if part.get("type") == "configuration_update"]  # so Codex says it to the model it has already: the rest stays as it was
+            effort = (request.get("output_config") or (news or [request])[-1]["reasoning"])["effort"]
+            seen.append(f"{request['model']} {effort}")
+            if not brain:
+                first = json.dumps(request, ensure_ascii=False)
+                w.hub.set_ponytail(w.room, "lite")
+            elif brain == tries[0]:
+                then = json.dumps(talk(request), ensure_ascii=False)
+        w.hub.set_ponytail(w.room, "full")
+        before = len(talk(request))
+        await w.stop(provider)
+        await w.start(name=provider)
+        await w.turn(name=provider)
+        again, w.hub.spent = w.hub.spent, {}
+        for n, event in w.hub.db.execute("SELECT agent_id, payload_json FROM events WHERE type IN ('session', 'usage') ORDER BY id"):
+            w.hub._count(n, json.loads(event))
+        spent = w.hub.spent[agent]
+        return (f"{provider}: {', '.join(seen)}; {'one conversation' if len(talk(w.requests[-1])) > before else 'another conversation'}, {spent['total_tokens']} tokens for {spent['turns']} turns, "
+                f"{'a' if spent['total_cost_usd'] else 'no'} cost{'' if again == w.hub.spent else ', and the next hub reads something else'}; "
+                f"ponytail {'full' if 'PONYTAIL MODE ACTIVE — level: full' in first else 'not there'}, then {'lite' if 'PONYTAIL MODE CHANGED — level: lite' in then else 'the same'}")
+
+    return ". ".join([await play("claude", ("claude-sonnet-5-6", "low"), ("claude-opus-5-5", "max"), ("claude-none", None), (None, "xhigh"), (None, None)),
+                      await play("codex", ("gpt-6.2-sol", "max"), ("gpt-6.2-sol", "persistent"), (None, "xhigh"), (None, None))])
+
+
+@row("interrupted: queued, then 1x; not interrupted: queued, then 1x", D3a="interrupted: delivered, then 0x; not interrupted: delivered, then 1x")
+async def d3(w):
+    """A message comes while Codex's model thinks. It is delivered when that model gets it: in that turn, or in the next one if the human ends it."""
+    await w.start("codex")
+
+    async def play(text, interrupt):
+        before = len(w.requests)
+        await w.write(lambda request: time.sleep(2) or ("say", "One."))
+        await w.until(lambda: len(w.requests) > before)
+        await w.write(text=text)
+        await asyncio.sleep(0.5)
+        seen = w.deliveries()[-1]
+        if interrupt:
+            await w.interrupt()
+        await w.until(lambda: w.deliveries()[-1] == "delivered" and w.state() == "idle")
+        await w.turn()
+        return f"{seen}, then {json.dumps(w.requests[-1]).count(text)}x"
+
+    return f"interrupted: {await play('No, use dist.', True)}; not interrupted: {await play('And be quick.', False)}"
+
+
+@row("claude: allowed 1x, denied 1x; codex: allowed 1x, denied 1x", D4a="claude: allowed 0x, denied 1x; codex: allowed 0x, denied 0x")
+async def d4(w):
+    """How often the model is told what the human wrote beside an answer."""
+    seen, w.yes = [], None
+    for provider, step in (("claude", use("Bash", command="touch x")),
+                           ("codex", use("exec_command", cmd="touch x", sandbox_permissions="require_escalated", justification="May I?"))):
+        await w.start(provider, name=provider)
+        for allow in (True, False):
+            note = f"Keep the old one, {provider} {allow}."
+            await w.write(step, name=provider)
+            await w.until(lambda: w.hub.pending)
+            w.hub.decide(*w.hub.pending, allow, note=note)
+            await w.until(lambda: set(w.deliveries()) == {"delivered"} and w.state(provider) == "idle")
+            await w.turn(name=provider)
+            seen.append(f"{'allowed' if allow else 'denied'} {json.dumps(w.requests[-1]).count(note)}x")
+    return f"claude: {', '.join(seen[:2])}; codex: {', '.join(seen[2:])}"
+
+
+@row("claude: I found it. | Fixed. | Tested. codex: I found it. | Fixed. | Tested.", D5a="claude: Fixed.Tested. codex: I found it. | Fixed. | Tested.",
+     D5b="claude: I found it. | Fixed. | Tested. | Fixed.Tested. codex: I found it. | Fixed. | Tested.", D5c="claude: I found it. | Fixed. | Tested. codex: nothing")
+async def d5(w):
+    """What an agent says between its steps, and at the end of its turn."""
+    seen = []
+    for provider, step in (("claude", use("Bash", command="ls")), ("codex", use("exec_command", cmd="ls"))):
+        before = len(w.said())
+        await w.start(provider, name=provider)
+        await w.turn([("say", "I found it."), step], [("say", "Fixed."), ("say", "Tested.")], name=provider)
+        seen.append(f"{provider}: {' | '.join(w.said()[before:]) or 'nothing'}")
+    return " ".join(seen)
+
+
+TROUBLE = ("claude: Not logged in \u00b7 Connect it again under Accounts. codex: (Codex could not finish this turn: Not for this account.) | "
+           "(OpenAI does not answer. Codex tries again by itself.), running")
+
+
+@row(TROUBLE, D6a=TROUBLE.replace(" | (OpenAI does not answer. Codex tries again by itself.)", ""), D6b=TROUBLE.replace("Connect it again under Accounts", "Please run /login"),
+     D6c=TROUBLE.replace("Not for this account.", '{"detail": "Not for this account."}'))
+async def d6(w):
+    """Claude's login is refused. Codex gets ChatGPT's answer for a model that the account does not have, and then it has no network."""
+    await w.start("claude", name="claude")
+    await w.turn(*[(401, {"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}})] * 9, name="claude")
+    seen = w.said()
+    w.steps.clear()
+    await w.start("codex", name="codex")
+    await w.turn((400, {"detail": "Not for this account."}), name="codex")
+    await w.stop("codex")
+    own = w.own["codex"] / "config.toml"
+    own.write_text(own.read_text().replace(w.models, "http://127.0.0.1:9"))  # nobody is there
+    await w.start(name="codex")
+    await w.write(name="codex")
+    await w.until(lambda: len(w.said()) > len(seen) + 1, 5)
+    await asyncio.sleep(5)  # it has tried again
+    return f"claude: {seen[-1]}. codex: {' | '.join(w.said()[len(seen):])}, {w.state('codex')}"
+
+
+@row("command, cwd, description: May I?", D7a="command, cwd: None", D7b="kind, environmentId, command, cwd, commandActions, description: May I?")
+async def d7(w):
+    """What the card shows of a command that Codex asks for, and its reason."""
+    await w.start("codex")
+    await w.turn(use("exec_command", cmd="touch x", sandbox_permissions="require_escalated", justification="May I?"))
+    return f"{', '.join(name for name, _ in web.Ui._fields(None, w.asked[0], 'commandExecution'))}: {w.asked[0].get('description')}"
+
+
+OWN = ("claude: claude-sonnet-5-6 medium, claude-opus-5-5 max, claude-sonnet-5-6 medium, ponytail lite. "
+       "codex: gpt-6.3-astra low, gpt-6.2-sol max, gpt-6.3-astra low, ponytail lite")
+
+
+@row(OWN, D8a=OWN.replace("gpt-6.3-astra low, ponytail", "gpt-6.2-sol max, ponytail"), D8b=OWN.replace("claude-sonnet-5-6 medium, ponytail", "claude-opus-5-5 medium, ponytail"),
+     D8c=OWN.replace("lite", "full"))
+async def d8(w):
+    """The human takes a model and a level back, and changes ponytail, while the agent is stopped: its next start brings its own, and the new rules."""
+    def asked(request):  # Claude Code tries a model that it has not used yet
+        return ("say", "Done.") if request.get("stream") else (200, {
+            "id": "msg_x", "type": "message", "role": "assistant", "model": request["model"], "content": [{"type": "text", "text": "Hi"}], "stop_reason": "end_turn",
+            "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}})
+
+    said = []
+    for provider, other in (("claude", "claude-opus-5-5"), ("codex", "gpt-6.2-sol")):
+        seen = []
+
+        async def turn():
+            await w.turn(name=provider)
+            request = w.requests[-1]
+            news = [part for part in request.get("input", ()) if part.get("type") == "configuration_update"]
+            seen.append(f"{request['model']} {(request.get('output_config') or (news or [request])[-1]['reasoning'])['effort']}")
+
+        w.hub.set_ponytail(w.room, "full")
+        await w.start(provider, name=provider)
+        await turn()
+        w.steps += [asked] * 3
+        await w.hub.set_brain(w.ids[provider], other, "max")
+        w.steps.clear()
+        await turn()
+        await w.stop(provider)
+        await w.hub.set_brain(w.ids[provider], None, None)
+        w.hub.set_ponytail(w.room, "lite")
+        await w.start(name=provider)
+        await turn()
+        told = "CHANGED \u2014 level: lite" in json.dumps(w.requests[-1], ensure_ascii=False)
+        said.append(f"{provider}: {', '.join(seen)}, ponytail {'lite' if told else 'full'}")
+        await w.stop(provider)
+    return ". ".join(said)
 
 
 def refuse(why):

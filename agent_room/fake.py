@@ -44,6 +44,9 @@ class FakeAdapter:
         await emit({"type": "session", "session_id": resume_id or f"fake-{uuid.uuid4()}"})
         return self.report(mode)
 
+    async def think(self, model=None, effort=None):
+        self.brain = (model, effort)
+
     async def send(self, text, steer=False):
         """Returning means the turn was accepted; raising means it definitely was not (§3)."""
         if steer:

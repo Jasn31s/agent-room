@@ -11,9 +11,10 @@ const PYTHON = path.join(app.isPackaged ? process.resourcesPath : __dirname, "py
 const ADDRESS = /^ {2}(http:\/\/127\.0\.0\.1:\d+\/ui\/[\w-]+\/\?token=[\w-]+)\n/m;
 const SLOW = 25_000;  // milliseconds: more than one try of the hub's to stop every agent takes
 
-// restart() puts these there. `--live=claude,codex`: the real AIs are on, and the human has signed in to these. `--connect=claude-key`: they want to do that now
+// restart() puts these there. `--live=claude,codex`: the real AIs are on, and the human has signed in to these. `--connect=claude-key`: they want to do that now.
+// `--was=claude`: with --connect, what was on before that. With --live, it is on again as it was, because nothing has come of that. `--room=#2`: the one that was open
 const given = (name) => process.argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
-const LIVE = given("live"), ASKED = /^(on|(claude|codex)-(plan|key))$/;
+const LIVE = given("live"), WAS = given("was"), ASKED = /^(on|(claude|codex)-(plan|key))$/;
 let main, connecting = false;  // the hub's window, and whether the human is connecting an AI at the moment
 let next = null;            // how the app opens again when it has quit, if so
 const hubs = new Set();     // the ones that have not exited. The app waits for them, but no longer than SLOW
@@ -26,7 +27,7 @@ if (app.isPackaged) for (const name of ["remote-debugging-port", "remote-debuggi
 // One hub and its window, which end together.
 function open(program) {
   // Detached: in a session of its own, so that it can finish when the app is killed, and so that what it leaves can be found.
-  const hub = spawn(PYTHON, ["-I", "-m", program, "--app", ...(LIVE && program === "agent_room" ? ["--live", ...LIVE.split(",")] : [])], { detached: true });
+  const hub = spawn(PYTHON, ["-I", "-m", program, "--app", ...(LIVE && program === "agent_room" ? ["--live", ...(WAS ? [] : LIVE.split(","))] : [])], { detached: true });
   const win = new BrowserWindow({ width: 1440, height: 900, backgroundColor: "#142a47", webPreferences: { partition: `hub-${hub.pid}` } });  // kept in memory only
   const name = program === "agent_room" ? "Agent Room" : "The demo room";
   const shown = {};           // its notifications: of requests, and of tasks that have ended
@@ -45,7 +46,7 @@ function open(program) {
     const start = said.indexOf("Agent Room. ");  // it says that only once, and so -1 with another address
     if (start > 0) note(win, said.slice(0, start).trim());  // the demo's steps: it prints them first
     said = "";
-    const room = /#\d+$/.exec(win.webContents.getURL())?.[0] ?? "";  // if the page has been there before: the one that was open
+    const room = roomOf(win) ?? (program === "agent_room" && given("room") || "");  // if the page has been there before: the one that was open
     win.loadURL(found[1] + room).catch(() => win.isDestroyed() || unsaved(win) || again());  // if text is not saved, the human has just said no
   });
   const kill = () => { try { execFileSync(PYTHON, ["-I", "-m", "agent_room.session", String(hub.pid)]); } catch { /* there is no more to be done */ } };
@@ -66,7 +67,7 @@ function open(program) {
     if (hubs.size && (program === "agent_room" || !waiting.size)) return;  // the app is closing: a box now would hold up the others' end
     for (const box of boxes.splice(0)) dialog.showErrorBox(...box);
     if (hubs.size) return;
-    if (next) app.relaunch({ args: [...process.argv.slice(1).filter((arg) => !/^--(live|connect)=/.test(arg)), ...next] });
+    if (next) app.relaunch({ args: [...process.argv.slice(1).filter((arg) => !/^--(live|connect|was|room)=/.test(arg)), ...next] });
     app.exit(0);
   }
 
@@ -86,7 +87,7 @@ function open(program) {
     };
     late = setTimeout(() => { late = setTimeout(slow, 1000); }, SLOW);  // in two steps: while a box is open nothing is heard, not even that the hub has finished
   });
-  // The page says no when the human closes it with text in the editor that is not saved. Then it is the human who decides.
+  // The page says no when the human closes it with text that is not saved. Then it is the human who decides.
   win.webContents.on("will-prevent-unload", (event) => { if (lose(win)) event.preventDefault(); });  // that is: close it all the same
   win.webContents.on("render-process-gone", again);
   app.on("child-process-gone", (event, { serviceName }) => serviceName === "network.mojom.NetworkService" && again());  // the cookie was in it
@@ -121,10 +122,11 @@ function open(program) {
   return win;
 }
 
-const unsaved = (win) => win.getTitle().includes("●");  // the page's sign for text in the editor that is not saved
+const roomOf = (win) => /#\d+$/.exec(win.webContents.getURL())?.[0];
+const unsaved = (win) => win.getTitle().includes("●");  // the page's sign for text in the editor that is not saved, or a message that is not sent
 
 function lose(win, why = "") {
-  return !dialog.showMessageBoxSync(win, { type: "warning", message: "Close without saving?", detail: `${why}A file in the editor has changes that are not saved.`,
+  return !dialog.showMessageBoxSync(win, { type: "warning", message: "Close without saving?", detail: `${why}What you have written here would be lost: a file that is not saved, or a message that is not sent.`,
     buttons: ["Close Without Saving", "Cancel"], defaultId: 1, cancelId: 1 });
 }
 
@@ -141,6 +143,12 @@ function confine({ webContents }) {
   webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   webContents.on("will-navigate", (event) => event.preventDefault());
 }
+
+// Electron shows no menu for a right click by itself. Also in the window for a key, where one pastes.
+app.on("web-contents-created", (event, contents) => contents.on("context-menu", (event, { isEditable, selectionText }) => {
+  const roles = isEditable ? ["cut", "copy", "paste", "selectAll"] : selectionText ? ["copy"] : [];
+  if (roles.length) Menu.buildFromTemplate(roles.map((role) => ({ role }))).popup({ window: BrowserWindow.fromWebContents(contents) });
+}));
 
 // What to do in the demo, beside the faces and above the message box.
 function note(parent, text) {
@@ -159,16 +167,17 @@ app.on("before-quit", (event) => {  // also when the window has been closed, and
   for (const win of waiting.keys()) win.destroy();
 });
 
-function restart(live, what) {  // `live`: the AIs that the human has signed in to, or none to turn the real ones off
-  next = [...(live.length ? [`--live=${live}`] : []), ...(what ? [`--connect=${what}`] : [])];
+function restart({ live, connect, was }) {  // `live`: the AIs that the human has signed in to, or none to turn the real ones off
+  if (main.isDestroyed()) return;
+  next = Object.entries({ live, connect, was, room: roomOf(main) }).filter(([, value]) => value).map(([name, value]) => `--${name}=${value}`);
   app.quit();
 }
 
-async function real(what) {  // from the menu, the page, or restart()
+async function real(what, was) {  // from the menu, the page, or restart()
   if (!ASKED.test(what) || connecting || main.isDestroyed()) return;
   connecting = true;  // one at a time
   main.show();
-  await connect(PYTHON, main, what, LIVE, restart);
+  await connect(PYTHON, main, what, LIVE, was, restart);
   connecting = false;
 }
 
@@ -176,12 +185,12 @@ app.whenReady().then(() => {
   const ais = Object.entries(AIS).flatMap(([ai, one]) => ["plan", "key"].map((how) => ({ label: `Connect ${one[how]}…`, click: () => real(`${ai}-${how}`) })));
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: "appMenu" },
-    { label: "File", submenu: [{ label: "Open Demo Room", click: () => main.isDestroyed() || open("tests.m3_demo") }, { type: "separator" }, { role: "close" }] },
-    { label: "Real AIs", submenu: [...ais, { type: "separator" }, LIVE ? { label: "Turn Off", click: () => restart([]) } : { label: "Turn On…", click: () => real("on") }] },
+    { label: "File", submenu: [{ label: "Open Demo Room", click: () => main.isDestroyed() || open("tests.m3_demo") }, { type: "separator" }, { role: "close", accelerator: "CmdOrCtrl+Shift+W" }] },  // without Shift it is the editor's (developer.js)
+    { label: "Real AIs", submenu: [...ais, { type: "separator" }, LIVE ? { label: "Turn Off", click: () => restart({}) } : { label: "Turn On…", click: () => real("on") }] },
     { role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" },
   ]));
   Notification.removeAll();  // what a crash has left. And macOS asks now whether it may show any, and not at the first request
   main = open("agent_room");
-  main.webContents.once("did-finish-load", () => real(given("connect")));
+  main.webContents.once("did-finish-load", () => real(given("connect"), WAS));
   main.on("closed", () => setTimeout(() => app.quit(), 100));  // also if the demo is open: nothing would bring this window back. First its hub hears of the end
 });

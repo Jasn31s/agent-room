@@ -60,6 +60,23 @@ const THEME = EditorView.theme({
   ".cm-panel.cm-search [name=close]": { color: "#cccccc" },
 }, { dark: true });
 
+// Returns where a place in the old text is in the new one: as far below the nearest line that is in each of them just once.
+// shortcut: lines that are put in between the two move it; compare the texts properly if that shows
+function follow(old, now) {
+  const [was, is] = [old, now].map((text) => {
+    const at = new Map();
+    text.toJSON().forEach((line, n) => at.set(line, at.has(line) ? 0 : n + 1));
+    return (line) => at.get(line);
+  });
+  return (pos) => {
+    const { number, from } = old.lineAt(pos);
+    let n = number;
+    while (n && !(was(old.line(n).text) && is(old.line(n).text))) n--;
+    const there = now.line(Math.min(now.lines, n ? is(old.line(n).text) + number - n : number));
+    return Math.min(there.to, there.from + pos - from);
+  };
+}
+
 // `host`: an empty element, whose height the editor fills. `save(text)` returns whether it is saved, and `changed(unsaved)` hears of each edit.
 export function edit(host, name, text, { save, changed }) {
   // CodeMirror adds its styles by script. In a shadow root it does so with a constructed sheet, and anywhere else with a <style> element,
@@ -100,14 +117,17 @@ export function edit(host, name, text, { save, changed }) {
     EditorView.updateListener.of((update) => { if (update.docChanged) changed(!update.state.doc.eq(doc)); }),
   ];
   const view = new EditorView({ root, parent: root, state: EditorState.create({ doc, extensions: extensions(text) }) });
-  // The one on disk, in place of all this. The cursor stays about where it is. Undo brings the old one back, but not if the human did not
-  // ask for this: they would undo their own last change, and save over what is new.
+  // The one on disk, in place of all this. The cursor stays on its line, and the lines in view stay there. Undo brings the old one back, but not if
+  // the human did not ask for this: they would undo their own last change, and save over what is new.
   function load(next, unasked) {
+    const old = view.state.doc;
     doc = EditorState.create({ doc: next }).doc;
-    const { main } = view.state.selection, selection = { anchor: Math.min(main.head, doc.length) }, { scrollTop } = view.scrollDOM;
-    if (unasked || heavy(next)) view.setState(EditorState.create({ doc, selection, extensions: extensions(next) }));
-    else view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc }, selection });
-    view.scrollDOM.scrollTop = scrollTop;
+    const mapPos = follow(old, doc), selection = { anchor: mapPos(view.state.selection.main.head) };
+    const effects = view.scrollSnapshot().map({ mapPos });  // and not scrollTop: the height of the new lines is not known yet
+    if (unasked || heavy(next)) {
+      view.setState(EditorState.create({ doc, selection, extensions: extensions(next) }));
+      view.dispatch({ effects });
+    } else view.dispatch({ changes: { from: 0, to: old.length, insert: doc }, selection, effects });
     changed(false);
   }
 

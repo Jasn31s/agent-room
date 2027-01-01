@@ -24,6 +24,12 @@ GONE = "its earlier conversation is gone; the next start begins a new one"
 LOOPBACK = re.compile(r"http://127\.0\.0\.1:[0-9]{1,5}")
 
 
+def retrying(maker, program, status):
+    """What the room is told when a program tries again and again: it does that for minutes, and by itself says nothing."""
+    why = {401: f"{maker} does not accept its login or API key. Connect it again under Accounts", 429: f"{maker} says that this account has reached a limit"}
+    return f"({why.get(status, f'{maker} does not answer')}. {program} tries again by itself.)"
+
+
 class LiveProvidersDisabled(Exception):
     """A launch this build refuses. The hub reports it as a failed start, by this class's name."""
 
@@ -114,7 +120,7 @@ def adapter_for(hub, agent):
     adapter = getattr(importlib.import_module(f"{__name__}.{module}"), name)
     more = {"repository": project if repository else None} if name == "ClaudeAdapter" else {}
     if name != "AcpAdapter":
-        more["choice"] = hub.choices.get(agent["id"], {})
+        more["choice"] = {**hub.choices.get(agent["id"], {}), "ponytail": hub.level(agent["room_id"])}
     if live:
         more["live"] = True
     return adapter(binary=binary, run=run, config_dir=config_dir, cwd=cwd, **more)

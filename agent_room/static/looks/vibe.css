@@ -12,6 +12,7 @@
   --shine: inset 0 0 0 1px rgba(255, 255, 255, .75);
   --glass: linear-gradient(150deg, rgba(255, 255, 255, .9), rgba(255, 255, 255, .72));
   --pane: var(--glass), #fbe9e0;
+  --slide: #2f74e8; --endless: #6b3fc9; --menu: #ffffff;
   --crew: 64px;
 }
 body { background: var(--bg) url(vibe.webp) 50% 58% / cover no-repeat fixed; }
@@ -69,8 +70,9 @@ dialog { --up: #fdf8f5; -webkit-backdrop-filter: none; backdrop-filter: none; }
   #dock { max-width: none; }
   #dock > * { width: 100%; max-width: 768px; margin-inline: auto; }
   #dock > #strips { max-width: 816px; margin-inline: auto; }
-  #composer { anchor-name: --box; max-width: none; }
-  #live:has(#agents > li) #composer { margin-top: calc(var(--crew) + 50px); }
+  #dock > :is(#composer, #tail) { max-width: none; }
+  #tail { anchor-name: --box; }
+  #live:has(#agents > li) #tail { margin-top: calc(var(--crew) + 50px); }
   #spacer { flex: 0 0 0; }
   #crew { position: fixed; z-index: 1; position-anchor: --box; left: anchor(left); right: anchor(right); bottom: anchor(top); pointer-events: none; }
   #crew > * > * , #crew button { pointer-events: auto; }
@@ -91,8 +93,10 @@ dialog { --up: #fdf8f5; -webkit-backdrop-filter: none; backdrop-filter: none; }
   .agent.open .row .top > :first-child { background: var(--ink); color: #fff; }
   .row .state { display: block; line-height: 18px; }
   #agents .second { display: none; }
+  .now { display: block; color: var(--ink); }
   .agent > .error:not(:empty), .agent > .more { position: absolute; bottom: calc(100% + 6px); left: 50%; translate: -50% 0; width: 300px; padding: 16px 18px; border-radius: 22px; background: #fff; box-shadow: var(--shadow), 0 0 0 1px var(--line); text-align: left; }
-  .agent.open > .error:not(:empty) { bottom: auto; top: 0; }
+  .agent:nth-child(n + 4):nth-last-child(-n + 2) > .more { left: auto; right: 0; translate: none; }  /* else it leaves the window */
+  .agent.open > .error:not(:empty) { bottom: auto; top: calc(100% + 6px); }
 } }
 @media (prefers-contrast: more) { :root { --line2: rgba(16, 38, 47, .85); --shine: inset 0 0 0 1px rgba(16, 38, 47, .85); } }
 @media (prefers-reduced-motion: no-preference) {

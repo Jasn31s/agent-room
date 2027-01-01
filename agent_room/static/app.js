@@ -112,6 +112,7 @@ function offline(why) {
   $("offline").hidden = !why;
   put($("offline"), why);
   if (why) for (const el of document.querySelectorAll("#live dialog[open]")) el.close();  // it would cover this; what was typed stays
+  if (why) $("models").hidePopover();
 }
 
 const LOST = "Disconnected. What you see may be old, and nothing here works right now. "
@@ -208,11 +209,17 @@ const MODE = {  // in a few words, and in full
 const noTurbo = () => Boolean(state.no_turbo?.startsWith("with the real AIs on"));
 const BOXED = "Works without asking you, in a sandbox: on its own copy of the project, without the internet, your other files or your logins. It can install packages from npm and PyPI, and asks for versions that are at least three days old. What it commits comes into your project only when you bring it back.";
 const ONLY_TURBO = "This Mac account is an administrator's, so real AIs only work with Turbo here, in the sandbox. For the other three, use a standard Mac account.";
-const MODELS = {  // what the dialog offers besides the program's own choice. shortcut: written down here; ask the programs when a list goes out of date
-  claude: { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" },
-  codex: { "gpt-6.3-astra": "GPT-6.3-Astra", "gpt-6.2-sol": "GPT-6.2-Sol", "gpt-6.2-astra": "GPT-6.2-Astra", "gpt-6.1-sol": "GPT-6.1-Sol", "gpt-6.1-terra": "GPT-6.1 Terra" },
+const MODELS = {  // what a human can choose besides the program's own choice. shortcut: written down here; ask the programs when a list goes out of date
+  claude: { "claude-opus-5-6": "Opus 5.6", "claude-fable-5-2": "Fable 5.2", "claude-sonnet-5-6": "Sonnet 5.6", "claude-haiku-5-5": "Haiku 5.5",
+    "claude-opus-5-5": "Opus 5.5", "claude-sonnet-5-5": "Sonnet 5.5", "claude-fable-5-1": "Fable 5.1", "claude-haiku-4-5": "Haiku 4.5", "claude-sonnet-5": "Sonnet 5",
+    "claude-opus-5": "Opus 5", "claude-fable-5": "Fable 5", "claude-opus-4-8": "Opus 4.8", "claude-opus-4-7": "Opus 4.7", "claude-opus-4-6": "Opus 4.6" },
+  codex: { "gpt-6.3-astra": "GPT-6.3 Astra", "gpt-6.2-sol": "GPT-6.2 Sol", "gpt-6.2-astra": "GPT-6.2 Astra", "gpt-6.1-sol": "GPT-6.1 Sol",
+    "gpt-6.1-terra": "GPT-6.1 Terra", "gpt-6-astra": "GPT-6 Astra", "gpt-6-sol": "GPT-6 Sol", "gpt-6-luna": "GPT-6 Luna", "gpt-5.6-sol": "GPT-5.6 Sol",
+    "gpt-5.6-terra": "GPT-5.6 Terra", "gpt-5.6-luna": "GPT-5.6 Luna", "gpt-5.5": "GPT-5.5" },
 };
-const THINKING = { low: "low", medium: "medium", high: "high", xhigh: "very high", max: "the highest" };
+const FIRST = 4;  // so many of them are in the menu itself
+const KEPT = { fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" };  // what an earlier version of this page let a human choose
+const EFFORT = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra", max: "Max" }, EFFORTS = Object.keys(EFFORT);
 const WANTS = {  // what a request is for: on the request, beside the agent, and in the conversation
   command: ["run this", "run a command", "run"],
   file_change: ["change this file", "change a file", "change"],
@@ -234,6 +241,7 @@ function render(next) {
   state = next;
   if (moved) {
     [$("text").value, $("until").value] = drafts.get(state.room) ?? ["", ""];
+    put(composerError, "");
     following = true;
     was = "";
   }
@@ -248,7 +256,7 @@ function render(next) {
     put($("only-turbo"), state.only_turbo ? ONLY_TURBO : "");
   }
   $("needs-git").hidden = !state.needs_git;
-  const ready = state.profiles.some((p) => p.locked && !p.binary_path);  // the app has turned the real ones on before
+  const ready = Object.keys(state.connected).length > 0;
   $("turn-on").hidden = $("real").hidden ||= state.live;
   put($("real"), ready ? "Turn on the real AIs" : "Connect a real AI");
   $("real").onclick = () => ready ? $("turn-on").click() : $("accounts").showModal();
@@ -259,6 +267,7 @@ function render(next) {
   renderForms();
   renderTests();
   renderMessages();
+  renderTail();
   renderComposer();
   renderRecord();
   if (state.look === "developer") developer().then((panes) => panes.render());
@@ -297,7 +306,7 @@ function renderRooms() {
 }
 
 function makeRoom(r) {
-  return h("button", { type: "button", className: "room", onclick: () => show(r.id) },
+  return h("button", { type: "button", className: "room", onclick: ({ detail }) => { show(r.id); if (detail) $("text").focus(); } },  // with the mouse. The keyboard stays in the list
     h("span", { className: "top" }, h("span", {}, r.name), h("span", { className: "state" })), h("span", { className: "doing" }));
 }
 
@@ -335,7 +344,11 @@ function workplace(a) {
   return here().repository ? "Gets a branch of its own when it first starts." : "Shares the project folder with you and with the others here.";
 }
 
-const brain = (a) => [a.model && `Model: ${MODELS[a.provider]?.[a.model] ?? a.model}.`, a.effort && `Thinking: ${THINKING[a.effort]}.`, a.lead && "Can add more agents like itself."].filter(Boolean).join(" ");
+const thinksFor = (a) => a.model in (MODELS[a.provider] ?? {}) ? a.model : a.uses ?? a.model;  // the model that it works with, as far as Agent Room knows
+const real = (a) => state.profiles.some((p) => p.provider === a.provider && p.name === a.profile && p.binary_path === "");
+const off = (a) => !state.live && real(a) && !$("connect").hidden;  // it cannot start before the human has turned the real AIs on, and the app can ask for that
+const modelOf = (a) => MODELS[a.provider]?.[thinksFor(a)] ?? KEPT[thinksFor(a)] ?? thinksFor(a) ?? "Default";
+const brain = (a) => [MODELS[a.provider] && a.kind !== "attached" && `Model: ${modelOf(a)}. Effort: ${EFFORT[a.effort] ?? "Auto"}.`, a.lead && "Can add more agents like itself."].filter(Boolean).join(" ");
 
 let opened = null;  // the one agent whose row is open
 
@@ -347,8 +360,13 @@ function renderAgents() {
 function makeAgent(a) {
   const error = alertLine();
   const on = (action, label, after) => button(label, async () => {
+    const now = state.agents.find((one) => one.id === a.id);
+    if (action === "start_agent" && off(now)) return $("turn-on").click();
     const answer = await act(action, { agent_id: a.id }, error);
     if (answer && after) after(answer.result);
+    if (answer) return;
+    el.was = null;  // what was refused stays to be read until the agent does something else
+    error.scrollIntoView({ block: "nearest" });
   }, { className: "line" });
   const buttons = a.kind === "attached"
     ? { issue: on("issue_attach_token", "New token", showToken), revoke: on("revoke_attach_token", "Revoke token") }
@@ -358,14 +376,19 @@ function makeAgent(a) {
           if (document.activeElement === document.body) setTimeout(() => buttons.bring.focus({ preventScroll: true }));  // it was off, and that took the keyboard away
         }),
         confirm: on("confirm_stopped", "Confirm it exited") };
-  const row = h("button", { type: "button", className: "row", onclick: () => { opened = opened === a.id ? null : a.id; renderAgents(); } },
+  const row = h("button", { type: "button", className: "row", onclick: () => {
+    opened = opened === a.id ? null : a.id;
+    put(error, "");
+    renderAgents();
+    if (opened) el.scrollIntoView({ block: "nearest" });
+  } },
     face(a.seat), h("span", {}, h("span", { className: "top" }, h("span", {}, a.name), h("span", { className: "state" })), h("span", { className: "second" }, h("span", { className: "on" }, PROVIDER[a.provider]), " ", h("span", { className: "doing" }))));
   const access = a.kind !== "attached" && h("select", { ariaLabel: `Access of ${a.name}` }, ...[...$("modes").querySelectorAll("label")].map((el) => h("option", { value: el.firstElementChild.value }, el.querySelector("b").textContent)));
   if (access) access.onchange = async () => {
     if (!await act("set_mode", { agent_id: a.id, mode: access.value }, error)) access.value = access.dataset.now;
   };
   const el = h("li", { className: `agent ${a.kind}`, ariaLabel: `Agent ${a.name}` }, row,
-    h("div", { className: "more" }, h("p", {}, `${PROVIDER[a.provider]}, ${a.profile} account.`), access ? h("div", {}, h("label", { className: "access" }, "Access", access), h("p", { className: "can" })) : "", brain(a) && h("p", {}, brain(a)), h("p", { className: "workplace" }), h("div", { className: "buttons" }, ...Object.values(buttons))), error);
+    h("div", { className: "more" }, h("p", { className: "now" }), h("p", {}, `${PROVIDER[a.provider]}, ${a.profile} account.`), access ? h("div", {}, h("label", { className: "access" }, "Access", access), h("p", { className: "can" })) : "", h("p", { className: "brain" }), h("p", { className: "workplace" }), h("div", { className: "buttons" }, ...Object.values(buttons))), error);
   el.buttons = buttons;
   return el;
 }
@@ -375,8 +398,11 @@ function updateAgent(el, a) {
   redraw(el.querySelector(".face"), a.seat, mood);
   put(el.querySelector(".state"), word);
   el.querySelector(".state").dataset.mood = mood;
-  put(el.querySelector(".doing"), doing.replace("by the human", "by you"));
+  for (const line of el.querySelectorAll(".doing, .now")) put(line, doing.replace("by the human", "by you"));
+  if (el.was && el.was !== a.state) put(el.lastChild, "");  // it was about how things were
+  el.was = a.state;
   put(el.querySelector(".workplace"), workplace(a));
+  put(el.querySelector(".brain"), brain(a));
   const access = el.querySelector(".access select");
   const settled = a.branch && ("box" in a || state.live);  // with the real AIs on, one with a copy of its own keeps Turbo, and one without never gets it
   if (access) {
@@ -395,7 +421,7 @@ function updateAgent(el, a) {
   if (revoke) return enable(revoke, a.has_token);
   bring.hidden = !("box" in a && a.branch);
   enable(start, !a.launched && !lost && ["stopped", "refused"].includes(a.state));
-  enable(interrupt, a.state === "running");
+  enable(interrupt, a.state === "running" || Boolean(a.until));
   enable(stop, a.launched);
   enable(confirm, lost);
   confirm.hidden = !lost;
@@ -416,30 +442,39 @@ for (const el of document.querySelectorAll("[data-opens]")) el.onclick = () => $
 for (const el of document.querySelectorAll("[data-closes]")) el.onclick = () => el.closest("dialog").close();
 for (const el of document.querySelectorAll("#live dialog")) el.onclose = () => { for (const line of el.querySelectorAll(".error")) put(line, ""); };
 
-const agentForm = $("new-agent").querySelector("form");
+const agentForm = $("new-agent").querySelector("form"), PAYS = { plan: "your subscription", paid: "your API account" };
+// Nothing but the demo and the tests can run Antigravity
+const offered = () => Object.keys(PROVIDER).filter((id) => id !== "antigravity" || !state.live && $("connect").hidden
+  || state.agents.some((a) => a.provider === id) || state.profiles.some((p) => p.provider === id && p.locked && p.binary_path));
 
 function renderForms() {
-  const locked = Object.fromEntries(state.profiles.filter((p) => p.locked).map((p) => [p.provider, p]));
-  sync($("programs"), Object.keys(PROVIDER).map((id) => ({ id })),
+  const locked = Object.fromEntries(state.profiles.filter((p) => p.locked).map((p) => [p.provider, p])), off = !state.live && !$("connect").hidden;
+  sync($("programs"), offered().map((id) => ({ id })),
     ({ id }) => h("label", {}, h("input", { type: "radio", name: "account", required: true }), PROVIDER[id]),
     (el, { id }) => {
       el.firstChild.disabled = !locked[id];
       el.firstChild.value = locked[id] ? `${id}/${locked[id].name}` : "";
     });
   $("no-programs").hidden = Object.keys(locked).length > 0;
+  put($("no-programs"), off ? "Turn on the real AIs under Accounts first." : "No account is approved yet. Approve one under Accounts first.");
   renderNewAgent();
 
+  for (const el of document.querySelectorAll("[data-connected]")) put(el, state.connected[el.dataset.connected] ? `Connected with ${PAYS[state.connected[el.dataset.connected]]}` : "");
+  $("add-account").hidden = $("approve-here").hidden = off;  // the app connects and approves them by itself
   if (!state.profiles.length) $("add-account").open = true;
+  const last = $("add-account").querySelector("[value=antigravity]");
+  last.hidden = last.disabled = !offered().includes("antigravity");
   const order = Object.keys(PROVIDER), profiles = state.profiles.toSorted((a, b) => order.indexOf(a.provider) - order.indexOf(b.provider));
   sync($("profiles"), profiles, (p) => {
     const error = alertLine(), name = `${PROVIDER[p.provider]} ${p.name}`;
     const approve = button("Approve", () => act("lock_provider", { provider: p.provider, profile_name: p.name }, error),
       { ariaLabel: `Approve ${name}`, className: "line" });
     return h("li", { ariaLabel: name }, h("b", {}, PROVIDER[p.provider]), h("span", {}, p.name),
-      h("span", { className: "approved" }, "Approved"), approve, h("code", {}, p.binary_path || (state.live ? "the program that doctor checks" : "no program set, so it can't start")), error);
+      h("span", { className: "approved" }, "Approved"), approve, h("code"), error);
   }, (el, p) => {
     el.querySelector(".approved").hidden = !p.locked;
     el.querySelector("button").hidden = Boolean(p.locked);
+    put(el.querySelector("code"), p.binary_path || !p.config_dir && PAYS[state.connected[p.provider]] || (state.live ? "the program that doctor checks" : "no program set, so it can't start"));
   });
 }
 
@@ -453,6 +488,7 @@ function renderNewAgent() {  // what the form would make, as it is filled in
   $("modes").hidden = kind.checked;
   $("attached-help").hidden = !kind.checked;
   for (const el of [count.parentElement, $("begin")]) el.hidden = kind.checked;
+  count.disabled = kind.checked;  // else the browser looks at a number that nobody sees
   $("brain").hidden = kind.checked || !MODELS[provider];
   if (model.dataset.provider !== provider) {
     model.dataset.provider = provider;
@@ -470,7 +506,12 @@ function renderNewAgent() {  // what the form would make, as it is filled in
 
 for (const el of $("modes").querySelectorAll("label")) el.querySelector("span").append(MODE[el.querySelector("input").value][1]);
 agentForm.oninput = renderNewAgent;
+for (const el of document.querySelectorAll("input[name=name]")) el.addEventListener("input", () => {  // the only form a name can have: it is part of a branch and of a folder
+  const name = el.value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-/, "");
+  if (el.value !== name) el.value = name;
+});
 
+const offFor = (account) => { const [provider, profile] = account.split("/"); return off({ provider, profile }); };
 const onto = (account) => ({ room_id: state.room, provider: account.split("/")[0], profile_name: account.split("/")[1] });
 const GIVEN = {  // what each form gives its action
   create_agent: ({ account, name, kind }) => ({ name, kind, ...onto(account) }),
@@ -487,10 +528,11 @@ const THEN = {
     renderNewAgent();
     if (token) showToken(token);
   },
-  create_agents: (ids, { begin }) => {
+  create_agents: (ids, { account, begin }) => {
     $("new-agent").close();
     renderNewAgent();
-    if (begin) for (const agent_id of ids) act("start_agent", { agent_id }, h("p"));  // why one did not start is in its row
+    if (begin && offFor(account)) $("turn-on").click();
+    else if (begin) act("start_agents", { agent_ids: ids }, h("p"));  // why one did not start is in its row
   },
   create_room: async (room_id, { setup_command, test_command }) => {
     $("new-room").close();
@@ -515,8 +557,9 @@ for (const form of document.querySelectorAll("form[data-action]")) {
   form.onsubmit = async (event) => {
     event.preventDefault();
     if (form.busy) return;
-    const mine = form.busy = new AbortController();
-    const action = form.dataset.action, error = form.querySelector(".error"), given = Object.fromEntries(new FormData(form));
+    const action = form.dataset.action;
+    if (action === "create_agents" && state.needs_git && offFor(form.elements.account.value)) return $("turn-on").click();  // an administrator's agents get their sandbox when they are added
+    const mine = form.busy = new AbortController(), error = form.querySelector(".error"), given = Object.fromEntries(new FormData(form));
     if (given.project_path && (state.needs_git || !given.project_path.startsWith("/"))) {  // an address: this can take minutes. Or a folder that may need git
       put(form.querySelector(".solid"), "Getting the project…");
       freeze(form, true);
@@ -662,12 +705,27 @@ for (const kind of ["scroll", "toggle"]) log.addEventListener(kind, ({ target })
   const end = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   if (end || kind === "toggle" || log.scrollTop < stood) following = end;  // it is not the human who leaves the end when there is less room for it
   stood = log.scrollTop;
+  notice();
 }, true);
+
+let last = null;  // the newest line that the human has had in view
+function notice() {  // that there is more below
+  const newest = $("messages").lastElementChild;
+  if (following || !last?.isConnected) last = newest;
+  $("newest").hidden = log.hidden || last === newest;
+}
+$("newest").onclick = toEnd;
+function toEnd() {
+  following = true;
+  was = "";
+  follow();
+}
 
 function follow() {
   const now = [log.scrollHeight, log.clientHeight, $("messages").lastElementChild?.dataset.key].join();  // one line may go for each that comes
   if (following && now !== was) log.scrollTop = log.scrollHeight;  // only then: nothing else pulls back a human who begins to scroll up
   was = now;
+  notice();
 }
 new ResizeObserver(follow).observe(log);
 
@@ -685,6 +743,7 @@ function renderMessages() {
   shown = { lines: [...shown.lines.slice(0, kept), ...lines], older: kept ? shown.older : state.older };
   shown.lines.forEach((line, i, all) => { line.follows = line.message?.kind === "reasoning" && all[i - 1]?.message?.sender === line.message.sender; });
   const fresh = $("messages").children.length > 0 && !$("log").hidden;
+  const top = $("messages").firstElementChild, at = top?.offsetTop;
   sync($("messages"), shown.lines, (line) => {
     const el = line.answer ? makeAnswer(line.answer) : makeMessage(line.message);
     if (fresh) el.classList.add("new");
@@ -694,6 +753,7 @@ function renderMessages() {
     if (line.message) updateMessage(el, line.message);
   });
   $("older").hidden = !shown.older;
+  if (!following && top?.isConnected) log.scrollTop += top.offsetTop - at;  // older ones came before it: what was being read stays where it is
   $("log").hidden = !lines.length;
   $("start").hidden = lines.length > 0;
   $("spacer").hidden = lines.length > 0 || cards().length > 0;  // a request is always at the bottom, so that its buttons stay put
@@ -709,16 +769,32 @@ function makeMessage(m) {
   if (!by) return h("li", { className: "message from-hub" }, h("b", {}, "Agent Room"), " ", h("p", { className: "body" }, m.body), " ", line);
   const el = h("li", { className: "message from-agent" }, face(by.seat),
     h("div", { className: "head" }, h("b", { className: "who" }, m.sender), h("span", { className: "to-whom" }, `to ${list(m.to.map(([name]) => name)) || "you"}`), line),
-    m.kind === "reasoning" ? reasoning(JSON.parse(m.body)) : h("p", { className: "body" }, m.body));
+    m.kind === "reasoning" ? reasoning(JSON.parse(m.body)) : prose(m.body));
   el.dataset.seat = color(by.seat);
   return el;
 }
 
+// What an agent writes, with what programs like these use most of Markdown: code, headings and bold. It is made of elements, and never of HTML.
+// shortcut: lists, tables and links stay as they were typed; add them if they are missed.
+// Nothing but the marks is left out: a fence with more than the name of a language is none.
+function prose(text) {
+  const el = h("div", { className: "body" });
+  text.split(/^ *```[\w+#.-]*\n([^]*?)(?:^ *``` *(?:\n|(?![^]))|(?![^]))/m).forEach((part, i) => {
+    if (i % 2) return el.append(h("pre", { tabIndex: 0 }, h("code", {}, part.replace(/\n$/, ""))));
+    part.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|^#{1,6} +[^\n]+)/m).forEach((piece, j) => {  // what has a mark is every other one
+      const [, mark, said, title] = j % 2 ? /^(?:(`|\*\*)([^]+)\1|#+ +([^]+))$/.exec(piece) : [];
+      if (piece) el.append(j % 2 ? h(mark === "`" ? "code" : "b", {}, said ?? title) : piece);
+    });
+  });
+  return el;
+}
+
 function updateMessage(el, m) {
-  const names = (wanted) => m.to.filter(([, is]) => is === wanted).map(([name]) => name).join(", ");
-  const queued = names("queued"), delivered = names("delivered");
-  const said = !queued && delivered && m.sender_kind === "agent" ? "Delivered"
-    : [delivered && `Delivered to ${delivered}`, queued && `Queued for ${queued}`].filter(Boolean).join(". ");
+  const names = (wanted) => m.to.filter(([, is]) => is === wanted).map(([name]) => name);
+  const queued = names("queued"), delivered = names("delivered").join(", "), away = queued.filter((name) => state.agents.some((a) => a.name === name && asleep(a)));
+  const waits = queued.filter((name) => !away.includes(name)).join(", ");
+  const said = !queued.length && delivered && m.sender_kind === "agent" ? "Delivered"
+    : [delivered && `Delivered to ${delivered}`, waits && `Queued for ${waits}`, away.length && `Waits until you start ${list(away)}`].filter(Boolean).join(". ");
   put(el.querySelector(".delivery"), said && `${said}, `);
 }
 
@@ -749,12 +825,13 @@ $("older").onclick = () => { limit = shown.lines.length + 200; refresh(); };
 
 function renderStart() {
   const r = here(), approved = Object.fromEntries(state.profiles.filter((p) => p.locked).map((p) => [p.provider, p]));
+  const off = !state.live && !$("connect").hidden, usable = (id) => off ? approved[id]?.binary_path || state.connected[id] : approved[id];  // off: the app can turn the real ones on
   const names = state.agents.map((a) => a.name), awake = state.agents.filter((a) => a.launched || a.state === "attached");
-  sync($("seats"), r ? Object.keys(PROVIDER).map((id) => ({ id })) : [], ({ id }) => {
+  sync($("seats"), r ? offered().map((id) => ({ id })) : [], ({ id }) => {
     const el = button("", async () => {
       const agent = state.agents.find((a) => a.provider === id);
-      if (!agent && !el.account) return $("accounts").showModal();
-      if (el.real && !state.live && !$("connect").hidden) return $("turn-on").click();  // else it is added now and cannot start
+      if (el.first === "accounts") return $("accounts").showModal();
+      if (el.first) return $("turn-on").click();  // else it is added now and cannot start
       const made = agent ?? await act("create_agent", { room_id: state.room, name: id, provider: id, profile_name: el.account, mode: state.only_turbo ? "turbo" : "strict" }, $("start-error"));
       if (made) await act("start_agent", { agent_id: agent ? agent.id : made.result[0] }, $("start-error"));
     }, { className: "seat" });
@@ -764,16 +841,16 @@ function renderStart() {
     const a = state.agents.find((one) => one.provider === id), [mood, word] = a ? stateOf(a) : ["off", ""];
     const asleep = !a || ["Stopped", "Refused"].includes(word);
     el.account = approved[id]?.name;
-    el.real = approved[id]?.binary_path === "";
+    el.first = !a && !usable(id) ? "accounts" : off && !approved[id]?.binary_path ? "turn-on" : "";
     redraw(el.querySelector(".face"), a ? a.seat : null, mood);
-    put(el.querySelector(".small"), !a && !approved[id] ? "Needs an account" : asleep ? "Click to wake up" : ["Idle", "Working", "Attached"].includes(word) ? "In the room" : word);
+    put(el.querySelector(".small"), el.first === "accounts" ? "Needs an account" : asleep ? el.first ? "Click to turn on" : "Click to wake up" : ["Idle", "Working", "Attached"].includes(word) ? "In the room" : word);
     el.ariaPressed = String(!asleep);
     enable(el, asleep);
   });
   const step = $("next-step");
   step.hidden = Boolean(r);
   if (!r) {
-    const first = !Object.keys(approved).length;
+    const first = !offered().some(usable);
     put($("hello"), first ? "First, an account" : "Next, a room");
     put($("hello-more"), first ? $("connect").hidden ? "Start under Accounts: add one and approve it. Then make a room and add an agent." : "Connect Claude Code or Codex under Accounts, with your subscription or an API key. Then make a room and add an agent." : "Make a room for a project. Then add agents to it.");
     put(step, first ? "Accounts" : "New room");
@@ -789,7 +866,11 @@ function renderStart() {
 
 // ---- the composer
 
-const recipients = () => state.agents.filter((a) => !skipped.has(a.id)).map((a) => a.name);
+const chosen = () => state.agents.filter((a) => !skipped.has(a.id)), recipients = () => chosen().map((a) => a.name);
+const atWork = () => chosen().filter((a) => a.state === "running" || a.until);
+const asleep = (a) => a.kind === "spawned" && !a.launched && a.exit_confirmed && ["stopped", "refused"].includes(a.state);
+const met = new Set();  // the agents that were here when the human last looked
+const composerError = $("composer").querySelector(".error");
 
 function renderComposer() {
   const r = here();
@@ -799,10 +880,20 @@ function renderComposer() {
   put($("credits-text"), r.paused ? `Paused: the agents took their ${plural(r.auto_turn_budget, "turn")} without you. Write to them or resume.`
     : `Agents can take ${plural(r.auto_turns_left, r.auto_turns_left < r.auto_turn_budget ? "more turn" : "turn")} before they wait for you.`);
   $("credits-text").title = `${r.auto_turns_left} of ${r.auto_turn_budget} left`;
+  $("credits-text").hidden = !r.paused && r.auto_turns_left > 2;  // else there is nothing to know
   $("resume").hidden = !r.paused;
   put($("to-label"), state.agents.length ? "To" : "Nobody here yet");
+  const began = $("text").value.trim() || state.agents.some((a) => skipped.has(a.id)), known = state.agents.some((a) => met.has(a.id));
+  for (const a of state.agents) {  // one that joins while the human writes, or has picked some, was not meant
+    if (known && began && !met.has(a.id)) skipped.add(a.id);
+    met.add(a.id);
+  }
   sync($("to"), state.agents, (a) => h("label", { className: "chip" },
-    h("input", { type: "checkbox", checked: !skipped.has(a.id), onchange: (e) => { e.target.checked ? skipped.delete(a.id) : skipped.add(a.id); renderSend(); } }),
+    h("input", { type: "checkbox", checked: !skipped.has(a.id), onchange: (e) => {
+      e.target.checked ? skipped.delete(a.id) : skipped.add(a.id);
+      put(composerError, "");
+      renderSend();
+    }, onclick: ({ detail }) => { if (detail) $("text").focus(); } }),  // with the mouse: they write on. The keyboard goes on to the next one
     face(a.seat), a.name), (el, a) => {
     el.dataset.seat = color(a.seat);
     redraw(el.querySelector(".face"), a.seat, stateOf(a)[0]);
@@ -811,17 +902,29 @@ function renderComposer() {
 }
 
 function renderSend() {
-  const to = recipients();
-  $("text").placeholder = !state.agents.length ? "Add an agent first" : !to.length ? "Pick who this is for"
+  const to = recipients(), text = $("text").value, busy = atWork().length > 0;
+  $("text").placeholder = !state.agents.length ? "Add an agent first" : !to.length ? "Pick who this is for" : busy ? "⌘⏎ to queue"
     : `Message ${to.length > 1 && to.length === state.agents.length ? "everyone" : list(to)}`;
-  $("send").disabled = !to.length || !$("text").value.trim();
+  $("send").disabled = !to.length || !text.trim();
+  $("halt").hidden = !busy || Boolean(text.trim());
+  $("send").hidden = !$("halt").hidden;
   const boxed = state.agents.some((a) => "box" in a && to.includes(a.name));
-  put($("keys"), !$("text").value.startsWith("/") ? "Enter sends, ⌘ Enter queues"
-    : `/persistent goes on until it's done, ${boxed ? "but with Turbo your own skills don't work" : "/name uses your skill of that name"}`);
+  put($("keys"), !text.startsWith("/") ? "" : "/persistent goes on until it's done, /ponytail-review and /ponytail-audit look for what to fix, "
+    + (boxed ? "but with Turbo your own skills don't work" : "/name uses your skill of that name"));
+  renderModels();
+  entitle();
 }
 
-$("resume").onclick = () => act("resume_room", { room_id: state.room }, $("composer").querySelector(".error"));
-$("text").oninput = renderSend;
+$("halt").onclick = button("", async (_, { detail }) => {
+  if (detail > 1) return;  // the second half of a double click on Send, which was here
+  await Promise.all(atWork().map((a) => act("interrupt_agent", { agent_id: a.id }, composerError)));
+  $("text").focus();
+}).onclick;
+$("resume").onclick = () => act("resume_room", { room_id: state.room }, composerError);
+$("text").oninput = () => {
+  put(composerError, "");
+  renderSend();
+};
 let later = false;  // the message that is being sent is for when the agents are done, and not for between two of their steps
 $("text").onkeydown = (event) => {
   if (event.key !== "Enter" || event.shiftKey || event.altKey || event.isComposing) return;  // with Shift or Option it is a new line
@@ -830,26 +933,215 @@ $("text").onkeydown = (event) => {
   $("composer").requestSubmit();
   later = false;
 };
+const THEIRS = ["clear", "compact", "config", "cost", "fast", "help", "login", "logout", "mcp", "permissions", "resume", "status"];  // commands of Claude Code's own window, and no skills
+
+// Sends it, and starts who is stopped: else nobody would read it. Why one does not start is in its row.
+async function send(to, text, later) {
+  const sent = await act("post", { room_id: state.room, to: to.map((a) => a.name), text, later }, composerError), sleepers = to.filter(asleep);
+  if (!sent || !sleepers.length) return sent;
+  if (sleepers.some(off)) $("turn-on").click();
+  else act("start_agents", { agent_ids: sleepers.map((a) => a.id) }, composerError);
+  return sent;
+}
+
 $("composer").onsubmit = async (event) => {
   event.preventDefault();
-  const form = event.target, box = $("text"), text = box.value, sentFrom = state.room, to = recipients(), error = form.querySelector(".error");
-  if (form.busy || !text.trim() || !to.length) return;
-  const [, command, rest = ""] = /^\/([a-z][\w-]*(?::[\w-]+)*):?(?:\s+([^]*))?$/i.exec(text.trimEnd()) ?? [], goes = command?.toLowerCase() === "persistent";
-  const until = $("until").value, minutes = Number(until) || (goes ? 120 : 0);
-  const words = goes ? rest : command ? `Use your skill ${command} ($${command}) for this.\n\n${rest}`.trim() : text;  // Claude Code finds it by the name, Codex by the $
-  if (minutes && to.length > 1) return put(error, "Only one agent at a time can go on until it's done. Pick which one.");
+  const form = event.target, box = $("text"), text = box.value, sentFrom = state.room, to = chosen(), error = composerError;
+  const [, command, rest = ""] = /^\/([a-z][\w-]*(?::[\w-]+)*):?(?:\s+([^]*))?$/i.exec(text.trimEnd()) ?? [], what = command?.toLowerCase();
+  if (form.busy || !text.trim()) return;
+  if (what === "model") {
+    box.value = "";
+    renderSend();
+    if ($("pill").hidden) return put(error, state.agents.length ? "Pick who this is for." : "Add an agent first.");
+    return $("models").showPopover();
+  }
+  if (THEIRS.includes(what)) return put(error, `/${what} only works in Claude Code's own window, so it was not sent.`);
+  if (!to.length && what !== "ponytail") return put(error, state.agents.length ? "Pick who this is for." : "Add an agent first.");
+  const until = $("until").value, minutes = Number(until) || (what === "persistent" ? 120 : 0);
+  const words = what === "persistent" ? rest : command && !["ponytail-review", "ponytail-audit"].includes(what)  // the hub knows these two
+    ? `Use your skill ${command} ($${command}) for this.\n\n${rest}`.trim() : text;  // Claude Code finds it by the name, Codex by the $
+  if (what !== "ponytail" && minutes && to.length > 1) return put(error, "Only one agent at a time can go on until it's done. Pick which one.");
   form.busy = true;
-  const sent = await (minutes ? act("persist", { agent_id: state.agents.find((a) => a.name === to[0]).id, text: words, minutes }, error)
-    : act("post", { room_id: sentFrom, to, text: words, later }, error));
+  const sent = await (what === "ponytail" ? act("set_ponytail", { room_id: sentFrom, level: rest.trim().toLowerCase() || "full" }, error)
+    : minutes ? act("persist", { agent_id: to[0].id, text: words, minutes }, error) : send(to, words, later));
   form.busy = false;
   if (!sent) return;
+  if (state.room === sentFrom) toEnd();
   if (state.room !== sentFrom) return void drafts.delete(sentFrom);
-  if ($("until").value === until) $("until").value = "";
+  if (what !== "ponytail" && $("until").value === until) $("until").value = "";
   if (box.value === text) {  // else more was typed meanwhile
     if (document.activeElement === $("send")) box.focus();  // it is about to be off
     box.value = "";
-    renderSend();
   }
+  renderSend();
+};
+
+// The model of the agents that the message is for, and how hard they think: both can change while they work.
+
+const thinkers = () => chosen().filter((a) => MODELS[a.provider] && a.kind !== "attached");
+let changing = 0;  // changes that are on their way: until then the slider stays where the human put it
+
+function renderModels() {
+  const who = thinkers(), providers = Object.keys(MODELS).filter((p) => who.some((a) => a.provider === p)), several = providers.length > 1;
+  const names = [...new Set(who.map(modelOf))], efforts = new Set(who.map((a) => a.effort ?? "")), effort = [...efforts][0];
+  const word = !who.length ? "" : efforts.size > 1 ? "Mixed" : EFFORT[effort] ?? "Auto";
+  $("pill").hidden = !chosen().some((a) => a.kind !== "attached");
+  put($("pill-model"), names.length > 2 ? `${names.length} models` : names.join(", ") || "Options");
+  for (const el of [$("pill-effort"), $("menu-effort")]) put(el, word);
+  $("pill-until").hidden = !$("until").value;
+  $("pill").ariaBusy = String(changing > 0);
+  const entries = (p, which) => [...several ? [{ id: p, title: PROVIDER[p] }] : [], ...which.map(([model, name]) => ({ id: `${p}/${model}`, p, model, name }))];
+  const first = providers.flatMap((p) => entries(p, Object.entries(MODELS[p]).slice(0, FIRST)));
+  let n = 0;
+  for (const one of first) if (!one.title) one.n = ++n;
+  sync($("first-models"), first, makeModel, updateModel);
+  sync($("more-models"), providers.flatMap((p) => entries(p, [["", "Default"], ...Object.entries(MODELS[p]).slice(FIRST)])), makeModel, updateModel);
+  $("has-more").hidden = !who.length;
+  put($("thinker"), who.length ? names.join(", ") : "These agents choose by themselves how hard to think.");
+  $("hard").disabled = $("auto-effort").disabled = !who.length;
+  if (!changing && !$("hard").matches(":active")) {
+    $("hard").value = effort ? EFFORTS.indexOf(effort) : 2;
+    $("thinking").dataset.word = word;
+  }
+  sayEffort();
+  $("endless").ariaPressed = String(Boolean($("until").value));
+}
+
+function sayEffort() {
+  const word = $("thinking").dataset.word;
+  put($("thinks"), word);
+  $("hard").ariaValueText = word;
+  $("hard").classList.toggle("unset", word === "Auto" || word === "Mixed");
+  $("hard").dataset.at = $("hard").value;
+}
+
+function makeModel({ p, model, name, title }) {
+  if (title) return h("p", { className: "small" }, title);
+  const el = h("button", { type: "button", className: "plain" }, h("span", {}, name), h("span", { className: "n" }), icon("yes"));
+  el.onclick = () => {
+    $("models").hidePopover();
+    setBrain(thinkers().filter((a) => a.provider === p), { model: model || null });
+  };
+  return el;
+}
+
+function updateModel(el, { p, model, n, title }) {
+  if (title) return;
+  const on = thinkers().filter((a) => a.provider === p).every((a) => model ? thinksFor(a) === model : !a.model);
+  el.ariaPressed = String(on);
+  put(el.querySelector(".n"), n && !on ? String(n) : "");
+}
+
+async function setBrain(agents, change) {
+  changing++;
+  for (const a of agents) Object.assign(a, change);  // until the hub's answer
+  renderModels();
+  await Promise.all(agents.map((a) => act("set_brain", { agent_id: a.id, ...change }, composerError)));
+  changing--;
+  refresh();  // what was refused is as it was
+}
+
+const menus = [...$("models").querySelectorAll("[data-menu]")];
+function menu(name) {
+  for (const el of menus) el.ariaExpanded = String(!($(el.dataset.menu).hidden = el.dataset.menu !== name));
+}
+for (const el of menus) {
+  el.onpointerenter = () => menu(el.dataset.menu);
+  el.onclick = ({ detail }) => {
+    menu(el.dataset.menu);
+    if (!detail) $(el.dataset.menu).querySelector(el.dataset.menu === "thinking" ? "input" : "button").focus();  // the keyboard goes on there
+  };
+}
+$("models").ontoggle = (event) => {
+  menu();
+  if (event.newState !== "open" && [document.body, $("pill")].includes(document.activeElement)) $("text").focus();  // they write on
+  if (event.newState === "open") ($("first-models").querySelector("[aria-pressed=true]") ?? $("models").querySelector("button:not([hidden])")).focus();
+};
+$("models").onkeydown = (event) => {
+  const at = event.target.closest(".menu"), all = at ? [...at.querySelectorAll("button")].filter((el) => el.offsetParent) : [], step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  const key = /^[1-9]$/.test(event.key) && [...$("first-models").querySelectorAll("button")][event.key - 1];
+  if (!key && !step || event.target.matches("input, select")) return;
+  event.preventDefault();
+  if (key) key.click();
+  else all.at((all.indexOf(event.target) + step) % all.length)?.focus();
+};
+$("hard").oninput = () => {
+  $("thinking").dataset.word = EFFORT[EFFORTS[$("hard").value]];
+  sayEffort();
+};
+$("hard").onchange = $("hard").onclick = () => {  // a click where the knob stands for Auto or Mixed changes no value
+  const effort = EFFORTS[$("hard").value];
+  if (thinkers().some((a) => a.effort !== effort)) setBrain(thinkers(), { effort });
+};
+$("auto-effort").onclick = () => setBrain(thinkers(), { effort: null });
+$("until").onchange = renderModels;
+$("endless").onclick = () => {
+  $("until").value = $("until").value ? "" : "120";
+  renderModels();
+};
+
+// ---- ponytail: the rules that every agent here works by, and what their turns took
+
+const TAIL = "agent-room-tail", LEVELS = ["off", "lite", "full", "ultra"];
+const money = (n) => n === null ? "–" : `$${n.toFixed(2)}`;
+const amount = (n) => !n ? "–" : n < 1e3 ? `${n}` : n < 1e6 ? `${(n / 1e3).toFixed(1)}k` : `${(n / 1e6).toFixed(1)}M`;
+function took(ms) {
+  const s = Math.round(ms / 1000), m = Math.floor(s / 60);
+  return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : m ? `${m}m ${s % 60}s` : `${s}s`;
+}
+
+function tail() {  // what is in the bar, as it is in Copy too: a name, its value, and a word about that
+  const { spent } = here(), run = state.runs.find((one) => ["passed", "failed", "timed out", "error"].includes(one.state));
+  const tests = state.runs.some((one) => ["queued", "running"].includes(one.state)) ? ["running", ""] : run
+    ? [run.state === "error" ? "could not run" : run.state, `on ${run.commit_sha.slice(0, 7)}, ${clock(new Date(run.created_at))}`] : ["–", "none yet"];
+  return [["cost", money(spent.total_cost_usd), spent.total_cost_usd === null ? "" : "Claude Code's count"], ["tokens", amount(spent.total_tokens), plural(spent.turns, "turn")],
+    ["agent time", took(spent.duration_ms), spent.turns ? `⌀ ${took(spent.duration_ms / spent.turns)} / turn` : ""], ["tests", ...tests]];
+}
+
+function renderTail() {
+  const r = here(), open = localStorage.getItem(TAIL) === "open";
+  $("tail").hidden = !state.agents.length;
+  if (!r) return;
+  const all = tail(), [[, cost], , [, time], [, tests]] = all, mood = { passed: "ok", running: "work", "–": "" }[tests] ?? "bad";
+  $("tail").classList.toggle("open", open);
+  $("tail").dataset.level = r.ponytail;
+  put($("tail-level"), r.ponytail);
+  put($("tail-cost"), cost === "–" ? "" : cost);
+  put($("tail-time"), r.spent.turns ? time : "");
+  put($("tail-tests"), { ok: "✓ tests", bad: "✗ tests", work: "tests…", "": "" }[mood]);
+  $("tail-tests").dataset.mood = mood;
+  put($("tail-more"), open ? "Compact" : "Details");
+  $("tail-more").ariaExpanded = String(open);
+  for (const el of $("levels").children) el.ariaPressed = String(el.textContent === r.ponytail);
+  sync($("tail-all"), all.map(([id]) => ({ id })), ({ id }) => h("div", {}, h("dt", {}, id), h("dd"), h("dd", { className: "small" })), (el, { id }) => {
+    const [, value, more] = all.find(([name]) => name === id);
+    put(el.children[1], value);
+    if (id === "tests") el.children[1].dataset.mood = mood;
+    put(el.children[2], more);
+  });
+  const cells = ({ turns, duration_ms, total_tokens, total_cost_usd }) => [String(turns), took(duration_ms), amount(total_tokens), money(total_cost_usd)];
+  const line = (el, name, spent) => [name, ...cells(spent)].forEach((text, i) => put(el.children[i] ?? el.appendChild(h(i ? "td" : "th")), text));
+  const sum = (what) => state.rooms.reduce((n, one) => one.spent[what] === null ? n : (n ?? 0) + one.spent[what], what === "total_cost_usd" ? null : 0);
+  sync($("board-rooms"), state.rooms, () => h("tr"), (el, one) => line(el, one.name, one.spent));
+  line($("board-all"), "All", Object.fromEntries(["turns", "duration_ms", "total_tokens", "total_cost_usd"].map((what) => [what, sum(what)])));
+}
+
+$("levels").append(...LEVELS.map((level) => h("button", { type: "button", className: "plain", onclick: () => act("set_ponytail", { room_id: state.room, level }, composerError) }, level)));
+$("tail-more").onclick = () => {
+  localStorage.setItem(TAIL, $("tail").classList.contains("open") ? "" : "open");
+  renderTail();
+};
+for (const el of document.querySelectorAll("[data-tail]")) el.onclick = async ({ detail }) => {
+  if (detail > 1) return;  // a double click is one
+  if (!chosen().length) return put(composerError, "Pick who this is for.");
+  if (await send(chosen(), `/ponytail-${el.dataset.tail}`, true)) toEnd();
+};
+$("tail-copy").onclick = () => {
+  const text = [`Ponytail ${here().ponytail}, room ${here().name}`, ...tail().map(([name, value, more]) => `${name}: ${value}${more && ` (${more})`}`)].join("\n");
+  document.addEventListener("copy", (event) => { event.clipboardData.setData("text/plain", text); event.preventDefault(); }, { once: true });
+  document.execCommand("copy");  // the Mac app gives the page no permission for the clipboard, and this needs none
+  put($("tail-copy"), "Copied");
+  setTimeout(() => put($("tail-copy"), "Copy"), 1500);
 };
 
 // ---- permission requests
@@ -865,7 +1157,8 @@ $("composer").onsubmit = async (event) => {
 //   not moved until it is carried out. A press can be made long before the page hears of it, so it goes by the time of the press.
 // - If scrolling hides what the keyboard is on, the keyboard lets go of it.
 // - No Allow or Deny comes to a mouse that rests: both go to the other end of their row. And a press of the mouse counts only
-//   on a button that the human brought it to.
+//   on a button that the human brought it to, while no menu covers the page, and as the first of a double click: the menu of the models
+//   lies over the request, and closes with the first.
 
 const announced = new Set(), strips = $("strips");
 const GAP = 10, STAYS = 4000;  // px under a request, and around a button; ms a decided one is shown at least
@@ -991,12 +1284,13 @@ function askFirst(event) {
 
 let going = [], ended = 0;  // the agents that go on until they are done, in every room, and how many of them have ended while the human was elsewhere
 onfocus = () => { if (ended) { ended = 0; entitle(); } };
-function entitle() {  // the Mac app goes by it: the number is in the Dock, a ✓ is a task that has ended, and it asks before a file that is not saved is lost
+function entitle() {  // the Mac app goes by it: the number is in the Dock, a ✓ is a task that has ended, and it asks before a file that is not saved, or a message that is not sent, is lost
   const n = state.requests.filter((r) => r.waiting).length;
   if (!document.hasFocus()) ended += going.filter((id) => !state.tasks.includes(id)).length;
   going = state.tasks;
-  document.title = `${n ? `(${n}) ` : ""}${unsaved ? "● " : ""}${ended ? `✓${ended > 1 ? ended : ""} ` : ""}Agent Room`;
-  onbeforeunload = unsaved ? askFirst : null;  // only then: a page that hangs could not be closed with it
+  const mine = unsaved || state.rooms.some((r) => (r.id === state.room ? $("text").value : drafts.get(r.id)?.[0] ?? "").trim());
+  document.title = `${n ? `(${n}) ` : ""}${mine ? "● " : ""}${ended ? `✓${ended > 1 ? ended : ""} ` : ""}Agent Room`;
+  onbeforeunload = mine ? askFirst : null;  // only then: a page that hangs could not be closed with it
 }
 
 function renderCards(waiting) {
@@ -1081,7 +1375,7 @@ for (const kind of ["pointerover", "pointermove", "pointerdown", "pointerup"]) a
   if (kind === "pointermove") held = null;  // no word of it comes while a scroll bar is held
   if (kind === "pointerdown") {
     const key = target.closest?.(".allow, .deny");
-    armed = key && event.timeStamp >= still && (!rests || last?.on === key) ? key : null;
+    armed = key && !$("models").matches(":popover-open") && event.timeStamp >= still && (!rests || last?.on === key) ? key : null;
     inSight = sighted();
     held = [viewed, $("live")].includes(target) ? viewed : null;  // on a scroll bar
     if (held) turn(event);
@@ -1153,7 +1447,7 @@ function makeCard(r) {
   const error = alertLine(), outcome = h("p", { className: "outcome", tabIndex: -1 });
   const decide = (allow) => async (key, { detail }) => {
     const place = () => { const { x, y } = key.parentElement.getBoundingClientRect(), eye = visualViewport; return `${x - eye.offsetLeft} ${y - eye.offsetTop} ${eye.scale}`; };
-    const counts = () => still < Infinity && seen(key) && (!detail || armed === key), before = place();
+    const counts = () => still < Infinity && seen(key) && (!detail || detail === 1 && armed === key), before = place();
     // While the page is busy, the screen scrolls on without it. The second frame from now tells: the first may have been on its way before.
     for (let frame = 0; frame < 2 && counts(); frame++) await new Promise(requestAnimationFrame);
     if (!counts() || place() !== before) return el.focus({ preventScroll: true });  // this decides nothing. The request comes into view, for another press

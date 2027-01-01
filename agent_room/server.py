@@ -10,6 +10,7 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from starlette.applications import Starlette
 
+from . import ponytail
 from .hub import Hub, HubError
 from .sanitize import scrub
 from .web import Ui
@@ -48,7 +49,8 @@ BOX = (
 
 
 def instructions(choice):
-    return ROOM_INSTRUCTIONS + (LEAD if choice.get("lead") else "") + (TURBO if choice.get("turbo") else "") + (BOX if "box" in choice else "")
+    own = ROOM_INSTRUCTIONS + (LEAD if choice.get("lead") else "") + (TURBO if choice.get("turbo") else "") + (BOX if "box" in choice else "")
+    return f"{own}\n\n{ponytail.rules(choice.get('ponytail', 'off'))}".rstrip()
 
 
 def _caller(hub: Hub, ctx: Context):

@@ -657,6 +657,149 @@ class Page(Repository, UiCase):
         await self.press(page, "Save mine")
         await until(self.disk.exists)
 
+    async def test_what_an_agent_changes_moves_neither_the_lines_in_view_nor_the_cursor(self):
+        page, lines = self.page, [f"const line{n} = {n};" if n % 5 else "" for n in range(1, 801)]
+        in_view = """() => { const editor = [...document.querySelectorAll(".editor")].find((el) => !el.hidden).shadowRoot, top = editor.querySelector(".cm-scroller").getBoundingClientRect().top;
+            return [...editor.querySelectorAll(".cm-line")].filter((el) => el.getBoundingClientRect().bottom > top + 1 && el.textContent)[0].textContent; }"""
+        self.disk.write_text("\n".join(lines))
+        await self.file()
+        await page.locator(".editor .cm-scroller").evaluate("(el) => { el.scrollTop = 8000; }")
+        await page.locator(".editor .cm-line", has_text="const line411 ").click()
+        first = await page.evaluate(in_view)
+        self.assertRegex(first, "line40")
+        for n, change in enumerate((lambda now: [*now, "the end"], lambda now: ["a header"] * 40 + now, lambda now: ["new" if "line3 " in line or "line612 " in line else line for line in now])):
+            lines = change(lines)
+            self.disk.write_text("\n".join(lines))
+            self.hub.create_agent(self.room, f"bob{n}", "codex", "sim", "strict")
+            async with page.expect_response(lambda answer: "read_file" in answer.url):
+                pass
+            await asyncio.sleep(0.5)
+            self.assertEqual(await page.evaluate(in_view), first)
+        await page.keyboard.press("End")
+        await page.keyboard.type(" // HERE")
+        self.disk.write_text("\n".join(["another"] * 7 + lines))
+        await page.keyboard.press("ControlOrMeta+s")
+        await self.press(page, "Take the one on disk")
+        await asyncio.sleep(0.5)
+        self.assertEqual(await page.evaluate(in_view), first)
+        await page.keyboard.type(" // HERE")
+        await page.keyboard.press("ControlOrMeta+s")
+        await until(lambda: "const line411 = 411; // HERE\n" in self.disk.read_text())
+
+    async def test_a_file_that_changes_while_it_is_out_of_view_keeps_its_place(self):
+        page, lines = self.page, [f"const line{n} = {n};" for n in range(1, 801)]
+        self.disk.write_text("\n".join(lines))
+        await page.set_viewport_size({"width": 1000, "height": 800})
+        await page.locator("#views").get_by_text("Code").click()
+        await self.file()
+        await page.locator(".cm-scroller").evaluate("(el) => { el.scrollTop = 8000; }")
+        await expect(page.locator(".cm-line", has_text="const line410 ")).to_be_in_viewport()
+        await page.locator("#views").get_by_text("Chat").click()
+        self.disk.write_text("\n".join(["a header"] * 40 + lines))
+        async with page.expect_response(lambda answer: "read_file" in answer.url):
+            self.hub.create_agent(self.room, "bob", "codex", "sim", "strict")
+        await asyncio.sleep(0.5)
+        await page.locator("#views").get_by_text("Code").click()
+        await expect(page.locator(".cm-lineNumbers")).to_contain_text("450")  # what is new is there
+        await expect(page.locator(".cm-line", has_text="const line410 ")).to_be_in_viewport()
+
+    async def test_the_file_in_view_is_saved_and_closed_wherever_the_keyboard_is(self):
+        page = self.page
+        text = page.locator(".editor:not([hidden]) .cm-content")
+        Path(self.project, "b.txt").write_text("two")
+        await self.file("b.txt", None)
+        await self.file("a.txt", None)
+        await self.file()
+        await self.press(page.locator("#tabs"), "b.txt")
+        await self.press(page, "Close snake.js")  # in the background
+        await self.text("two")
+        await expect(text).to_be_focused()
+        await page.keyboard.type("x")
+        await self.press(page, "Save")
+        await expect(page.locator("#save")).to_be_disabled()
+        await page.keyboard.type("y")  # the keyboard is still there
+        await page.get_by_label("Message", exact=True).click()
+        await page.keyboard.press("ControlOrMeta+s")
+        await until(lambda: Path(self.project, "b.txt").read_text() == "xytwo")
+        await text.press("z")
+        Path(self.project, "b.txt").write_text("other")
+        await page.keyboard.press("ControlOrMeta+s")
+        await self.press(page, "Save mine")
+        await page.keyboard.type("!")
+        await self.text("xyz!two")
+        self.agree = False
+        await page.keyboard.press("ControlOrMeta+w")
+        await until(lambda: self.asked_to == ["confirm"])
+        await self.text("xyz!two")
+        self.agree = True
+        await self.terminal()
+        await page.keyboard.type("echo a b")
+        await page.keyboard.press("Control+w")  # the shell's own: it takes a word back
+        await page.keyboard.type("c\n")
+        await self.printed("echo a c\na c\n")
+        await self.text("xyz!two")
+        await self.press(page, "Default")
+        await expect(page.locator("#code")).to_be_hidden()
+        await page.keyboard.press("ControlOrMeta+w")
+        await self.press(page, "Developer")
+        await expect(page.locator("#code")).to_be_visible()
+        await self.text("xyz!two")
+        await page.get_by_label("Message", exact=True).focus()
+        await page.keyboard.press("ControlOrMeta+w")
+        await self.text("one")
+        await page.keyboard.press("ControlOrMeta+w")
+        await expect(page.locator("#no-file")).to_be_visible()
+        await page.keyboard.press("ControlOrMeta+w")
+        self.assertEqual(self.asked_to, ["confirm"] * 2)
+
+    async def test_a_click_on_a_terminals_name_brings_it_back(self):
+        page = self.page
+        await self.terminal()
+        await page.get_by_role("button", name="Show the terminals").click()
+        await expect(page.locator("#screens")).to_be_hidden()
+        await page.get_by_role("button", name="Terminal 1", exact=True).click()
+        await expect(page.locator(".xterm-helper-textarea")).to_be_focused()
+        await page.keyboard.type("echo he''re\n")
+        await self.printed("^here$|\nhere\n")
+
+    async def test_the_list_of_files_stays_as_the_human_left_it(self):
+        page = self.page
+        agent_id = await self.launch("bob", "codex")
+        Path(self.project, "src", "deep").mkdir()
+        Path(self.worktree(agent_id), "lib").mkdir()
+        Path(self.worktree(agent_id), "lib", "x.js").write_text("")
+        await page.locator("#tree summary", has_text="src").click()
+        await page.locator("#tree summary", has_text="deep").click()
+        await page.get_by_label("Whose files").select_option("bob's copy")
+        await page.locator("#tree summary", has_text="lib").click()
+        await page.locator(".room", has_text="demo").click()
+        await expect(page.locator("#tree details")).to_have_count(0)
+        await page.locator(".room", has_text="code").click()
+        await expect(page.locator("#tree button", has_text="x.js")).to_be_visible()
+        await expect(page.get_by_label("Whose files").locator("option:checked")).to_have_text("bob's copy")
+        await page.get_by_label("Whose files").select_option("Your folder")
+        await expect(page.locator("#tree button", has_text="snake.js")).to_have_attribute("title", "snake.js")
+        await expect(page.locator("#tree details[open]")).to_have_count(2)
+        await page.locator("#tree summary", has_text="src").click()
+        await expect(page.locator("#tree button", has_text="snake.js")).to_be_hidden()
+        for path in ("src/player.js", "new/folder/plan.md"):  # one there and closed, and one that is made with it
+            await self.press(page, "New file")
+            dialog = page.get_by_role("dialog", name="New file")
+            await dialog.get_by_role("textbox").fill(path)
+            await self.press(dialog, "Create file")
+            await expect(page.locator("#tree button", has_text=path.split("/")[-1])).to_be_visible()
+
+    async def test_the_names_of_the_looks_fit_beside_a_scroll_bar(self):
+        browser = await self.browser.browser_type.launch(ignore_default_args=["--hide-scrollbars"])  # one that takes room, as on a Mac with a mouse
+        self.addAsyncCleanup(browser.close)
+        page = await browser.new_page(viewport={"width": 1280, "height": 560})
+        await page.goto(self.server.ui.invite())
+        await page.locator(".room", has_text="code").click()
+        await expect(page.locator("#tree")).to_contain_text("a.txt")
+        side, names = await page.evaluate("[document.querySelector('#side'), ...document.querySelectorAll('#looks button')].map((el) => [el.offsetWidth - el.clientWidth, el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth]).reduce((all, one, n) => { all[Number(n > 0)].push(one); return all; }, [[], []])")
+        self.assertGreater(side[0][0], 5)  # the bar is there
+        self.assertEqual(names, [[0, 0, 0]] * 3)
+
     async def test_what_is_not_saved_is_not_lost_without_a_question(self):
         page = self.page
         await self.file()

@@ -433,9 +433,9 @@ class Contract(M2Case):
                 await self.turn(agent_id)
                 await self.finished(agent_id)
                 chat = [r[0] for r in self.q("SELECT body FROM messages WHERE sender_agent_id=? AND kind='chat'", agent_id)]
-                self.assertEqual(len(chat), 1)
-                self.assertTrue(chat[0].startswith("Parsed it. "), chat)
-                self.assertEqual(chat[0].count("[REDACTED]"), 3)
+                self.assertEqual(chat[:-1], ["Reading the grammar."] if provider == "claude" else [])  # said between its steps
+                self.assertTrue(chat[-1].startswith("Parsed it. "), chat)
+                self.assertEqual(chat[-1].count("[REDACTED]"), 3)
                 for row in self.q("SELECT type, payload_json FROM events WHERE agent_id=?", agent_id):
                     payload = json.loads(row[1])
                     self.assertLessEqual(set(payload), {"type", "session_id", "state", "text", "summaries", "usage",

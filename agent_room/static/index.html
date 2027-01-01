@@ -21,6 +21,9 @@
   <symbol id="i-run" viewBox="0 0 24 24"><path d="M5 7l5 5-5 5M12.5 17H19"/></symbol>
   <symbol id="i-no" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
   <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-halt" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4" fill="currentColor"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M4 4v5h5M4.6 9A8.5 8.5 0 1 1 3.5 13"/></symbol>
+  <symbol id="i-endless" viewBox="0 0 24 24"><path d="M12 12c-2-2.7-3.7-4-5.5-4a4 4 0 0 0 0 8c1.8 0 3.5-1.3 5.5-4s3.7-4 5.5-4a4 4 0 0 1 0 8c-1.8 0-3.5-1.3-5.5-4Z"/></symbol>
   <symbol id="i-yes" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
 </svg>
 <p id="offline" role="alert" hidden></p>
@@ -77,6 +80,7 @@
         <ol id="messages"></ol>
       </div>
     </div>
+    <button type="button" class="line" id="newest" hidden><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg> New messages</button>
 
     <section id="start" aria-label="Start this room" hidden>
       <div class="card">
@@ -98,24 +102,57 @@
       </div>
       <div id="strips" tabindex="-1" role="region" aria-label="Permission requests" hidden><ol id="cards"></ol></div>
 
+      <section id="tail" aria-label="Ponytail" title="Ponytail: every agent here looks for the smallest change that does the whole job." hidden>
+        <div class="tail-head">
+          <p id="tail-short"><b id="tail-level"></b><span id="tail-cost"></span><span id="tail-time"></span><span id="tail-tests"></span></p>
+          <div id="levels" role="group" aria-label="Ponytail's level"></div>
+          <div class="tail-acts">
+            <button type="button" class="plain" id="tail-copy">Copy</button>
+            <button type="button" class="plain" data-tail="review" title="The agents you picked below review the latest changes. They change nothing.">Review</button>
+            <button type="button" class="plain" data-tail="audit" title="The agents you picked below look through the whole project. They change nothing.">Audit</button>
+            <button type="button" class="plain" data-opens="board">Board</button>
+            <button type="button" class="plain" id="tail-more" aria-controls="tail-all">Details</button>
+          </div>
+        </div>
+        <dl id="tail-all"></dl>
+      </section>
+
       <form id="composer" aria-label="Write to the room">
         <div class="box">
+          <button type="button" class="plain square" data-opens="new-agent" aria-label="Add another agent" title="Add another agent"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
           <label for="text" class="unseen">Message</label>
           <textarea id="text" rows="1"></textarea>
-          <div class="to">
-            <span id="to-label">To</span>
-            <div id="to" role="group" aria-label="To"></div>
-            <label class="until"><span class="unseen">How long it goes on</span><select id="until" title="Until it's done: after each turn Agent Room tests its last commit and tells it the result.">
+          <button type="button" id="halt" class="plain square" aria-label="Interrupt" title="Interrupt their turn" hidden><svg class="icon" aria-hidden="true"><use href="#i-halt"/></svg></button>
+          <button id="send" class="solid" aria-label="Send" title="Enter: an agent at work reads it after its current step. ⌘ Enter: only when it's done. Shift Enter: a new line."><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button>
+        </div>
+        <div class="to">
+          <span id="to-label">To</span>
+          <div id="to" role="group" aria-label="To"></div>
+          <button type="button" id="pill" popovertarget="models" aria-label="Model and effort" aria-describedby="pill-model pill-effort pill-until"><span id="pill-model"></span><span id="pill-effort"></span><span id="pill-until" hidden>· Until done</span></button>
+        </div>
+        <p class="error" role="alert"></p>
+        <p id="credits"><span id="credits-text"></span> <button type="button" class="line" id="resume" hidden>Resume</button> <span id="keys"></span></p>
+        <div id="models" popover role="dialog" aria-label="Model and effort">
+          <div class="menu">
+            <div id="first-models" role="group" aria-label="Model"></div>
+            <button type="button" class="plain" data-menu="thinking">Effort <span id="menu-effort"></span><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button>
+            <button type="button" class="plain" data-menu="more-models" id="has-more">More models <svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button>
+          </div>
+          <div id="more-models" class="menu" role="group" aria-label="More models" hidden></div>
+          <div id="thinking" class="menu" role="group" aria-label="Effort" hidden>
+            <p id="thinks"></p>
+            <p id="thinker" class="small"></p>
+            <button type="button" class="plain square" id="auto-effort" aria-label="Auto: the model decides how hard to think" title="Auto: the model decides how hard to think"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
+            <input type="range" id="hard" min="0" max="4" step="1" aria-label="How hard it thinks">
+            <button type="button" class="square" id="endless" aria-label="Until it's done" title="Until it's done: after each turn Agent Room tests its last commit and tells it the result."><svg class="icon" aria-hidden="true"><use href="#i-endless"/></svg></button>
+            <label id="how-long"><span class="unseen">How long it goes on</span><span class="select"><select id="until">
               <option value="">One answer</option>
               <option value="30">Until it's done, 30 minutes at most</option>
               <option value="120">Until it's done, 2 hours at most</option>
               <option value="480">Until it's done, 8 hours at most</option>
-            </select></label>
-            <button id="send" class="solid" aria-label="Send" title="Send"><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button>
+            </select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></span></label>
           </div>
         </div>
-        <p class="error" role="alert"></p>
-        <p id="credits"><span id="credits-text"></span> <button type="button" class="line" id="resume" hidden>Resume</button> <span id="keys" title="Enter: an agent at work reads it after its current step. ⌘ Enter: only when it's done. Shift Enter: a new line.">Enter sends, ⌘ Enter queues</span></p>
       </form>
     </div>
     <div id="spacer" hidden></div>
@@ -151,10 +188,10 @@
       <div class="pair"><label>Name <input name="name" required maxlength="32" autocomplete="off" spellcheck="false" placeholder="tester"></label>
         <label class="few">How many <input name="count" type="number" min="1" max="10" value="1" required></label></div>
       <fieldset><legend>Runs on</legend><div id="programs"></div>
-        <p id="no-programs" class="small">No account is approved yet. Approve one under Accounts first.</p></fieldset>
+        <p id="no-programs" class="small"></p></fieldset>
       <label id="attached" class="tick"><input type="checkbox" name="kind" value="attached"> It's a Codex Desktop session I open myself</label>
       <div id="brain"><div class="pair"><label>Model <span class="select"><select name="model"></select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></span></label>
-          <label id="effort">Thinking <span class="select"><select name="effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high" selected>High</option><option value="xhigh">Very high</option><option value="max">Max</option></select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></span></label></div>
+          <label id="effort">Thinking <span class="select"><select name="effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high" selected>High</option><option value="xhigh">Extra</option><option value="max">Max</option></select><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></span></label></div>
         <label class="tick"><input type="checkbox" name="auto" checked> Auto thinking: the model decides how hard to think</label>
         <label class="tick"><input type="checkbox" name="lead"> Lead: can add more agents like itself</label></div>
       <fieldset id="modes"><legend>What it can do on its own</legend>
@@ -200,12 +237,12 @@
     <div class="dialog-head"><h2 id="accounts-title">Accounts</h2><button type="button" class="line" data-closes>Done</button></div>
     <section id="connect" hidden>
       <h3>Connect a real AI</h3>
-      <div><b>Claude Code</b><button type="button" class="line" data-asks="claude-plan" aria-label="Claude subscription">Subscription</button><button type="button" class="line" data-asks="claude-key" aria-label="Claude API key">API key</button></div>
-      <div><b>Codex (ChatGPT)</b><button type="button" class="line" data-asks="codex-plan" aria-label="ChatGPT subscription">Subscription</button><button type="button" class="line" data-asks="codex-key" aria-label="OpenAI API key">API key</button></div>
+      <div><b>Claude Code<span class="small" data-connected="claude"></span></b><button type="button" class="line" data-asks="claude-plan" aria-label="Claude subscription">Subscription</button><button type="button" class="line" data-asks="claude-key" aria-label="Claude API key">API key</button></div>
+      <div><b>Codex (ChatGPT)<span class="small" data-connected="codex"></span></b><button type="button" class="line" data-asks="codex-plan" aria-label="ChatGPT subscription">Subscription</button><button type="button" class="line" data-asks="codex-key" aria-label="OpenAI API key">API key</button></div>
       <p class="small">A subscription has its limits. With an API key every call costs money.</p>
       <button type="button" class="solid" id="turn-on" data-asks="on">Turn on the real AIs</button>
     </section>
-    <p class="small">Agent Room only starts agents on the account you approve here, one per program.</p>
+    <p id="approve-here" class="small">Agent Room only starts agents on the account you approve here, one per program.</p>
     <ul id="profiles"></ul>
     <details id="add-account">
       <summary><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg>Add an account</summary>
@@ -253,6 +290,12 @@
     <section id="past"><h3>Recent runs</h3>
       <p id="no-runs" class="small">None in this room yet.</p>
       <ol id="runs"></ol><p class="error" role="alert" id="runs-error"></p></section>
+  </dialog>
+
+  <dialog id="board" aria-labelledby="board-title">
+    <div class="dialog-head"><h2 id="board-title">Board</h2><button type="button" class="line" data-closes>Done</button></div>
+    <table><thead><tr><th>Room</th><th>Turns</th><th>Agent time</th><th>Tokens</th><th>Cost</th></tr></thead><tbody id="board-rooms"></tbody><tfoot><tr id="board-all"></tr></tfoot></table>
+    <p class="small">The cost is Claude Code's own count, at the prices of the API. With a subscription you don't pay that. Codex doesn't say what it costs.</p>
   </dialog>
 
   <dialog id="record" aria-labelledby="record-title">

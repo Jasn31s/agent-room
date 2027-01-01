@@ -272,7 +272,7 @@ class Page(UiCase):
         await self.fill(form, Name="part", How_many="3")
         await self.seen(form, "part-1, part-2 and so on: all the same, on Codex.")
         await form.get_by_role("radio", name="Claude Code", exact=True).check()
-        await form.get_by_role("combobox", name="Model").select_option("Opus")
+        await form.get_by_role("combobox", name="Model").select_option("Opus 5.6")
         await expect(form.get_by_role("combobox", name="Thinking")).to_be_hidden()
         await form.get_by_role("checkbox", name="Auto thinking").uncheck()
         await form.get_by_role("combobox", name="Thinking").select_option("Max")
@@ -281,8 +281,8 @@ class Page(UiCase):
         await expect(form).to_be_hidden()
         for n in (1, 2, 3):
             await self.open_row(f"part-{n}")
-            await self.seen(self.agent_box(f"part-{n}"), "Model: Opus. Thinking: the highest.")
-        self.assertEqual([self.hub.choices[next_id + n] for n in range(3)], [{"model": "opus", "effort": "max"}] * 3)
+            await self.seen(self.agent_box(f"part-{n}"), "Model: Opus 5.6. Effort: Max.")
+        self.assertEqual([self.hub.choices[next_id + n] for n in range(3)], [{"model": "claude-opus-5-6", "effort": "max"}] * 3)
         form = await self.open("Add an agent")  # as it was at first
         await expect(form.get_by_label("How many")).to_have_value("1")
         await expect(form.get_by_role("checkbox", name="Auto thinking")).to_be_checked()
@@ -355,14 +355,89 @@ class Page(UiCase):
     async def test_the_app_turns_the_real_ais_on_before_it_adds_one(self):
         self.hub.add_profile("codex", "personal")
         self.hub.lock_provider("codex", "personal")
+        Path(self.hub.home, "connected").write_text('{"codex": "plan"}')
         room = self.hub.create_room("second", self.dir)
         page = await (await self.browser.new_context(user_agent="Electron/45")).new_page()
+        page.set_default_timeout(5000)
+
+        async def asked():  # page.wait_for_function() would need eval(), which the page's own rules forbid
+            async with asyncio.timeout(5):
+                while await page.evaluate("window.asked") != "agent-room:on":
+                    await asyncio.sleep(0.05)
+
         await page.goto(self.server.ui.invite())
         await page.get_by_role("button", name=re.compile("^second")).click()
         await page.evaluate("window.open = (address) => { window.asked = address; }")
         await page.get_by_role("region", name="Start this room").get_by_role("button", name="Codex").click()
-        await page.wait_for_function("window.asked === 'agent-room:on'")
+        await asked()
         self.assertEqual(self.q("SELECT count(*) FROM agents WHERE room_id=?", room)[0][0], 0)
+        for admin, added in ((True, 0), (False, 1)):  # an administrator's has to be added with them on, and another one waits for them
+            with self.subTest(admin=admin):
+                self.hub.needs_git = admin
+                await page.reload()
+                await page.evaluate("window.open = (address) => { window.asked = address; }")
+                await page.get_by_role("button", name="Add an agent").click()
+                form = page.get_by_role("form", name="Add an agent")
+                await self.fill(form, Name="d")
+                await form.get_by_role("radio", name="Codex", exact=True).check()
+                await self.press(form, "Add agent")
+                await asked()
+                self.assertEqual(self.q("SELECT count(*) FROM agents WHERE room_id=?", room)[0][0], added)
+
+    async def test_the_app_says_what_is_connected_and_offers_only_what_it_can_start(self):
+        kept = Path(self.hub.home, "connected")
+        for text in ("[]", "{", '{"claude": "out", "codex": ["plan"]}'):
+            kept.write_text(text)
+            self.assertEqual(self.hub.connected(), {})
+        self.hub.db.execute("DELETE FROM provider_locks")
+        self.hub.db.execute("DELETE FROM profiles")
+        page = await (await self.browser.new_context(user_agent="Electron/45")).new_page()
+        await page.goto(self.server.ui.invite())
+        seats, accounts = page.locator("#seats"), page.get_by_role("dialog", name="Accounts")
+        await expect(seats).to_have_text(re.compile("^Claude Code *Needs an account *Codex *Needs an account$"))
+        await self.press(page, "Connect a real AI")
+        await expect(accounts.locator("#add-account")).to_be_hidden()
+        await expect(accounts.get_by_text("the account you approve here")).to_be_hidden()  # there is nothing to approve
+        kept.write_text('{"claude": "plan", "codex": "paid"}')  # the human has signed in, and not turned them on yet
+        await self.seen(accounts, "Claude CodeConnected with your subscription")
+        await self.seen(accounts, "Codex (ChatGPT)Connected with your API account")
+        await self.press(accounts, "Done")
+        await expect(seats).to_have_text(re.compile("^Claude Code *Click to turn on *Codex *Click to turn on$"))
+        await expect(page.locator("#real")).to_have_text("Turn on the real AIs")
+        await self.press(page, "Add an agent")
+        await self.seen(page.get_by_role("dialog", name="Add an agent"), "Turn on the real AIs under Accounts first.")
+        await page.keyboard.press("Escape")
+        kept.unlink()
+        self.hub.add_profile("claude", "by-hand")
+        self.hub.lock_provider("claude", "by-hand")
+        await expect(seats).to_have_text(re.compile("^Claude Code *Needs an account *Codex *Needs an account$"))  # nobody has signed in to it
+        kept.write_text('{"claude": "paid"}')
+        self.hub.live = True
+        await page.reload()
+        await expect(seats).to_have_text(re.compile("^Claude Code *Click to wake up *Codex *Needs an account$"))
+        await self.press(page, "Accounts")
+        await self.seen(accounts.get_by_role("listitem"), "your API account")
+        await accounts.get_by_text("Add an account", exact=True).click()
+        await expect(accounts.locator("#add-account option:enabled")).to_have_text(["Claude Code", "Codex"])
+        await self.press(accounts, "Done")
+        await self.press(page, "Add an agent")
+        await expect(page.locator("#programs label")).to_have_text(["Claude Code", "Codex"])
+
+    async def test_a_message_that_is_not_sent_is_not_lost_without_a_question(self):
+        self.hub.create_agent(self.room, "c", "codex", "sim", kind="attached")
+        self.hub.create_room("second", self.dir)
+        page, box = self.page, self.page.get_by_label("Message", exact=True)
+        await box.fill("Build it.")
+        await expect(page).to_have_title("● Agent Room")  # the app goes by it
+        await page.get_by_role("button", name=re.compile("^second")).click()
+        await expect(box).to_have_value("")
+        await expect(page).to_have_title("● Agent Room")
+        await page.get_by_role("button", name=re.compile("^demo")).click()
+        await expect(box).to_have_value("Build it.")
+        await box.press("Enter")
+        await expect(page).to_have_title("Agent Room")
+        await page.get_by_role("button", name=re.compile("^second")).click()
+        await expect(page).to_have_title("Agent Room")
 
     async def test_an_administrators_account_offers_only_turbo(self):
         self.hub.create_agent(self.room, "c", "codex", "sim", "workspace")

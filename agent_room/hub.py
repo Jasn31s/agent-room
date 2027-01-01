@@ -23,12 +23,12 @@ import time
 import unicodedata
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from functools import partial
 from itertools import count
 from pathlib import Path
 
-from . import fence, files, verify as git
+from . import fence, files, ponytail, verify as git
 from .sanitize import REDACTED, TOKEN_PREFIX, persistable, sanitize, scrub
 from .terminal import Terminal
 
@@ -160,12 +160,15 @@ class Launch:
         self.ending = None      # task confirming exit; None again after a failed stop so it can be retried
         self.requests = set()   # ids of its pending permission requests
         self.offering = False   # a new turn is being sent to it right now
+        self.coming = set()     # ids of the messages that its CLI has, and takes into the running turn by itself
         self.interrupts = 0     # how often the human has ended a turn of it
         self.interrupting = False  # the human is ending its turn: it is allowed nothing and delivered nothing
         self.left = ""          # the warning that something its CLI had started may still run, once that is known
         self.job = None         # the task that persist() keeps it going on. It ends with the launch, and nothing starts it again
         self.commands = set()   # the tasks of its commands in the sandbox (§10.4)
         self.turn = asyncio.Lock()  # which take turns
+        self.ponytail = None    # the level of ponytail that its agent has been told
+        self.thinking = asyncio.Lock()  # one change of its model at a time: the last one is the one that stays
 
     @property
     def child(self):
@@ -489,9 +492,14 @@ def connect(path: Path) -> sqlite3.Connection:
     return db
 
 
+def _body(row):
+    """What an agent reads of a message."""
+    return ponytail.spelled_out(row["body"]) if row["sender_kind"] == "human" else row["body"]
+
+
 def envelope(row) -> str:
     """Wrap a message so its sender cannot be forged by text inside it."""
-    body = re.sub(r"(?i)<(/?)room-message", r"&lt;\1room-message", row["body"])
+    body = re.sub(r"(?i)<(/?)room-message", r"&lt;\1room-message", _body(row))
     sender = row["sender_name"] or row["sender_kind"]
     return (f'<room-message id="m_{row["id"]}" from="{sender}" role="{row["sender_kind"]}" '
             f'at="{row["created_at"]}">\n{body}\n</room-message>')
@@ -513,7 +521,10 @@ class Hub:
         kept = self.home / "look"     # not in the database: that has one schema, and an existing one must still open
         look = kept.read_text(errors="replace") if kept.is_file() else ""  # a damaged file must not keep the hub from starting
         self.look = look if look in LOOKS else LOOKS[0]
-        self.choices = self._kept_choices()  # agent_id -> what the human chose for it: `model`, `effort`, `lead`, `turbo`, and `box`
+        self.choices = self._kept("choices", _choice)  # agent_id -> what the human chose for it: `model`, `effort`, `lead`, `turbo`, and `box`
+        self.levels = self._kept("ponytail", ponytail.LEVELS.__contains__)  # room_id -> its level of ponytail, if that is not the usual one
+        self.spent = {}               # agent_id -> what its turns took so far, from its events: see _count()
+        self._began = {}              # agent_id -> when its running turn began
         self.closing = False
         self._closed = None           # the task of the latest close(); a close that could not finish may be retried
         self.launches = {}            # agent_id -> Launch, from before its first await until exit is confirmed
@@ -547,6 +558,9 @@ class Hub:
                 self.db.execute("UPDATE agents SET state='stopped', state_reason='hub restarted before this agent "
                                 f"was confirmed stopped' WHERE kind='spawned' AND state IN {ACTIVE}")
             self._attached = {row[0]: row[1] for row in self.db.execute(f"SELECT attach_token_hash, id FROM agents WHERE {IN_FORCE}")}
+            for agent_id, event in self.db.execute("SELECT agent_id, payload_json FROM events WHERE type IN ('session', 'usage') ORDER BY id"):
+                with suppress(ValueError, LookupError, TypeError, AttributeError):  # a damaged one is missing in a sum, and no reason not to open
+                    self._count(agent_id, json.loads(event))
             self._settle_runs()
             git.tidy(self.home)
             if live:
@@ -814,9 +828,12 @@ class Hub:
             raise HubError(f"there is no folder {path}")
         if not repository:
             _one_project(path, HubError)
-        return self._write(
-            "INSERT INTO rooms(name, project_path, auto_turn_budget, auto_turns_left, repository) VALUES (?,?,?,?,?)",
-            (name, path, auto_turn_budget, auto_turn_budget, repository)).lastrowid
+        with self._tx():
+            room_id = self._write(
+                "INSERT INTO rooms(name, project_path, auto_turn_budget, auto_turns_left, repository) VALUES (?,?,?,?,?)",
+                (name, path, auto_turn_budget, auto_turn_budget, repository)).lastrowid
+            self.levels = self._keep("ponytail", self.levels, room_id, None)
+        return room_id
 
     def set_commands(self, room_id, test_command, setup_command=""):
         """Human action: what a verification runs in this room (§10.1). Agents cannot change it."""
@@ -849,22 +866,86 @@ class Hub:
             with open(self.home / "live-rules", "a") as file:
                 file.write(f"{rule_id}\n")
 
-    def _kept_choices(self):
-        """What is in the file `choices`, less what is not well formed: such an agent runs as if nothing had been chosen, and leads nobody."""
+    def _kept(self, name, fits):
+        """What is in one of the hub's files by the id of an agent or a room, less what is not well formed: that counts as if nothing had been chosen."""
         try:
-            kept = json.loads((self.home / "choices").read_text())
-            return {int(agent_id): choice for agent_id, choice in kept.items() if _choice(choice)}
+            kept = json.loads((self.home / name).read_text())
+            return {int(n): value for n, value in kept.items() if fits(value)}
+        except (OSError, ValueError, AttributeError, RecursionError):
+            return {}
+
+    def _keep(self, name, kept, n, value):
+        """What is kept from now on. Not in the database, as with `look`. Also when there is nothing to keep: a new database gives an id out again."""
+        new = {**{k: v for k, v in kept.items() if k != n}, **({n: value} if value else {})}
+        if new != kept:
+            (self.home / f"{name}.new").write_text(json.dumps(new))
+            os.replace(self.home / f"{name}.new", self.home / name)
+        return new
+
+    def connected(self):
+        """What the app has last found (doctor.py): the programs that the human has signed in to, and whether with a "plan" or "paid". Only the page goes by it."""
+        try:
+            return {p: how for p, how in json.loads((self.home / "connected").read_text()).items() if how in ("plan", "paid")}
         except (OSError, ValueError, AttributeError, RecursionError):
             return {}
 
     def _keep_choice(self, agent_id, choice):
-        """Not in the database, as with `look`. Also when there is nothing to keep: a new database gives an id out again."""
-        choices = {**{n: c for n, c in self.choices.items() if n != agent_id}, **({agent_id: choice} if choice else {})}
-        if choices != self.choices:
-            new = self.home / "choices.new"
-            new.write_text(json.dumps(choices))
-            os.replace(new, self.home / "choices")
-            self.choices = choices
+        self.choices = self._keep("choices", self.choices, agent_id, choice)
+
+    def level(self, room_id):
+        """How a room's agents work by ponytail's rules: one of its LEVELS."""
+        return self.levels.get(room_id, ponytail.USUAL)
+
+    def set_ponytail(self, room_id, level):
+        """Human action. An agent at work hears of it with the next message that it gets (_pump)."""
+        self._open()
+        self._room(room_id)
+        if level not in ponytail.LEVELS:
+            raise HubError(f"ponytail's levels are {', '.join(ponytail.LEVELS)}")
+        self.levels = self._keep("ponytail", self.levels, room_id, level if level != ponytail.USUAL else None)
+
+    async def set_brain(self, agent_id, model=..., effort=...):
+        """Human action: an agent's model and how hard it thinks, from its next step or turn on. None leaves it to the program, and what is
+        not named stays. One at work goes on in the same conversation. If its program does not take it, nothing changes."""
+        self._open()
+        a = self.agent(agent_id)
+        new = {k: v for k, v in (("model", model), ("effort", effort)) if v is not ...}
+        if not _choice({k: v for k, v in new.items() if v is not None}):
+            raise HubError(f"bad model {model!r} / thinking level {effort!r}")
+        if a["kind"] != "spawned" or a["provider"] not in ("claude", "codex"):
+            raise HubError("only Claude Code and Codex agents that Agent Room starts take a model or a thinking level")
+        launch = self.launches.get(agent_id)
+        async with launch.thinking if launch else nullcontext():
+            choice = self.choices.get(agent_id, {}) | new  # read only now: another change may have been waited for
+            if launch and not launch.halted:
+                if not launch.verified:
+                    raise HubError(f"{a['name']} is just starting. Try again in a moment")
+                try:
+                    why = await launch.adapter.think(choice.get("model"), choice.get("effort"))
+                except Exception as e:
+                    log.error("agent %s did not change its model: %s", a["name"], scrub(repr(e)))
+                    why = f"its program did not answer ({type(e).__name__})"
+                if why and not launch.halted:  # a program that has ended meanwhile knows nothing of it: its next start takes the new one
+                    raise HubError(f"{a['name']} stays as it is: {why}")
+            self._open()
+            self._keep_choice(agent_id, {k: v for k, v in (self.choices.get(agent_id, {}) | new).items() if v is not None})
+
+    def _count(self, agent_id, event):
+        """Add up what an agent's turns took. Its program says what the whole conversation has cost by now, also when it goes on with one from before,
+        so only what has come on top is new. An interrupted turn's share comes with the next one's, and what a killed program had not kept yet counts once."""
+        spent = self.spent.setdefault(agent_id, {"turns": 0, "duration_ms": 0, "total_tokens": 0, "total_cost_usd": None, "so_far": {}})
+        if event["type"] == "session":
+            if spent.get("session") != event["session_id"]:
+                spent |= {"session": event["session_id"], "so_far": {}}
+            return
+        for what, n in event["usage"].items():
+            if what == "duration_ms":
+                spent["turns"] += 1
+                spent[what] += n
+            elif what in ("total_tokens", "total_cost_usd"):
+                before = spent["so_far"].get(what, 0)
+                spent[what] = (spent[what] or 0) + max(n - before, 0)
+                spent["so_far"][what] = n
 
     def create_agent(self, room_id, name, provider, profile_name, mode="strict", kind="spawned", model=None, effort=None, lead=False):
         """Bind an agent to the provider's locked profile, named explicitly. Returns (id, attach token or None).
@@ -1008,9 +1089,14 @@ class Hub:
                                  choice.get("model"), choice.get("effort"))
         names = [self.agent(new)["name"] for new in ids]
         self._system(a["room_id"], f"{a['name']} added {', '.join(names)}.")
-        for new in ids:
-            self._background(self._start_added(new))
+        self.start_agents(ids)
         return names
+
+    def start_agents(self, agent_ids):
+        """Start these, and wait for none of them: each can take a minute, and a browser has only six connections for all that it asks."""
+        self._open()
+        for agent_id in [self.agent(agent_id)["id"] for agent_id in agent_ids]:
+            self._background(self._start_added(agent_id))
 
     async def _start_added(self, agent_id):
         with suppress(HubError):  # why is in the agent's row, for the human, and its state is what the lead can read
@@ -1058,21 +1144,27 @@ class Hub:
         if a["kind"] != "spawned" or a["state"] in ACTIVE or unconfirmed:
             raise HubError(f"agent {a['name']} cannot be started from state {a['state']}"
                            + (" (its last stop is unconfirmed)" if unconfirmed else ""))
-        if a["profile_id"] != self._locked_profile_id(a["provider"]):
-            raise HubError(f"agent {a['name']} is bound to {a['provider']}/{a['profile_name']}, "
-                           "which is no longer the authorized account; create a new agent")
-        if self._boxed(a):
-            if not self.live:
-                raise HubError(f"{a['name']} works in the sandbox with a real AI: turn the real AIs on to start it")
-            self._may_turbo(a["room_id"], a["provider"])
-        else:
-            self._may_leave_the_sandbox()
         token = _new_token()
         try:
-            launch = Launch(agent_id, self.adapter_factory(self, a), token)
-        except Exception as e:  # nothing is registered yet
-            log.error("agent %s has no adapter: %s", a["name"], scrub(repr(e)))
-            raise HubError(f"agent {a['name']} failed to start ({type(e).__name__})") from None
+            if a["profile_id"] != self._locked_profile_id(a["provider"]):
+                raise HubError(f"agent {a['name']} is bound to {a['provider']}/{a['profile_name']}, "
+                               "which is no longer the authorized account; create a new agent")
+            if self._boxed(a):
+                if not self.live:
+                    raise HubError(f"{a['name']} works in the sandbox with a real AI: turn the real AIs on to start it")
+                self._may_turbo(a["room_id"], a["provider"])
+            else:
+                self._may_leave_the_sandbox()
+            try:
+                launch = Launch(agent_id, self.adapter_factory(self, a), token)
+            except Exception as e:  # nothing is registered yet
+                log.error("agent %s has no adapter: %s", a["name"], scrub(repr(e)))
+                off = type(e).__name__ == "LiveProvidersDisabled" and not self.live
+                raise HubError("the real AIs are off: turn them on to start it" if off else f"agent {a['name']} failed to start ({type(e).__name__})") from None
+        except HubError as e:  # nobody may be waiting for this answer, so its row says it too
+            self._set_state(agent_id, a["state"], str(e))
+            raise
+        launch.ponytail = None if a["provider_session_id"] else self.level(a["room_id"])  # both programs go on with what a conversation began with
         self.launches[agent_id] = launch            # owned before the first await
         self.tokens[launch.token_hash] = agent_id   # CLIs connect to MCP while starting; tools need caller()
         halted = HubError(f"agent {a['name']} was halted while starting")
@@ -1206,6 +1298,10 @@ class Hub:
         self._open()
         a = self.agent(agent_id)
         launch, exits = self.launches.get(agent_id), a["provider"] == "claude"
+        if launch and launch.job and a["state"] == "idle":  # between two turns of its task, or while its work is tested: that ends, and there is no turn to end
+            for run in self._runs.values():
+                run.told = run.told and run.launch is not launch
+            return self._withdraw(launch, INTERRUPTED)
         if a["state"] != "running" or launch is None or not launch.verified or launch.halted:
             raise HubError(f"agent {a['name']} has no turn to interrupt")
         if launch.interrupting or (exits and launch.offering):  # ended before it took the turn, it would be offered it again
@@ -1319,6 +1415,15 @@ class Hub:
                     "WHERE id=?", (state, _reason(reason), exit_confirmed, agent_id))
         if not self._holds("agents", agent_id, state=state, **({} if exit_confirmed is None else {"exit_confirmed": exit_confirmed})):
             raise sqlite3.IntegrityError("an agent's state is not on record as it was written")
+        if state == "running":
+            self._began.setdefault(agent_id, time.monotonic())
+        elif (began := self._began.pop(agent_id, None)) is not None:  # a turn is over
+            took = {"type": "usage", "usage": {"duration_ms": round((time.monotonic() - began) * 1000)}}
+            try:
+                self.db.execute("INSERT INTO events(agent_id, type, payload_json) VALUES (?,'usage',?)", (agent_id, json.dumps(took)))
+                self._count(agent_id, took)
+            except sqlite3.Error as e:  # a time that is missing in a sum: no reason to end an agent
+                log.error("storage: could not record how long a turn of agent %s took (%s)", agent_id, type(e).__name__)
 
     # ---- adapter events --------------------------------------------------------------------
 
@@ -1355,6 +1460,9 @@ class Hub:
                             (agent_id, kind, json.dumps(clean)))
                 if kind == "session":
                     self.db.execute("UPDATE agents SET provider_session_id=? WHERE id=?", (clean["session_id"], agent_id))
+                elif kind == "exit" and current.verified and not interrupted:
+                    a = self.agent(agent_id)
+                    self._system(a["room_id"], f"{a['name']} stopped by itself ({clean['detail']}). Start it again, then tell it to go on.")
                 elif kind in ("violation", "exit"):
                     pass  # acted on above
                 elif not current.verified:
@@ -1371,6 +1479,8 @@ class Hub:
             log.error("storage: could not record a %s event of agent %s (%s)", kind, agent_id, type(e).__name__)
             self._end(current, "stopped", f"storage failure ({type(e).__name__})")
             return
+        if kind in ("session", "usage"):
+            self._count(agent_id, clean)
         # Going idle offers the inbox again, if that is news: not while a turn is being offered, and not when the
         # hub itself put the agent back to idle after a refused turn. Else refusing would be a loop without a human.
         if kind == "state" and clean["state"] == "idle" and news and not current.offering:
@@ -1429,6 +1539,12 @@ class Hub:
         if unknown:
             raise HubError(f"unknown recipient(s): {sorted(unknown)}; members: {sorted(peers)}")
         targets = list(peers.values()) if "all" in to else list(dict.fromkeys(peers[n] for n in to if n in peers))
+        mid, targets = self._store(room_id, sender_id, targets, text, later)
+        await self._kick(*targets)
+        return mid
+
+    def _store(self, room_id, sender_id, targets, text, later=False):
+        """A chat message with its deliveries. Returns its id, and whose inboxes are to be looked at now."""
         with self._tx():  # the message, every delivery and the budget reset land together or not at all
             mid = self._insert_message(room_id, sender_id, "agent" if sender_id else "human", "chat", None, text)
             if later is True:  # kept in memory only: after a restart no turn is running
@@ -1439,14 +1555,14 @@ class Hub:
         if sender_id is None:
             self._reset(room_id)
             targets = self._members(room_id)  # the reset also releases what the pause was holding
-        await self._kick(*targets)
-        return mid
+        return mid, targets
 
     def _queued(self, agent_id):
-        return self.db.execute(
+        coming = launch.coming if (launch := self.launches.get(agent_id)) else ()  # those it would otherwise read twice
+        return [r for r in self.db.execute(
             "SELECT m.*, s.name AS sender_name FROM deliveries d JOIN messages m ON m.id=d.message_id "
             "LEFT JOIN agents s ON s.id=m.sender_agent_id WHERE d.agent_id=? AND d.state='queued' ORDER BY m.id",
-            (agent_id,)).fetchall()
+            (agent_id,)) if r["id"] not in coming]
 
     def _mark_delivered(self, agent_id, rows):
         self._write(
@@ -1576,18 +1692,19 @@ class Hub:
                 self._set_state(agent_id, "running")
         if not rows:
             return
-        accepted = False
-        launch.offering = not steer
+        accepted, level = False, self.level(a["room_id"])
+        launch.offering, launch.coming = not steer, {r["id"] for r in rows if steer}
         try:
-            await launch.adapter.send("\n\n".join(envelope(r) for r in rows), steer=steer)
+            news = [ponytail.rules(level, "CHANGED")] if level != launch.ponytail else []
+            await launch.adapter.send("\n\n".join([*news, *(envelope(r) for r in rows)]), steer=steer)
             if not launch.halted:  # a launch fenced mid-send may never run the turn: redeliver on the next start
-                accepted = True
+                accepted, launch.ponytail = True, level
         except BaseException as e:  # by contract send() raises only when the CLI did not accept the turn
             if not _failed(e):
                 raise
             log.error("agent %s did not accept a delivery (%s); its messages stay queued", a["name"], scrub(repr(e)))
         finally:  # also when fencing cancelled this task in the middle of the send
-            launch.offering = False
+            launch.offering, launch.coming = False, set()
             recorded = False
             try:
                 if accepted:
@@ -1599,6 +1716,7 @@ class Hub:
                     if reservation == self._resets[a["room_id"]]:  # unless a human reset the budget meanwhile
                         self._refund(a["room_id"])
                     if not steer and not launch.halted:
+                        self._began.pop(agent_id, None)  # it was none
                         self._set_state(agent_id, "idle")
 
     # ---- room tools (called by the MCP server for an authorized caller) -----------------------
@@ -1646,7 +1764,7 @@ class Hub:
                     "SELECT a.name, p.provider, a.kind, a.state FROM agents a JOIN profiles p ON p.id=a.profile_id "
                     "WHERE a.room_id=? ORDER BY a.id", (a["room_id"],))],
                 "messages": [{"id": r["id"], "from": r["sender_name"] or r["sender_kind"], "role": r["sender_kind"],
-                              "text": r["body"], "at": r["created_at"]} for r in rows],
+                              "text": _body(r), "at": r["created_at"]} for r in rows],
             }
             if include_reasoning:
                 out["reasoning"] = reasoning if shown or not any(reasoning.values()) else {}
@@ -2359,7 +2477,8 @@ class Hub:
         call = a, _, tool, subject, _ = self._asked[rid]  # as it was judged: nothing of it is read back from storage
         if allow and remember == "global":
             self._not_everywhere(tool)  # nothing has been decided: the request goes on waiting
-        reason, by = scrub(note)[:NOTE_LIMIT] or ("allowed by the human" if allow else "denied by the human"), "human"
+        note = scrub(note)[:NOTE_LIMIT]
+        reason, by = note or ("allowed by the human" if allow else "denied by the human"), "human"
         rule_id = stale = None
         try:  # everything that can fail is in here, so a failure always answers the waiter with a deny
             with self._tx():  # the decision and its rule are stored together or not at all
@@ -2381,8 +2500,15 @@ class Hub:
         fut.set_result((allow, reason))  # only after the commit
         if rule_id and allow:
             self._best_effort(f"that rule {rule_id} is for the real programs", self._keep_rule, rule_id)  # if not, it is asked again after the next start
-        if stale:
-            raise HubError(f"request {rid} can no longer be allowed and was denied: {stale}")
+        problem = f"request {rid} can no longer be allowed and was denied: {stale}" if stale else None
+        if note.strip() and (allow or stale or tool != "verify" and a["provider"] != "claude"):  # only the no to Claude Code, or to a test run, has a place for it
+            stored = self._best_effort(f"the note with request {rid}", self._store, a["room_id"], None, [a["id"]], note)
+            for agent_id in stored[1] if stored else ():
+                self._deliver_soon(agent_id)
+            if not stored:
+                problem = f"{problem or 'this is decided'}. But {a['name']} did not get your note: send it as a message"
+        if problem:
+            raise HubError(problem)
         return rule_id
 
     def _not_everywhere(self, tool):
@@ -2455,7 +2581,7 @@ class Hub:
         self.closing = True
         self.deny_pending("hub shutting down")
         await asyncio.sleep(0)  # let the released waiters finish while the database is still open
-        exits = [self._end(launch, "stopped", "hub shutting down") for launch in list(self.launches.values())]
+        exits = [self._end(launch, "stopped", "Agent Room was closed") for launch in list(self.launches.values())]
         for task in self._bg - set(exits):  # deliveries whose launch has already gone
             task.cancel()
         if self._bg:  # one bounded wait for all the hub owns: an exit may first wait as long for its launch's own tasks

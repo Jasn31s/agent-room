@@ -35,6 +35,7 @@ CONFIG = Path(unicodedata.normalize("NFC", os.environ.get("CLAUDE_CONFIG_DIR", "
 EDITS = ("Edit", "Write", "NotebookEdit")
 FREE = ("Read", "SendMessage", "ListAgents", "CronCreate", "ScheduleWakeup", "EnterWorktree", "EnterPlanMode", "Agent", "Task")
 DOCUMENTATION = ("https://docs.python.org/", "https://react.dev/")  # two of the sites that it opens without a question
+MODELS = ("claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5")
 PATIENCE = 300_000  # ms that it waits for the gate, unless its file says otherwise
 LONGEST = 100_000   # characters of an answer of the gate
 
@@ -146,6 +147,14 @@ class Claude(Fake):
 
     def heard(self, message):
         """A turn begins with this message."""
+        request = message.get("request") or {}
+        if request.get("subtype") in ("set_model", "apply_flag_settings"):  # a model that it does not know is asked for online
+            known = request["subtype"] != "set_model" or request["model"] in ("default", *MODELS)
+            self.report.setdefault("brain", []).append([v for k, v in request.items() if k != "subtype"][0])
+            self.save()
+            self.write(json.dumps({"type": "control_response", "response": {"request_id": message["request_id"], **(
+                {"subtype": "success"} if known else {"subtype": "error", "error": "Network error while validating model; model not changed"})}}).encode())
+            return True
         if message.get("type") != "user":
             return
         self.kept.parent.mkdir(parents=True, exist_ok=True)

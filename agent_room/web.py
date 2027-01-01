@@ -8,6 +8,7 @@ import inspect
 import json
 import logging
 import secrets
+from collections import defaultdict
 from contextlib import suppress
 from pathlib import Path
 
@@ -45,7 +46,10 @@ ACTIONS = {
     "create_agent": {"room_id", "name", "provider", "profile_name", "mode", "kind"},
     "create_agents": {"room_id", "name", "provider", "profile_name", "mode", "count", "model", "effort", "lead"},
     "set_mode": {"agent_id", "mode"},
+    "set_brain": {"agent_id", "model", "effort"},
+    "set_ponytail": {"room_id", "level"},
     "start_agent": {"agent_id"},
+    "start_agents": {"agent_ids"},
     "interrupt_agent": {"agent_id"},
     "stop_agent": {"agent_id"},
     "confirm_stopped": {"agent_id"},
@@ -201,7 +205,7 @@ class Ui:
         seen, shown = None, {}
         while not (self.ending or self.hub.closing):
             bell, terminals = self.hub.bell, self.hub.terminals
-            now = self.hub.db.total_changes, self.hub.look, self.hub._wall, self.hub.wall_tried, *self.hub.pending, *((n, t.code) for n, t in terminals.items())
+            now = self.hub.db.total_changes, self.hub.connected(), self.hub.look, self.hub.choices, self.hub.levels, self.hub._wall, self.hub.wall_tried, *self.hub.pending, *((n, t.code) for n, t in terminals.items())
             if now != seen:
                 seen = now
                 yield "data: changed\n\n"
@@ -234,6 +238,15 @@ class Ui:
                      "t.state AS last_run, t.reason AS last_reason FROM rooms o "
                      "LEFT JOIN messages m ON m.id=(SELECT id FROM messages WHERE room_id=o.id AND kind!='reasoning' ORDER BY id DESC LIMIT 1) "
                      "LEFT JOIN agents a ON a.id=m.sender_agent_id LEFT JOIN test_runs t ON t.message_id=m.id ORDER BY o.id")
+        members = defaultdict(list)
+        for agent_id, room_id in self.hub.db.execute("SELECT id, room_id FROM agents"):
+            members[room_id].append(agent_id)
+        tasks = {launch.agent_id: launch.job for launch in self.hub.launches.values() if launch.job and "clock" in launch.job}  # those that have begun
+        for r in rooms:  # a cost of none: no agent there has a program that says it
+            r["ponytail"] = self.hub.level(r["id"])
+            r["working"] = r["working"] or any(n in tasks for n in members[r["id"]])  # also between two turns of a task
+            r["spent"] = {what: sum(known) if (known := [s[what] for n in members[r["id"]] if (s := self.hub.spent.get(n, {})).get(what) is not None]) or what != "total_cost_usd" else None
+                          for what in ("turns", "duration_ms", "total_tokens", "total_cost_usd")}
         room = number("room", 0)
         if room not in [r["id"] for r in rooms]:
             room = rooms[0]["id"] if rooms else None
@@ -256,17 +269,16 @@ class Ui:
                                     "WHERE a.room_id=? AND d.message_id>=? ORDER BY a.id", room, shown[0]["id"])
         for message in shown:
             message["to"] = [(d["name"], d["state"]) for d in deliveries if d["message_id"] == message["id"]]
-        tasks = {launch.agent_id: launch.job for launch in self.hub.launches.values() if launch.job and "clock" in launch.job}  # those that have begun
         folders = {row["id"]: row["worktree_path"] for row in rows("SELECT id, worktree_path FROM agents WHERE room_id=?", room)}
         cards = {int(c) for c in query.get("cards", "").split(",") if c.isascii() and c.isdigit() and len(c) < 19}
         ids = ",".join(map(str, sorted(cards | self.hub.pending.keys())))  # whole numbers, checked above
         return {
-            "live": self.hub.live, "sandbox": fence.MAC, "only_turbo": self.hub.only_turbo, "needs_git": self.hub.needs_git, "no_turbo": room and self.hub.no_turbo(room), "look": self.hub.look, "rooms": rooms, "room": room,
+            "live": self.hub.live, "connected": self.hub.connected(), "sandbox": fence.MAC, "only_turbo": self.hub.only_turbo, "needs_git": self.hub.needs_git, "no_turbo": room and self.hub.no_turbo(room), "look": self.hub.look, "rooms": rooms, "room": room,
             "tasks": sorted(tasks),  # of every room
             "terminals": [{"id": n, "room": t.room_id, "code": t.code} for n, t in self.hub.terminals.items()],  # code: null while it runs
             "profiles": rows("SELECT p.id, p.provider, p.name, p.config_dir, p.binary_path, l.provider IS NOT NULL AS locked "
                              "FROM profiles p LEFT JOIN provider_locks l ON l.profile_id=p.id ORDER BY p.provider, p.id"),
-            "agents": [{**a, "branch": self.hub.branch({**a, "worktree_path": folders[a["id"]]}), "launched": a["id"] in self.hub.launches, **self.hub.choices.get(a["id"], {}), **({"mode": TURBO} if self.hub.choices.get(a["id"], {}).get(TURBO) else {}),
+            "agents": [{**a, "branch": self.hub.branch({**a, "worktree_path": folders[a["id"]]}), "launched": a["id"] in self.hub.launches, "uses": getattr(getattr(self.hub.launches.get(a["id"]), "adapter", None), "model", None), **self.hub.choices.get(a["id"], {}), **({"mode": TURBO} if self.hub.choices.get(a["id"], {}).get(TURBO) else {}),
                         **({"until": tasks[a["id"]]["until"]} if a["id"] in tasks else {})} for a in rows(
                 "SELECT a.id, a.name, a.kind, a.permission_mode AS mode, a.state, a.state_reason AS reason, a.exit_confirmed, "
                 f"a.attach_token_hash IS NOT NULL AS has_token, a.branch, {SEAT}, p.provider, p.name AS profile FROM agents a "
@@ -297,14 +309,16 @@ class Ui:
         stored, subject = row.pop("input_json"), row.pop("subject")
         kind, main = _action(row["tool"]) or (None, None)  # what sort of action it is, and the field that says which one
         try:
-            fields = self._fields(json.loads(stored))
+            fields = self._fields(json.loads(stored), row["tool"])
         except RecursionError:  # nested too deep to lay out: as it is stored
             fields = [("input", stored)]
         return {**row, "waiting": row["id"] in self.hub.pending, "redacted": REDACTED in subject, "kind": kind, "main": main, "input": fields}
 
-    def _fields(self, fields):
+    def _fields(self, fields, tool):
         if not isinstance(fields, dict):
             return []
+        if tool == "commandExecution":  # what Codex itself says once more of the command. It stays on record, and in the rules
+            fields = {k: v for k, v in fields.items() if k != "commandActions" and (k, v) not in (("kind", "command"), ("environmentId", "local"))}
         return [(k, v if isinstance(v, str) else json.dumps(v, indent=2, ensure_ascii=False)) for k, v in fields.items()]
 
     def _rule_input(self, rule):
@@ -312,7 +326,7 @@ class Ui:
         kind, main = _action(rule["tool"]) or (None, None)
         try:
             fields = json.loads(rule["subject"]) if kind in ("command", "mcp_tool", "verify") else None
-            fields = self._fields(fields) if isinstance(fields, dict) else None
+            fields = self._fields(fields, rule["tool"]) if isinstance(fields, dict) else None
         except (ValueError, RecursionError):
             fields = None
         if fields is None:

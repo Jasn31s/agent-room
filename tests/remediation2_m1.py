@@ -953,12 +953,13 @@ class Boundary(HubCase):
                    "list_folder": (self.room,), "read_file": (self.room, "a"), "save_file": (self.room, "a", "", None),
                    "open_terminal": (self.room, 24, 80), "type_terminal": (1, "x"), "resize_terminal": (1, 24, 80), "close_terminal": (1,),
                    "set_commands": (self.room, "true"), "verify": (self.room, "main"), "cancel_run": (1,),
-                   "run_command": (a, "x"), "bring_back": (a,), "try_wall": ()}
+                   "run_command": (a, "x"), "bring_back": (a,), "try_wall": (),
+                   "set_brain": (a,), "set_ponytail": (self.room, "lite"), "start_agents": ([a],)}
         harmless = {"no_turbo": (self.room,), "branch": ({"branch": None, "worktree_path": None},),
                     "deny_pending": ("late",), "emit": (a, {"type": "text", "text": "late"}),
                     "agent_for_token": ("a-token",), "close": ()}
         public = {name for name, value in vars(Hub).items() if callable(value) and not name.startswith("_")}
-        self.assertEqual(public, {*refused, *harmless, "request_permission"})  # a new operation must be placed here
+        self.assertEqual(public, {*refused, *harmless, "request_permission", "level", "connected"})  # a new operation must be placed here. The last two ask no database
         await self.hub.close()
         for name, args in refused.items():
             with self.assertRaises(HubError, msg=name):

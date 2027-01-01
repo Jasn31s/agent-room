@@ -108,12 +108,12 @@ class Switch(M2Case):
     async def refused(self, provider, name, why, **profile):
         agent_id = self.chat(provider, name, **profile)
         with mock.patch("asyncio.create_subprocess_exec", side_effect=AssertionError("a program was started")):
-            with self.assertRaisesRegex(HubError, rf"failed to start \({why}\)"):
+            with self.assertRaisesRegex(HubError, why):
                 await self.hub.start_agent(agent_id)
         self.assertEqual(self.state(agent_id), "stopped")
 
     async def test_nothing_else_is_started(self):
-        no = "NotTheAcceptedProgram"
+        no = r"failed to start \(NotTheAcceptedProgram\)"
         for provider in VARS:
             await self.refused(provider, f"{provider}-none", no)  # nothing is installed
             program = self.stand_in(provider)
@@ -131,8 +131,8 @@ class Switch(M2Case):
     async def test_without_the_switch_the_accepted_program_is_refused_too(self):
         self.hub.live = False
         for provider in VARS:
-            await self.refused(provider, f"{provider}-real", "LiveProvidersDisabled", binary_path=str(self.stand_in(provider)))
-            await self.refused(provider, f"{provider}-fixed", "LiveProvidersDisabled")
+            await self.refused(provider, f"{provider}-real", "the real AIs are off", binary_path=str(self.stand_in(provider)))
+            await self.refused(provider, f"{provider}-fixed", "the real AIs are off")
 
 
 LOGIN = """#!/bin/sh
@@ -320,7 +320,9 @@ case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served
     def states(self):
         said = doctor.for_the_app(self.home, "doctor", "--json")
         self.assertNotIn("canary", said)
-        return {provider: one["state"] for provider, one in json.loads(said).items()}
+        states = {provider: one["state"] for provider, one in json.loads(said).items()}
+        self.assertEqual(json.loads((self.home / "connected").read_text()), {p: state for p, state in states.items() if state in ("plan", "paid")})  # the page goes by it
+        return states
 
     def test_the_app_installs_and_signs_in(self):
         self.packages()
@@ -335,6 +337,7 @@ case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served
         self.assertEqual(self.states(), {"claude": "paid", "codex": "plan"})
         self.sign_in("claude", "plan")  # one takes the other's place
         self.sign_in("codex", "key")
+        self.assertFalse((self.home / "connected").exists())  # the human can cancel the next look: nothing may still name who paid before
         self.assertEqual(self.states(), {"claude": "plan", "codex": "paid"})
         self.sign_in("codex", "plan")
         logins = [line for line in self.started() if "status" not in line]

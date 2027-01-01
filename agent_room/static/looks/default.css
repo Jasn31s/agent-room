@@ -8,12 +8,14 @@
   --wait: #ffd98f; --waitline: rgba(255, 200, 92, .95); --work: #bfe6ff; --ok: #a5efc0; --bad: #ffbdb0; --veil: rgba(5, 14, 24, .5);
   --mine: #0062cc; --bubble: rgba(12, 27, 41, .87);
   --shadow: 0 20px 50px rgba(3, 10, 20, .34);
+  --slide: #3b82f6; --endless: #cdbcff; --menu: #12293d; --knob: #ffffff; --lift: 0 1px 5px rgba(0, 0, 0, .4); --float: 0 16px 40px rgba(3, 10, 20, .45);
   --low: 0 3px 16px rgba(3, 10, 20, .3);  /* the area of the requests ends 24px beside them */
   --shine: inset 0 1px 0 rgba(255, 255, 255, .55), inset 1px 0 0 rgba(255, 255, 255, .2), inset -1px 0 0 rgba(255, 255, 255, .12), inset 0 -1px 0 rgba(255, 255, 255, .2);
   --glass: linear-gradient(140deg, rgba(255, 255, 255, .17), rgba(255, 255, 255, .03) 38%, rgba(255, 255, 255, .08));
   --pane: var(--glass) border-box, linear-gradient(var(--up), var(--up)) border-box, url(default-soft.webp) center / cover fixed border-box;
   --log: 146px; --queue: 36px;
   --r-small: 9px; --r-button: 99px; --r-field: 15px; --r-row: 18px; --r-panel: 16px; --r-chip: 99px; --r-bubble: 22px; --r-card: 30px; --r-side: 30px; --r-dialog: 30px;
+  --r-menu: 18px; --r-item: 11px; --r-round: 99px;
 }
 body { background: var(--bg) url(default.svg) center / cover no-repeat; font-size: 15px; line-height: 22px; }
 
@@ -36,7 +38,7 @@ body { background: var(--bg) url(default.svg) center / cover no-repeat; font-siz
 
 /* Glass: what lies on the hills. Nothing moves behind it, so it shows the picture that is out of focus already: a blur would be
    worked out again for each frame. Only a window has one, because the whole page is behind it. */
-:is(#here-bar, #composer, #start > .card, #queue) { background: var(--pane); border: 0; box-shadow: var(--shine), var(--shadow); }
+:is(#here-bar, #composer, #tail, #start > .card, #queue) { background: var(--pane); border: 0; box-shadow: var(--shine), var(--shadow); }
 dialog { background: var(--up); -webkit-backdrop-filter: blur(16px) saturate(1.6); backdrop-filter: blur(16px) saturate(1.6); border: 0; box-shadow: var(--shine), var(--shadow); }
 button { border-color: transparent; background: rgba(255, 255, 255, .13); font-weight: 600; }
 button:hover:enabled { background: rgba(255, 255, 255, .22); }
@@ -153,17 +155,29 @@ summary:hover { background: var(--hover); }
 .choice .allow { padding: 0 22px; }
 .choice label { color: var(--dim); }
 .choice select { height: 40px; border-radius: 99px; background: rgba(6, 16, 26, .5); }
-#composer { padding: 14px 14px 12px 20px; border-radius: var(--r-card); }
-.box { margin: 0 -6px 0 -8px; padding: 2px 6px 2px 8px; border: 0; background: none; box-shadow: none; }
+#tail { border-radius: 22px; box-shadow: var(--shine), var(--low); }
+#levels [aria-pressed=true]:hover { background: var(--btn); }
+.menu { border: 0; box-shadow: var(--shine), var(--float); }
+#hard { --dot: #0000 3px; background:
+  radial-gradient(circle at calc(var(--thumb) / 2) 50%, var(--dim) 2px, var(--dot)), radial-gradient(circle at calc(var(--thumb) / 2 + var(--step)) 50%, var(--dim) 2px, var(--dot)),
+  radial-gradient(circle at 50% 50%, var(--dim) 2px, var(--dot)), radial-gradient(circle at calc(var(--thumb) / 2 + 3 * var(--step)) 50%, var(--dim) 2px, var(--dot)),
+  radial-gradient(circle at calc(100% - var(--thumb) / 2) 50%, var(--dim) 2px, var(--dot)),
+  linear-gradient(var(--slide), var(--slide)) 0 0 / calc(var(--thumb) / 2 + var(--at, 0) * var(--step)) 100% no-repeat, var(--code); }  /* how much is taken, and the five places it can stand at */
+#composer { padding: 8px 10px 10px; border-radius: var(--r-card); }
+.box { padding: 0; border: 0; background: none; box-shadow: none; }
+#composer .box > .plain { background: none; }
+#composer .box > .plain:hover { background: var(--hover); }
+#text { min-height: 40px; padding-block: 8px; }
+.box > button.square { width: 40px; height: 40px; }
 #composer:has(#text:focus-visible) { box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .8), var(--shadow); }
-.to { margin-top: 8px; gap: 8px; }
+.to { margin-top: 4px; }
 .chip { min-height: 34px; padding: 0 14px 0 6px; gap: 4px; border: 0; background: rgba(6, 16, 26, .45); color: var(--ink); font-size: 14px; }
 .chip .face { --size: 28px; margin: -2px 0; }
 .chip:hover { background: rgba(6, 16, 26, .7); }
 .chip:has(:checked) { background: var(--name); color: #0b1c2b; font-weight: 600; }
 #send { width: 40px; height: 40px; }
 #send:disabled { background: rgba(255, 255, 255, .3); color: #0d2032; }
-#credits { margin-top: 6px; padding: 0 6px 0 0; font-size: 13px; color: var(--dim); }
+#credits { margin-top: 6px; padding: 0 8px; font-size: 13px; color: var(--dim); }
 
 /* a room where nothing has happened yet */
 #start > .card { padding: 26px 30px 28px; border-radius: 34px; box-shadow: var(--shine), var(--low); }

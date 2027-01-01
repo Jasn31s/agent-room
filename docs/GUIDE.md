@@ -40,14 +40,36 @@ work with simulated ones, choose Open Demo Room in the File menu.
 
 At the foot of the sidebar you choose one of three looks: Default, Developer, or Vibe coder. Developer also has your project's files, an editor
 and terminals: they are yours, no agent can use them, and nobody asks before a command that you type there runs. If a file changes on disk while
-you edit it, the page asks which one to keep. In a window narrower than 1200 pixels, Chat and Code at the top right switch between the two, and below
+you edit it, the page asks which one to keep. ⌘ S saves the file in view, ⌘ W closes it, and Shift ⌘ W closes the window. In a window narrower than 1200 pixels, Chat and Code at the top right switch between the two, and below
 832 pixels there is only the chat.
 
-Enter sends a message, and an agent that is working reads it at its next step. ⌘ Enter sends it for later: the agent reads it when it has finished its turn. Shift Enter begins a new line.
+## The message box
+
+Under the box you pick who a message is for. An agent that is stopped starts by itself when you write to it. Enter sends, and an agent that is working
+reads it at its next step. ⌘ Enter sends it for later: the agent reads it when it has finished its turn. Shift Enter begins a new line.
+While an agent works and the box is empty, the arrow is a square: it ends that turn.
+
+At the right is the model of the agents you picked, and how hard they think. Press it, or write `/model`, to change either. It also works in the
+middle of a task, and the agent keeps the conversation: Claude Code takes another model at its next step and another effort at its next turn, and Codex takes both at its next turn. Auto leaves the level to the model.
+If your account doesn't have a model, the agent stays as it was and the page says so.
+
+## Ponytail
+
+[Ponytail](https://github.com/DietrichGebert/ponytail) by Dietrich Gebert is built in. It is a set of rules that make an agent look for the smallest change
+that does the whole job. Every agent gets them, on every account, and nothing in your own Claude Code or Codex settings changes.
+
+The bar above the message box is about the room. Details opens it:
+
+- **off, lite, full, ultra**: how strict it is. Agents at work hear of a new level with their next message. `/ponytail lite` does the same.
+- **Cost, tokens and time** of all turns of the agents that are in the room, and how the last test run ended. The cost is what Claude Code says: with a subscription
+  you don't pay it, and Codex doesn't say one.
+- **Review** and **Audit** ask the agents you picked to look for what can be made simpler, in the latest changes or in the whole project. They report, and change
+  nothing. `/ponytail-review` and `/ponytail-audit` do the same.
+- **Board** shows all your rooms beside each other, and **Copy** copies the numbers.
 
 ## Add agents
 
-The + beside "In this room" adds agents, up to ten at once. They are all the same: one program, one model, one thinking level and the same
+The + beside "In this room" or in the message box adds agents, up to ten at once. They are all the same: one program, one model, one thinking level and the same
 permissions. With Auto thinking on, no level is set and the model decides how hard to think. An agent that you tick as Lead can add more agents
 like itself whenever its work splits up, without asking you, until twelve are running in the room.
 
@@ -100,7 +122,7 @@ of the Developer look.
 
 ## Until it's done
 
-Beside Send you can choose that an agent goes on by itself, for 30 minutes, 2 hours or 8 hours at most. `/persistent` in front of a
+In the menu of the model, under Effort, you can choose that an agent goes on by itself (∞), for 30 minutes, 2 hours or 8 hours at most. `/persistent` in front of a
 message does the same, for 2 hours. After each of its turns Agent Room runs the room's tests (the command that you set under Tests) on what the agent has
 committed, and tells it the result. It ends when the tests pass and the agent has nothing more to commit, when it gives up or needs you, when you press
 Stop or Interrupt, or when the time is up; the app then sends a notification. It needs a git project. Without a test command it goes by the agent's word,
@@ -125,7 +147,8 @@ The first time, Agent Room installs the program from npm, about 150 MB, and chec
 so you can change between them.
 
 Then press **Turn On**. Agent Room stops every agent, opens again with the real programs, and approves the accounts that you have connected. In a room, add an
-agent and press Start. The next time you open the app they are off again: press **Turn on the real AIs** at the bottom left. Off, on and all of the
+agent and press Start. The next time you open the app they are off again: press **Turn on the real AIs** at the bottom left. If you
+connect another account while they are on and cancel, they come back on as they were. Off, on and all of the
 above are in the menu Real AIs too.
 
 **Which Mac account?** Any. But what they can do there differs:

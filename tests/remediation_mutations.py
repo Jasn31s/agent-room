@@ -76,7 +76,7 @@ CASES = [
     ("H07b", "hub", "running = self._unconfirmed(provider)", "running = []"),
     ("H08a", "hub", "self.tokens.pop(launch.token_hash, None)", "pass"),
     ("H08b", "hub", "if self.adapters.get(launch.agent_id) is launch.adapter:", "if False:"),
-    ("M01a", "hub", 'exits = [self._end(launch, "stopped", "hub shutting down") for launch in list(self.launches.values())]',
+    ("M01a", "hub", 'exits = [self._end(launch, "stopped", "Agent Room was closed") for launch in list(self.launches.values())]',
      "exits = []"),
     ("M01b", "server", 'self.hub.deny_pending("server shutting down")', "pass"),
     ("M02", "hub", "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)", "pass"),

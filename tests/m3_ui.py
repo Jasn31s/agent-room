@@ -180,7 +180,7 @@ class UiCase(M2Case):
                 if (!node.data.trim() || !el.checkVisibility({ visibilityProperty: true }) || el.closest('.unseen, svg, option, select, button:disabled, label:has(:disabled)')) continue;
                 if (root === document.body && el.closest('dialog')) continue;
                 range.selectNodeContents(node);
-                for (const { left, top, width, height } of range.getClientRects()) { const shown = el.closest('#log, .strip'), edge = shown?.id === 'log' ? 20 : 0, frame = shown?.getBoundingClientRect();
+                for (const { left, top, width, height } of range.getClientRects()) { const shown = el.closest('#log, .strip, #side'), edge = shown?.id === 'log' ? 20 : 0, frame = shown?.getBoundingClientRect();
                     if (width < 3 || under(el, top + height) || frame && (top < frame.top + edge || top + height > frame.bottom - edge) || !((on) => el.contains(on) || on?.matches('label > input') && on.parentElement.contains(el))(document.elementFromPoint(left + width / 2, top + height / 2))) continue;  // out of view, or where the edge fades
                     out.push([node.data.trim().slice(0, 30), getComputedStyle(el).color, left, top, width, height]) } }
             for (const el of root.querySelectorAll('input:not([type=radio], [type=checkbox]), textarea')) { const { left, top, width, height } = el.getBoundingClientRect(), text = el.value || el.placeholder;
@@ -473,7 +473,7 @@ class Setup(UiCase):
                     await self.press(dialog, "Done")
                     await self.add_agent(name, "claude")
                     await self.control(name, "Start")
-                    await self.seen(self.agent_box(name).get_by_role("alert"), "LiveProvidersDisabled")
+                    await self.seen(self.agent_box(name).get_by_role("alert"), "the real AIs are off")
                     self.assertEqual((self.hub.launches, ran.exists()), ({}, False))
 
 
@@ -507,10 +507,8 @@ class Conversation(UiCase):
 
     async def test_ac6_a_message_is_delivered_once_the_cli_accepted_it(self):
         agent_id = await self.launch("c", "codex", ("turn", 0, 1), {"sleep": 1.5}, ("turn", 1, None), start=False)
-        await self.write("Parse this.", "c")
+        await self.write("Parse this.", "c")  # that starts it
         message = self.page.get_by_role("listitem").filter(has_text="Parse this.")
-        await self.seen(message, "Queued for c")
-        await self.control("c", "Start")
         await self.seen(self.agent_box("c"), "Working")
         await self.seen(message, "Queued for c")  # offered to the CLI, and not accepted yet
         self.assertEqual(self.q("SELECT state FROM deliveries")[0][0], "queued")
@@ -605,13 +603,14 @@ class Decisions(UiCase):
                         await self.seen(card, text)
                     stored = json.loads(self.q("SELECT input_json FROM permission_requests WHERE id=?", rid)[0][0])
                     self.assertEqual(await card.locator("dt").all_inner_texts(), list(stored))  # all of it, not only what is listed above
-                    if answer == "Deny":
-                        await self.note(card, name, "keep build")
+                    note = "keep build" if answer == "Deny" and provider == "claude" else ""  # to the others it goes as a message (tests.test_hub)
+                    if note:
+                        await self.note(card, name, note)
                     await card.get_by_label("Answer for").select_option(label=scope)
                     await self.press(card, answer)
                     await self.seen(card, "Allowed" if answer == "Allow" else "Denied")
                     self.assertEqual(self.record(rid), ("allowed", "human", "allowed by the human") if answer == "Allow" else
-                                     ("denied", "human", "keep build"))
+                                     ("denied", "human", note or "denied by the human"))
                     if scope != "just this one":
                         rules.append((scopes.get(scope, "agent"), tool, answer.lower()))
                 await self.done(agent_id)  # the CLI received exactly these answers
@@ -1404,7 +1403,7 @@ class Redesign(UiCase):
                     await self.start_over()
 
     async def test_r3_a_note_is_not_cut_short_by_reading_on(self):
-        agent_id = await self.launch("c", "codex")
+        agent_id = await self.launch("c", "claude")
         waiting, rid, card = await self.request(agent_id, command="\n".join(f"echo {n}" for n in range(60)))
         await self.press(card, "Add a note")
         await self.page.keyboard.type("Not with")
@@ -1436,7 +1435,7 @@ class Redesign(UiCase):
                     await self.page.keyboard.press(key)
                     self.assertEqual(await self.focused(), str(rid))
 
-                await message.focus()
+                await self.page.get_by_role("region", name="Ponytail").get_by_role("button").first.focus()  # what comes after the requests
                 for on in (f"Allow {rids[0]}", f"Deny {rids[0]}", f"Add a note {rids[0]}", None, str(rids[0])):
                     await self.page.keyboard.press("Shift+Tab")
                     if on:
@@ -1526,6 +1525,7 @@ class Redesign(UiCase):
             await self.shows(rid)
             await touch("touchEnd")
             await nothing(rid)
+            await asyncio.sleep(0.6)  # sooner, it would be the second half of a double tap
             await touch("touchStart", 1)  # and one that comes down now counts
             await touch("touchEnd")
             await self.seen(self.card(rid), "Allowed by you")
@@ -1631,6 +1631,44 @@ class Redesign(UiCase):
                 self.assertEqual(self.statuses(one, two, three), ["allowed" if answer == "Allow" else "denied", "allowed", "denied"])
                 await self.start_over()
 
+    async def test_r3_no_press_on_the_menu_of_the_models_or_past_it_allows_what_waits_below(self):
+        agent_id, mouse = await self.launch("a", "claude"), self.page.mouse
+        pill, models = self.page.get_by_role("button", name="Model and effort"), self.page.get_by_role("dialog", name="Model and effort")
+        _, first, card = await self.request(agent_id, command="git push --force")
+        allow = card.get_by_role("button", name="Allow")
+        place = await allow.bounding_box()
+        x, y = place["x"] + 10, place["y"] + 10
+        with self.subTest("the second half of a double click on a model, which closes the menu"):
+            for _ in range(8):  # it is a matter of how the hand's tremble and the frames fall
+                await pill.click()
+                await mouse.move(x, y, steps=3)
+                await mouse.click(x, y)
+                await mouse.move(x + 1, y)
+                await asyncio.sleep(0.1)
+                await mouse.down(click_count=2)
+                await mouse.up(click_count=2)
+                await asyncio.sleep(0.1)
+                self.assertEqual(self.record(first)[0], "pending")
+                await expect(models).to_be_hidden()
+        await self.start_over()
+        with self.subTest("a press beside the menu, which covers the command"):
+            await pill.click()
+            await mouse.move(x, y, steps=3)
+            _, second, card = await self.request(agent_id, command="make")  # its buttons go to the other end, away from the mouse
+            allow = card.get_by_role("button", name="Allow")
+            place = await allow.bounding_box()
+            await mouse.move(place["x"] + 10, place["y"] - 20, steps=3)
+            await mouse.move(place["x"] + 10, place["y"] + 10, steps=3)
+            await asyncio.sleep(0.15)
+            await expect(models).to_be_visible()
+            await mouse.down()
+            await mouse.up()
+            await asyncio.sleep(0.2)
+            self.assertEqual(self.record(second)[0], "pending")
+            await expect(models).to_be_hidden()
+            await self.press(card, "Allow")  # now that all of it can be seen
+            await self.seen(card, "Allowed by you")
+
     async def test_r3_nothing_brings_an_allow_to_the_resting_pointer(self):
         """An arrival, a reload, and whatever makes the message box lower and so moves the request."""
         agent_id, message = await self.launch("c", "codex"), self.page.get_by_label("Message", exact=True)
@@ -1722,7 +1760,7 @@ class Redesign(UiCase):
                 await self.nothing_came()
                 await other.close()
                 await self.start_over()
-        for what, lower in (("a line of the draft is taken back", 8), ("a message of five lines is sent", 78), ("the room goes on", 6)):
+        for what in ("a line of the draft is taken back", "a message of five lines is sent", "the room goes on"):
             with self.subTest(what):
                 if what == "the room goes on":
                     self.hub.db.execute("UPDATE rooms SET paused=1, auto_turns_left=0")
@@ -1733,7 +1771,8 @@ class Redesign(UiCase):
                 _, rid, card = await self.request(agent_id, command="make")
                 await self.shows(rid)
                 box = await card.get_by_role("button", name="Allow").bounding_box()
-                await self.rests(box["x"] + 30, box["y"] + box["height"] + lower)  # where the button is going to be
+                self.assertGreater(usual["y"], box["y"])
+                await self.rests(x, usual["y"] + usual["height"] - 6)  # where the button is going to be
                 await self.watch(0.2)
                 if what == "the room goes on":
                     self.hub.db.execute("UPDATE rooms SET paused=0, auto_turns_left=10")
@@ -1809,7 +1848,7 @@ class Redesign(UiCase):
         await self.seen(second, "Allowed by you")
 
     async def test_r3_a_key_answers_only_what_was_on_the_screen_when_it_was_struck(self):
-        """The keyboard comes to Allow from the message box, and only with that the request scrolls into view. A key that was struck at once was not for it, nor one that is held down."""
+        """The keyboard comes to Allow from below it, and only with that the request scrolls into view. A key that was struck at once was not for it, nor one that is held down."""
         agent_id, message = await self.launch("c", "codex"), self.page.get_by_label("Message", exact=True)
         key, mouse = await self.devices()
         for (width, height), lines, from_its_end in (((700, 560), 1, None), (SIZES[0], 60, None), (SIZES[0], 60, 100)):  # in the last case its buttons are just beyond its own edge
@@ -1818,7 +1857,7 @@ class Redesign(UiCase):
                 with self.subTest(width=width, busy=busy, key=name, from_its_end=from_its_end):
                     _, rid, card = await self.request(agent_id, command="\n".join(["make"] * lines))
                     allow = card.get_by_role("button", name="Allow")
-                    await message.focus()
+                    await self.page.locator(":is(#tail, #composer) button").locator("visible=true").first.focus()  # what comes after the requests
                     await self.page.mouse.move(300, 30)
                     await self.page.mouse.wheel(0, -2000)
                     if from_its_end:
@@ -2423,7 +2462,7 @@ class Redesign(UiCase):
         await self.watch(0.5)
 
     async def test_r4_decisions_are_lines_of_the_conversation(self):
-        agent_id, bad = await self.launch("c", "codex"), "<img src=/ui/leak onerror='window.ran = 1'>"
+        agent_id, bad = await self.launch("c", "claude"), "<img src=/ui/leak onerror='window.ran = 1'>"
         self.hub.create_agent(self.room, "d", "claude", "sim")
         await self.hub.post(self.room, None, ["d"], "first")
         for command, answer, note in (("make a", "Allow", None), (f"echo '{bad}' {'x' * 500}", "Deny", "not that")):
@@ -2576,7 +2615,7 @@ class Redesign(UiCase):
         for n in range(500):
             self.hub._insert_message(self.room, None, "human", "chat", None, f"message {n}")
         await self.hub.post(self.room, None, ["later"], "for later")
-        await self.seen(lines.last, "Queued for later")
+        await self.seen(lines.last, "Waits until you start later")
         await self.page.locator("#log").evaluate("e => { e.scrollTop -= 300 }")
         await asyncio.sleep(0.1)
         for so_far in (100, 200, 250):
@@ -2654,7 +2693,7 @@ class Redesign(UiCase):
         lines = self.page.locator("#messages > li")
         await expect(lines).to_have_count(4)
         heads = await lines.evaluate_all("all => all.map(e => { const head = e.querySelector('.head'); return head.checkVisibility() ? head.innerText.replace(/\\s+/g, ' ').trim() : '' })")
-        self.assertEqual([re.sub(r" ?(Queued for dan\.?)?,? ?\d+:\d+.*$", "", head) for head in heads], ["ann to dan", "", "bob to you", "bob to you"])
+        self.assertEqual([re.sub(r" ?(Waits until you start dan\.?)?,? ?\d+:\d+.*$", "", head) for head in heads], ["ann to dan", "", "bob to you", "bob to you"])
 
     async def test_r4_a_question_is_told_by_what_it_asked(self):
         """REDESIGN_VERIFICATION.md: two different questions had the same line. Nor may one server's read like another's, or hide a part of a request."""
@@ -3037,7 +3076,7 @@ class Redesign(UiCase):
 
     async def test_r7_an_answer_is_kept_as_it_was_given(self):
         """The note that goes with an allow, and a denial to remember of a request with a hidden part. And an answer that does not arrive is not taken for one that did."""
-        agent_id = await self.launch("c", "codex")
+        agent_id = await self.launch("c", "codex", "turn")
         _, rid, card = await self.request(agent_id, command="make")
         await self.note(card, "c", "but only this once")
         await self.press(card, "Allow")
@@ -3214,7 +3253,7 @@ class Redesign(UiCase):
         """REDESIGN_VERIFICATION.md: a name of 32 characters and a short decision scrolled the conversation sideways, and hid who decided."""
         self.hub.add_rule("global", None, "commandExecution", "git push", "deny")
         for name in ("m" * 32, "documentationintegrationreviewer", "c"):
-            agent_id = await self.launch(name, "codex")
+            agent_id = await self.launch(name, "claude")  # the notes go with the answers. Codex would begin a turn for each
             for tool, what in (("commandExecution", {"command": "make"}), ("fileChange", {"path": "/workspace/src/a.py"}), ("WebSearch", {"query": "documentation index"}),
                                ("mcp__documentation-integration-server__elicitation", {"serverName": "documentation-integration-server", "message": "Allow the docs server to search?"}),
                                ("mcp__github__create_issue", {"title": "x" * 300}), ("commandExecution", {"command": "y" * 3000})):

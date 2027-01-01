@@ -23,9 +23,10 @@ function turn(to) {  // in a narrow window, to the chat or to the code
   view(viewed);  // everything has moved: a press counts again once the screen shows it
   settle();
   renderTerminals();  // one that has not been in view yet is drawn now
+  if (to === "code" && ahead()) check(ahead());
 }
 $("views").onchange = ({ target }) => turn(target.value);
-for (const width of [narrow, matchMedia("(max-width: 831.98px)")]) width.onchange = () => view(viewed);  // the window itself can bring the chat back
+for (const width of [narrow, matchMedia("(max-width: 831.98px)")]) width.onchange = () => { view(viewed); lookAgain(); };  // the window itself can bring the chat back, or the code
 
 function renderBar() {
   const n = state.requests.filter((r) => r.waiting).length;
@@ -56,6 +57,14 @@ addEventListener("keydown", (event) => {  // Control ` as in VS Code: Tab belong
   (inFront()?.screen ?? $("open-term")).focus();
 }, true);  // before the terminal, which takes every key
 
+addEventListener("keydown", (event) => {  // save and close the file in view, wherever the keyboard is. In a terminal the ones with Control are the shell's
+  const key = event.key.toLowerCase(), ours = event.metaKey || event.ctrlKey && !low.contains(document.activeElement);
+  if (!ours || event.altKey || event.shiftKey || !["s", "w"].includes(key) || !$("bar").checkVisibility() || document.querySelector("dialog[open]")) return;
+  if (!event.defaultPrevented && key === "s") ahead()?.editor.store();  // the editor has its own
+  if (key === "w" && ahead() && code.checkVisibility()) close(ahead());
+  event.preventDefault();
+});
+
 for (const grip of document.querySelectorAll(".grip")) {
   const tall = grip.ariaOrientation === "horizontal", pane = tall ? low : document.querySelector("main"), size = () => pane.getBoundingClientRect()[tall ? "height" : "width"];
   const set = (px) => {  // developer.css holds it within what there is room for
@@ -78,6 +87,7 @@ for (const grip of document.querySelectorAll(".grip")) {
 // ---- the list of files: the project's, or the copy of an agent that has one
 
 let listed = "";  // whose files are on the list
+const owners = new Map(), unfolded = new Map();  // room -> whose files that is there; and the same as `listed` -> the folders that are open
 
 const place = () => ({ room_id: state.room, agent_id: Number($("whose").value) || null });
 
@@ -85,13 +95,18 @@ function renderFiles() {
   $("files").hidden = !state.room;
   sync($("whose"), [{ id: "", name: "Your folder" }, ...state.agents.filter((a) => a.branch).map((a) => ({ id: a.id, name: `${a.name}'s copy` }))],
     ({ id }) => h("option", { value: id }), (el, { name }) => put(el, name));
+  $("whose").value = owners.get(state.room) ?? "";
   const { room_id, agent_id } = place(), now = `${room_id}/${agent_id}`;
   if (now === listed) return;
   listed = now;
+  if (!unfolded.has(now)) unfolded.set(now, new Set());
   $("tree").replaceChildren();
   if (state.room) list($("tree"), "");
 }
-$("whose").onchange = renderFiles;
+$("whose").onchange = () => {
+  owners.set(state.room, $("whose").value);
+  renderFiles();
+};
 
 async function list(el, folder, line = wrong.files) {  // what is in a folder, and in the folders in it that are open
   const asked = listed, answer = await act("list_folder", { ...place(), path: folder }, line);
@@ -112,13 +127,19 @@ function stop(row) {  // the list is one stop for Tab: the row that had the keyb
 $("tree").addEventListener("focusin", ({ target }) => stop(target));
 
 function entry({ name, kind }, path) {
+  const shown = visible(name), title = shown.textContent;  // a long name is cut off on the list
   if (kind === "folder") {
-    const inside = h("div"), el = h("details", { path }, h("summary", {}, icon("more"), visible(name)), inside);
-    el.ontoggle = () => { stop(); if (el.open) list(inside, path); };
+    const inside = h("div"), ours = unfolded.get(listed), el = h("details", { path, open: ours.has(path) }, h("summary", { title }, icon("more"), shown), inside);
+    el.ontoggle = () => {
+      stop();
+      if (!el.open) ours.delete(path);
+      else if (!ours.has(path)) list(inside, path);  // else list() has made it, and looks into it by itself
+      if (el.open) ours.add(path);
+    };
     return el;
   }
-  if (kind === "file") return h("button", { type: "button", className: "file", path, onclick: () => open(place(), path) }, visible(name));
-  return h("span", { className: "file off", title: kind === "link" ? "A link. Open the file that it leads to" : "" }, visible(name));
+  if (kind === "file") return h("button", { type: "button", className: "file", title, path, onclick: () => open(place(), path) }, shown);
+  return h("span", { className: "file off", title: kind === "link" ? "A link. Open the file that it leads to" : "" }, shown);
 }
 
 $("tree").onkeydown = (event) => {  // up and down as in a list. Right and Left open and close a folder
@@ -136,6 +157,9 @@ $("new-file").querySelector("form").onsubmit = async (event) => {
   if (!await act("save_file", { ...where, path, text: "", version: null }, form.querySelector(".error"))) return;
   form.reset();
   $("new-file").close();
+  const folders = path.split("/").slice(0, -1).map((_, n, all) => all.slice(0, n + 1).join("/"));
+  for (const one of folders) unfolded.get(listed).add(one);
+  for (const el of $("tree").querySelectorAll("details")) el.open ||= folders.includes(el.path);
   list($("tree"), "");
   open(where, path);
 };
@@ -207,7 +231,10 @@ function renderTabs() {
   unsaved = [...files.values()].some((f) => f.unsaved);
   entitle();
 }
-$("save").onclick = () => ahead()?.editor.store();
+$("save").onclick = () => {
+  ahead().focus();  // the button is about to be off, and that would take the keyboard away
+  ahead().editor.store();
+};
 
 async function save(file, text) {
   file.saving = true;
@@ -225,7 +252,7 @@ async function check(file) {  // an agent, or a program in a terminal, may have 
   const now = answer?.result ?? { version: null, text: "", why: quiet.textContent };
   if (now.version === asked) file.theirs = null;
   else if (file.unsaved || !now.version) file.theirs = now;
-  else take(file, now, true);
+  else if (file.host.checkVisibility()) take(file, now, true);  // else it would lose its place. It is looked at again when it comes into view
   if (file.theirs) put(wrong.code, "");  // the line above the text says it, with the choice
   renderTabs();
 }
@@ -246,6 +273,7 @@ $("keep").onclick = async () => {
   const file = ahead();
   file.version = file.theirs.version;  // null: there is none, and it is made again
   file.theirs = null;
+  file.focus();
   await file.editor.store(true);
   renderTabs();
 };
@@ -258,7 +286,8 @@ function drop(file) {
   file.editor.view.destroy();
   file.host.remove();
   files.delete(file.id);
-  bring([...files.values()].findLast((f) => f.where.room_id === state.room)?.id);
+  const one = front.get(state.room);
+  bring(files.has(one) ? one : [...files.values()].findLast((f) => f.where.room_id === state.room)?.id);
 }
 
 let soon = false;
@@ -408,7 +437,7 @@ function renderTerminals() {
   if (!all.some((t) => t.id === facing.get(state.room))) facing.set(state.room, all.at(-1)?.id);
   const one = all.length ? terminal(facing.get(state.room)) : null, ended = all.find((t) => t.id === one?.id && t.code !== null);
   sync($("terms"), all, ({ id }) => h("div", { className: "tab" },
-    h("button", { type: "button", onclick: () => { facing.set(state.room, id); wanted = id; renderTerminals(); } }, `Terminal ${id}`),
+    h("button", { type: "button", onclick: () => { fold(false); facing.set(state.room, id); wanted = id; renderTerminals(); } }, `Terminal ${id}`),
     h("button", { type: "button", className: "close", title: "End this terminal", ariaLabel: `End terminal ${id}`, onclick: () => act("close_terminal", { terminal_id: id }, wrong.term) }, icon("no"))),
   (el, { id }) => { el.firstChild.ariaCurrent = id === one?.id ? "true" : null; });
   if (one && one.id === wanted) $("terms").querySelector("[aria-current=true]").parentElement.scrollIntoView({ block: "nearest", inline: "nearest" });

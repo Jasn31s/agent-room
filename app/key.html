@@ -10,13 +10,16 @@
   label { font-weight: 600; font-size: 15px; }
   input { font: inherit; padding: 8px 10px; border: 1px solid color-mix(in srgb, CanvasText 30%, transparent); border-radius: 8px; }
   p { margin: 0; color: color-mix(in srgb, CanvasText 70%, transparent); }
+  [role=alert] { color: light-dark(#b3261e, #ff8a80); }
+  [role=alert]:empty, [role=alert]:not(:empty) + p { display: none; }  /* it takes the other one's place: the window keeps its size */
   div { display: flex; gap: 8px; }
   button { font: inherit; padding: 6px 16px; }
   button[value=get] { margin-right: auto; }
 </style>
 <form>
   <label for="key"></label>
-  <input id="key" type="password" autocomplete="off" spellcheck="false" autofocus aria-describedby="where">
+  <input id="key" type="password" autocomplete="off" spellcheck="false" autofocus aria-describedby="wrong where">
+  <p id="wrong" role="alert"></p>
   <p id="where">Every call costs money on that account. The key is kept in this Mac's Keychain. The page with the agents never gets it.</p>
   <div><button type="button" value="get">Get a Key…</button><button type="button" value="">Cancel</button><button>Save</button></div>
 </form>

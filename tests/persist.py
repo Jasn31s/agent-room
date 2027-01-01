@@ -5,6 +5,7 @@
 Each case plays an agent turn by turn: a step is a command to commit the result of, None for a turn without a commit, or a function.
 """
 import asyncio
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -357,9 +358,15 @@ class Page(UiCase):
         async def post(room_id, sender_id, to, text, later=False):
             sent.append((to, text))
 
+        async def goes_on(value):
+            await self.press(self.page, "Model and effort")
+            await self.page.get_by_role("button", name=re.compile("^Effort")).click()
+            await choice.select_option(value)
+            await self.page.keyboard.press("Escape")
+
         await expect(self.page.get_by_role("group", name="To").get_by_role("checkbox")).to_have_count(2)  # the page may still be on its way to b
         with mock.patch.object(self.hub, "persist", persist), mock.patch.object(self.hub, "post", post):
-            await choice.select_option("Until it's done, 8 hours at most")
+            await goes_on("Until it's done, 8 hours at most")
             await box.fill("make it")
             await box.press("Enter")
             await self.seen(self.page.locator("#composer .error"), "Only one agent at a time")
@@ -388,13 +395,13 @@ class Page(UiCase):
             await demo.click()
             await expect(demo).to_have_attribute("aria-current", "true")
             await box.fill("a draft")
-            await choice.select_option("480")
+            await goes_on("480")
             await self.page.get_by_role("navigation", name="Rooms").get_by_role("button", name="other").click()
             await expect(choice).to_have_value("")
             await demo.click()  # it belongs to the draft
             await expect(box).to_have_value("a draft")
             await expect(choice).to_have_value("480")
-            await choice.select_option("")
+            await goes_on("")
         await box.fill("/")
         await self.seen(self.page.locator("#keys"), "/persistent")
         await box.fill("/persistent")

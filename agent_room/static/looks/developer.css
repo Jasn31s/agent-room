@@ -7,8 +7,9 @@
   --hover: #24262b; --sel: #2a2d34; --line: #25272c; --line2: #3a3e47;
   --ink: #e7e8ea; --dim: #b4b8c1; --faint: #9a9da6; --btn: #e7e8ea; --onbtn: #0e0f11; --accent: #7db0ff;
   --wait: #f0b54a; --waitline: #b9852b; --work: #7db0ff; --ok: #6fd08c; --bad: #f59a8f; --veil: rgba(0, 0, 0, .55);
+  --slide: #3b82f6; --endless: #b7a1f5; --menu: #1f2125; --knob: #ffffff; --lift: 0 1px 5px rgba(0, 0, 0, .4); --float: 0 16px 40px rgba(0, 0, 0, .35);
   --shadow: none; --log: min(140px, 18vh); --queue: 36px;
-  --r-small: 4px; --r-button: 6px; --r-field: 6px; --r-row: 6px; --r-panel: 7px; --r-chip: 6px; --r-bubble: 10px; --r-card: 8px; --r-side: 0; --r-dialog: 10px;
+  --r-small: 4px; --r-button: 6px; --r-field: 6px; --r-row: 6px; --r-panel: 7px; --r-chip: 6px; --r-bubble: 10px; --r-card: 8px; --r-side: 0; --r-dialog: 10px; --r-menu: 10px; --r-item: 6px; --r-round: 99px;
 }
 body { font-size: 13.5px; }
 .face { background: url(default.webp) calc(var(--which) * 12.5%) calc(var(--how, 0) * 100% / 3) / 900% 400%; }
@@ -33,6 +34,7 @@ aside h2 { color: var(--faint); }
 .buttons { margin-left: 0; }
 .side-foot button { height: 30px; }
 #looks { border-radius: 7px; border: 1px solid var(--line); }
+.side-foot #looks button { padding: 0 4px; white-space: nowrap; }  /* room for the sidebar's scroll bar, which takes 11px with a mouse */
 @media (max-width: 831.98px) { aside { border-width: 0 0 1px; } }
 
 header { min-height: 40px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
@@ -62,11 +64,17 @@ header { min-height: 40px; padding: 8px 16px; border-bottom: 1px solid var(--lin
 .choice { justify-content: flex-end; }  /* where there is no room for one row, Allow stays beside Deny */
 .choice > :is(label, .plain) { margin-right: auto; }
 .choice button, .choice select { height: 34px; }
-.box { padding: 11px 12px 10px 14px; }
-#text { font-size: 14px; line-height: 22px; }
-.to { margin-top: 8px; }
+#tail { border-color: transparent; }
+#hard { --dot: #0000 3px; background:
+  radial-gradient(circle at calc(var(--thumb) / 2) 50%, var(--dim) 2px, var(--dot)), radial-gradient(circle at calc(var(--thumb) / 2 + var(--step)) 50%, var(--dim) 2px, var(--dot)),
+  radial-gradient(circle at 50% 50%, var(--dim) 2px, var(--dot)), radial-gradient(circle at calc(var(--thumb) / 2 + 3 * var(--step)) 50%, var(--dim) 2px, var(--dot)),
+  radial-gradient(circle at calc(100% - var(--thumb) / 2) 50%, var(--dim) 2px, var(--dot)),
+  linear-gradient(var(--slide), var(--slide)) 0 0 / calc(var(--thumb) / 2 + var(--at, 0) * var(--step)) 100% no-repeat, var(--code); }
+.box { padding: 5px; }
+#text { min-height: 30px; padding-block: 4px; font-size: 14px; line-height: 22px; }
+.to { margin-top: 6px; }
 .chip { min-height: 28px; }
-#send { width: 30px; height: 30px; }
+.box > button { width: 30px; height: 30px; }
 #credits { padding: 0 2px; margin-top: 8px; }
 
 .seat .face { --size: 56px; }

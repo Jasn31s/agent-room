@@ -114,12 +114,16 @@ def for_the_app(home: Path, what, provider, how="plan") -> str:
     if what == "doctor":
         with ThreadPoolExecutor() as pool:
             found = list(pool.map(partial(_look, home, ask=_ask_for_the_app), PROGRAMS))
+        (home / "connected.new").write_text(json.dumps({p: state for p, (state, *_) in zip(PROGRAMS, found, strict=True) if state in ("plan", "paid")}))  # Hub.connected() reads it
+        os.replace(home / "connected.new", home / "connected")
         return json.dumps({p: {"name": CHECKS[p][0], "state": state, "said": said.removesuffix(" Its own words:")}
                            for p, (state, said, _) in zip(PROGRAMS, found, strict=True)})
     try:
         (install if what == "install" else partial(sign_in, how=how))(home, provider)
     except NotTheAcceptedProgram:
         raise SystemExit("This is not the version that Agent Room knows. Install it again.") from None
+    if what == "sign-in":
+        (home / "connected").unlink(missing_ok=True)  # another account may pay now, and the human can cancel the look that says which
     return ""
 
 

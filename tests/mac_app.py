@@ -23,6 +23,7 @@ from unittest import mock
 import httpx2
 from playwright.async_api import async_playwright, expect
 
+from agent_room import doctor
 from agent_room.__main__ import path
 from agent_room.hub import DB_NAME
 from agent_room.session import family, processes
@@ -35,6 +36,7 @@ ELECTRON = ROOT / "app" / "node_modules" / "electron" / "dist" / ("Electron.app/
 PYTHON = ROOT / "app" / "python" / "bin" / "python3"
 PREPARE = "import asyncio, sys; from tests.m3_demo import prepare; asyncio.run(prepare(sys.argv[1]))"
 ADDRESS = re.compile(rb"http://127\.0\.0\.1:\d+/ui/\S+")
+KEYS = "sk-ant-api03-claudes-0000000000", "sk-proj-openais-0000000000"
 FAILS_ONCE = """import runpy, sys
 from agent_room import hub
 close = hub.Hub.close
@@ -300,13 +302,36 @@ class Window(unittest.IsolatedAsyncioTestCase):
         hub, = [n for n, p in processes().items() if p.parent == app.pid and p.name.startswith("python")]
         os.kill(hub, signal.SIGKILL)
         await until(said.exists)
-        self.assertEqual(said.read_text(), "Agent Room has stopped. A file in the editor has changes that are not saved.\n")
+        self.assertEqual(said.read_text(), "Agent Room has stopped. What you have written here would be lost: a file that is not saved, or a message that is not sent.\n")
         await asyncio.sleep(1)
         self.assertIsNone(app.poll())
         await expect(page.locator(".cm-content")).to_contain_text("x")  # the page is there, and the text can be copied
         await (await page.context.new_cdp_session(page)).send("Page.close")
         self.assertEqual(await asyncio.to_thread(app.wait, 20), 0)
-        self.assertEqual(said.read_text().splitlines()[1:], ["A file in the editor has changes that are not saved.", "Agent Room has stopped"])
+        self.assertEqual(said.read_text().splitlines()[1:], ["What you have written here would be lost: a file that is not saved, or a message that is not sent.", "Agent Room has stopped"])
+
+    async def test_a_right_click_has_its_menu_and_the_windows_close_leaves_command_w_to_the_editor(self):
+        said, box = Path(self.user.parent, "said"), Path(self.user.parent, "box.js")
+        box.write_text(f"""const {{ Menu }} = require("electron"), note = (text) => require("node:fs").appendFileSync({json.dumps(str(said))}, text + "\\n");
+            Menu.prototype.popup = function () {{ note(this.items.map((item) => item.role).join(" ")); }};
+            process.on("SIGUSR2", () => note(Menu.getApplicationMenu().items[1].submenu.items.at(-1).accelerator));""")
+        app, page = await self.begin("-r", str(box))
+        app.send_signal(signal.SIGUSR2)
+        await until(said.exists)
+        self.assertEqual(said.read_text(), "CmdOrCtrl+Shift+W\n")
+        await page.get_by_role("button", name="Developer").click()
+        await page.locator("#tree button", has_text="hello.sh").click()
+        await expect(page.locator(".cm-content")).to_be_focused()
+        await page.get_by_role("button", name="Open a terminal").click()
+        await expect(page.locator(".xterm-helper-textarea")).to_be_focused()
+        all_four = "cut copy paste selectall"
+        for n, (where, wanted) in enumerate(((".cm-content", all_four), (".xterm-screen", all_four), ("#text", all_four), ("#tree button >> nth=0", None), ("#here", "copy")), 2):
+            if wanted == "copy":
+                await page.evaluate("getSelection().selectAllChildren(document.querySelector('#here'))")
+            await page.locator(where).click(button="right")
+            if wanted:
+                await until(lambda n=n: len(said.read_text().splitlines()) == n - (where == "#here"))
+                self.assertEqual(said.read_text().splitlines()[-1].lower(), wanted)
 
     async def test_the_demo_ends_alone_and_holds_up_no_other_end(self):
         """In the place of a question is a box that nobody answers for six seconds. SIGUSR2 is the click in the menu."""
@@ -354,9 +379,9 @@ class Window(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((said.read_text(), hubs()), ("Agent Room has stopped\n", set()))
         self.assertEqual(await asyncio.to_thread(app.wait, 20), 0)
 
-    async def test_the_real_ais_are_connected_and_turned_on(self):
-        """The human presses what `presses` names, one after the other, in the app's boxes and in its window for a key. In doctor's place is a program that
-        says what it would say, and which notes its own arguments and the key."""
+    def presses(self, *presses):
+        """The human presses these, one after the other, in the app's boxes, in its window for a key, and on the page once it is open again. In doctor's place
+        is a program that says what it would say, and which notes its own arguments and the key. Returns what is noted, and what is not pressed yet."""
         said, box, fake, left = (Path(self.user.parent, name) for name in ("said", "box.js", "fake.py", "presses"))
         fake.write_text(f"""import json, pathlib, sys
 here, args = pathlib.Path({str(self.user.parent)!r}), sys.argv[1:]
@@ -366,13 +391,11 @@ if args[0] == "doctor":
     how = lambda ai: (here / ai).read_text() if (here / ai).exists() else "missing"
     print(json.dumps({{ai: {{"name": name, "state": how(ai), "said": "It is " + how(ai) + "."}} for ai, name in (("claude", "Claude Code 2.1.358"), ("codex", "Codex 0.180.0"))}}))
 elif args[1:] == ["codex", "plan"]: sys.stdin.read()  # nobody answers in the browser
-elif key == "wrong\\n": sys.exit("This is not an API key.")
+elif "refused" in key: sys.exit("Its maker does not accept this key.")
 elif args == ["install", "codex"] and not (here / "tried").exists(): (here / "tried").touch(); sys.exit("Nothing was installed.")
 else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "paid"}}[args[-1] if args[0] == "sign-in" else args[0]])
 """)
-        left.write_text(json.dumps(["OK",  # nothing is connected yet
-            "Cancel", "Reload", "Get a Key…", "Save wrong", "Install", "OK", "Save claudes", "Not Now", "Install", "OK", "Install", "Open Browser", "Cancel", "Save openais", "Turn On",
-            "claude-plan", "Continue", "Open Browser", "Turn On"]))  # the first one on the page, when the app is open again
+        left.write_text(json.dumps(presses))
         box.write_text(f"""const {{ app, dialog, shell, Menu }} = require("electron"), child = require("node:child_process"), {{ spawn }} = child, fs = require("node:fs");
             const presses = JSON.parse(fs.readFileSync({json.dumps(str(left))})), note = (text) => fs.appendFileSync({json.dumps(str(said))}, text + "\\n");
             const next = () => {{ const one = presses.shift(); fs.writeFileSync("{left}.new", JSON.stringify(presses)); fs.renameSync("{left}.new", "{left}"); return one; }};
@@ -384,16 +407,17 @@ else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "pa
               if (signal && !(message.startsWith("Waiting") && presses[0] === "Cancel")) return signal.addEventListener("abort", () => done({{ response: 0 }}));
               setTimeout(() => done({{ response: buttons.indexOf(next()) }}), 200); }});
             app.on("browser-window-created", (event, win) => win.webContents.on("did-finish-load", async () => {{
-              if (win.webContents.getURL().includes("/ui/") && presses[0] === "claude-plan") return win.webContents.executeJavaScript(`open("agent-room:${{next()}}")`, true);
+              if (win.webContents.getURL().includes("/ui/")) note("ROOM " + new URL(win.webContents.getURL()).hash);
+              if (win.webContents.getURL().includes("/ui/") && /^(claude|codex)-/.test(presses[0])) return win.webContents.executeJavaScript(`open("agent-room:${{next()}}")`, true);
               if (!win.webContents.getURL().endsWith("/key.html") || win.again) return;
               for (let get = true; get;) {{
                 await new Promise((done) => setTimeout(done, 300));
-                const [button, ...typed] = next().split(/ (?=\\w+$)/);
+                const [button, ...typed] = next().split(/ (?=[\\w-]+$)/);
                 if (button === "Reload") {{ win.again = true; note("KEY again"); return win.webContents.reload(); }}
-                get = button === "Get a Key…";
+                get = button === "Get a Key…" || typed[0] === "wrong";
                 note("KEY " + await win.webContents.executeJavaScript(`{{ document.forms[0].key.value = ${{JSON.stringify(typed.join())}};
                   const pressed = [...document.querySelectorAll("button")].find((el) => el.textContent === ${{JSON.stringify(button)}}); setTimeout(() => pressed.click(), 50);
-                  document.querySelector("label").textContent + " | " + pressed.textContent }}`));
+                  document.querySelector("label").textContent + " | " + pressed.textContent + " | " + document.querySelector("[role=alert]").textContent.slice(0, 32) }}`));
               }}
             }}));
             const menu = ["Connect Claude API key…", "Connect ChatGPT subscription…"];
@@ -403,15 +427,21 @@ else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "pa
             subprocess.run(["pkill", *asked])
             await until(lambda: subprocess.run(["pgrep", *asked], stdout=subprocess.DEVNULL).returncode, 30)
         self.addAsyncCleanup(ended)
+        return box, said, left
+
+    async def test_the_real_ais_are_connected_and_turned_on(self):
+        box, said, left = self.presses("OK",  # nothing is connected yet
+            "Cancel", "Reload", "Get a Key…", "Save wrong", "Save sk-ant-api03-refused-0000000000", "Install", "OK", f"Save {KEYS[0]}", "Not Now",
+            "Install", "OK", "Install", "Open Browser", "Cancel", f"Save {KEYS[1]}", "Turn On", "claude-plan", "Continue", "Open Browser", "Turn On")
         app, page = await self.begin("-r", str(box))
         after = lambda n: until(lambda: len(json.loads(left.read_text())) == n, 20)  # noqa: E731
         await expect(page.locator("#real")).to_have_text("Connect a real AI")
         await page.locator("#real").click()
         accounts = page.get_by_role("dialog", name="Accounts")
         await accounts.get_by_role("button", name="Turn on the real AIs").click()
-        await after(19)
+        await after(20)
         await asyncio.sleep(1)
-        for n in (18, 17, 13):  # cancelled, loaded again from the menu, which has to end it too, and then a wrong key
+        for n in (19, 18, 13):  # cancelled, loaded again from the menu, which has to end it too, and then a wrong key and one that is refused
             await accounts.get_by_role("button", name="Claude API key").click()
             await after(n)
             await asyncio.sleep(1)
@@ -433,9 +463,10 @@ else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "pa
         await until(lambda: said.read_text().count(live) == 2, 60)
         lines = said.read_text().splitlines()
         self.assertEqual([line for line in lines if line.startswith(("RUNS", "HUB", "OPENS", "KEY")) and "doctor" not in line], [
-            "HUB agent_room --app", "KEY Paste your Claude API key | Cancel", "KEY again", "KEY Paste your Claude API key | Get a Key…", "OPENS https://platform.claude.com/keys/api-keys",
-            "KEY Paste your Claude API key | Save", "RUNS install claude ", "RUNS sign-in claude key wrong", "KEY Paste your Claude API key | Save", "RUNS sign-in claude key claudes",
-            "RUNS install codex ", "RUNS install codex ", "RUNS sign-in codex plan ", "KEY Paste your OpenAI API key | Save", "RUNS sign-in codex key openais", live,
+            "HUB agent_room --app", "KEY Paste your Claude API key | Cancel | ", "KEY again", "KEY Paste your Claude API key | Get a Key… | ", "OPENS https://platform.claude.com/keys/api-keys",
+            "KEY Paste your Claude API key | Save | ", "KEY Paste your Claude API key | Save | This is not an API key for Claud",  # and nothing is installed before that
+            "RUNS install claude ", "RUNS sign-in claude key sk-ant-api03-refused-0000000000", "KEY Paste your Claude API key | Save | ", f"RUNS sign-in claude key {KEYS[0]}",
+            "RUNS install codex ", "RUNS install codex ", "RUNS sign-in codex plan ", "KEY Paste your OpenAI API key | Save | ", f"RUNS sign-in codex key {KEYS[1]}", live,
             "HUB agent_room --app", "RUNS sign-in claude plan ", live])
         turn = "Turn on the real AIs? | Turn On | Not Now | Claude Code 2.1.358: "
         self.assertEqual([line for line in lines if line.startswith(turn)], [f"{turn}{what}" for what in (
@@ -446,6 +477,27 @@ else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "pa
             "SELECT p.provider, p.name FROM provider_locks l JOIN profiles p ON p.id=l.profile_id WHERE p.provider!='antigravity'"))
         await until(lambda: approved() == [("claude", "personal"), ("codex", "personal")], 20)
         self.assertEqual(json.loads(left.read_text()), [])
+
+    async def test_what_was_on_comes_back_when_nothing_comes_of_a_connection(self):
+        box, said, left = self.presses("Turn On", "codex-key", "Continue", "Cancel", "claude-key", "Continue", "Save sk-ant-api03-refused-0000000000", "OK", "Turn On")
+        Path(self.user.parent, "claude").write_text("plan")
+        app, page = await self.begin("-r", str(box), "--room=#1")
+        await page.evaluate("open('agent-room:on')")
+        await until(lambda: not json.loads(left.read_text()), 50)
+        await until(lambda: [line for line in said.read_text().splitlines() if line.startswith(("HUB", "RUNS sign", "ROOM", "Turn on"))] == [
+            "HUB agent_room --app", "ROOM #1", "Turn on the real AIs? | Turn On | Not Now | Claude Code 2.1.358: your subscription. It has its limits.",
+            "HUB agent_room --app --live claude", "ROOM #1",
+            "HUB agent_room --app", "ROOM #1", "HUB agent_room --app --live", "ROOM #1",  # cancelled: as it was, and no account is approved anew
+            "HUB agent_room --app", "ROOM #1", "RUNS sign-in claude key sk-ant-api03-refused-0000000000",  # who pays may have changed: the human is asked
+            "Turn on the real AIs? | Turn On | Not Now | Claude Code 2.1.358: your subscription. It has its limits.", "HUB agent_room --app --live claude", "ROOM #1"], 20)
+
+    def test_the_app_knows_the_form_of_a_key_as_doctor_does(self):
+        ais = (ROOT / "app" / "ais.js").read_text()
+        for provider, form in doctor.KEYS.items():
+            self.assertIn(f"form: /^{form.pattern}$/", ais)
+            with mock.patch("os.read", return_value=b"wrong\n"), self.assertRaises(SystemExit) as no:
+                doctor._typed(provider)
+            self.assertIn(f'wrong: "{no.exception}"', ais)
 
     async def test_a_folder_is_chosen_for_a_new_room(self):
         box = Path(self.user.parent, "box.js")

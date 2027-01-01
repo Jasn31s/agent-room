@@ -52,7 +52,7 @@ permission is approved by the human in one place.
 **Deferred to V2**
 
 - Automatic crash recovery. In V1 a hub restart or an agent crash leaves the agent stopped; the
-  human starts it again (§7).
+  human starts it again (§7). A program that ends by itself leaves a line in the room that says so.
 - Kimi integration.
 - Pushing messages into an attached Codex Desktop session (V1 attached sessions pull, §3.4).
 - No shared MCP-server registry. Each CLI keeps loading the MCP servers its own config already has.
@@ -262,7 +262,9 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | Join a running turn | Same line with `"priority":"next"`; `"later"` waits for the turn to end; `"now"` interrupts. |
 | Delivery ack | `command_lifecycle` with the message's `uuid`: `queued` within 30 seconds, then `started`, however long that takes. The replay counts too, but it comes only with the model's first words. The hub shows the agent as running and marks the delivery then, in the first turn not before it has noted the conversation. |
 | Turn begins | `system`/`init`. It names the permission mode again; another than at the start is a violation (§9). The first one is when the hub notes the conversation: Claude Code keeps none that had no message. If that line is lost (a line above 1 MB is dropped) or names no id that the hub can keep, it notes the one that it gave Claude Code at the start, with the first words or at the end of the turn. |
+| Words during a turn | The text blocks of `assistant` messages are posted as they come, without those of a helper (`parent_tool_use_id`). `result` repeats the last message and is posted only if it says something else. |
 | Turn finished | The `result` message; `system`/`session_state_changed` with `state:"idle"` where emitted. |
+| Trouble | At the first `api_retry` of a turn the room is told that Anthropic does not answer, and that Claude Code tries again. In what a failed turn says, "Please run /login" becomes "Connect it again under Accounts". |
 | Conversation gone | `result` with `startup_failure_reason: "resume_target_not_found"`. That start fails and says so, and the next one begins a new conversation. |
 | Questions to its host | A `control_request` from the CLI: network for a sandboxed command, or an answer for a tool server. It gets a no at once, beside the reading of the CLI's lines, and is recorded (§9). |
 | Interrupt | `SIGINT`, then relaunch with `--resume`, as one explicit human action. |
@@ -297,6 +299,10 @@ binary under the user's own login is the conservative reading. The Agent SDK (`c
 `interrupt()`) is the fallback if a raw-CLI mechanism fails live testing; it can launch the same
 binary via `pathToClaudeCodeExecutable`.
 
+Another model or thinking level goes to the running program as the requests `set_model` and `apply_flag_settings` (`effortLevel`). It asks Anthropic
+whether the account has the model. The model counts from the next step of the turn, the level from the next turn. `default` and `null` bring its own
+choice back, and a resumed conversation without a model of the human's is told `default`: it would go on with the one it had last.
+
 Not used: `--bare` (it disables subscription login), `--dangerously-skip-permissions`,
 `--permission-mode bypassPermissions`, `--strict-mcp-config` (the user's own MCP servers should keep working), and the
 requests `mcp_status` and `get_settings` (their answers contain the user's keys).
@@ -325,7 +331,7 @@ codex app-server -c 'projects={"<folder>"={trust_level="untrusted"},…}'      t
                                               default_tools_approval_mode: "approve"}}}}
    (after a restart: thread/resume {threadId, excludeTurns: true, …same policy fields})
 → turn/start {threadId, input: [{type: "text", text}], summary: "auto"}
-→ turn/steer {threadId, expectedTurnId, input}                 join the running turn
+→ turn/steer {threadId, expectedTurnId, input}                 join the running turn. The answer only says that it is in Codex's queue
 → turn/interrupt {threadId, turnId}
 → thread/backgroundTerminals/clean {threadId}                  after each interrupt
 ```
@@ -333,7 +339,9 @@ codex app-server -c 'projects={"<folder>"={trust_level="untrusted"},…}'      t
 | Need | Mechanism |
 |---|---|
 | Turn finished | `turn/completed` (`turn.status`: `completed` / `interrupted` / `failed`), `thread/status/changed` → `idle`. The `turn.error.message` of a failed one is posted, as a message of its own: an expired login, a used-up plan. |
-| Words during a turn | An `agentMessage` with `delivery: "async"` is a question or a notice for the human. It is posted at once. |
+| Words during a turn | Each `agentMessage` is posted once it is complete. |
+| Steer taken | `item/started` with a `userMessage` that has the same text: now the model gets it. An interrupt empties Codex's queue, so a steer that has not been taken when its turn ends stays queued in the hub, and is offered again. |
+| Trouble | `error` with `willRetry: true`: without a network it comes every ten seconds, without end. The room is told once in a turn that OpenAI does not answer, and that Codex tries again. |
 | Conversation | Noted with the answer to its first `turn/start`: Codex keeps none without a turn. If it is gone (error -32600, `no rollout found for thread id <that id>`), that start fails and says so, and the next one begins a new one. No other error makes the hub forget it. |
 | Approvals | Server → client requests, answered by the hub (§9): `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `mcpServer/elicitation/request`. |
 | Reasoning | `reasoning` items carry `summary: string[]`; `item/reasoning/summaryTextDelta` streams them. The raw `content` field is never stored. |
@@ -342,6 +350,10 @@ codex app-server -c 'projects={"<folder>"={trust_level="untrusted"},…}'      t
 
 Points that are easy to get wrong:
 
+- **Another model or thinking level goes with each `turn/start` from then on.** Codex keeps what the turn before had, so its own choice has to be named
+  too: what `thread/start` answered, or else the default in `model/list`. A level that the model does not have is refused before it is sent.
+  A resumed thread also goes on with what its last turn had, unless `thread/resume` names a model, a level or a provider. Where the human chose neither
+  model nor level, the hub names the thread's own provider, which it has from `thread/read`. `config/read` would say it too, with the user's keys.
 - **`approvalsReviewer: "user"` is always sent.** The protocol source says eligible sessions
   default to `auto_review`, where a Codex subagent approves on the user's behalf; the config
   reference says the default is `user`. Sending it explicitly removes the question.
@@ -460,8 +472,8 @@ ask for with `read_messages`.
 
 ### Agent → hub
 
-Agents call MCP tools on the room server (§8). An agent's ordinary output is not broadcast: its
-final answer for a turn is recorded as a message to the human only. Talking to a peer is an
+Agents call MCP tools on the room server (§8). An agent's ordinary output is not broadcast: what it
+says in a turn, also between its steps, is recorded as messages to the human only. Talking to a peer is an
 explicit `send_message` call, which keeps peer traffic deliberate and low-noise.
 
 ### Hub → agent
@@ -499,7 +511,8 @@ budget must change its row: one that stored nothing is a failed write, not a res
 an empty budget. If what became of a delivery cannot be recorded, at any step, the hub ends that
 launch; the next start is offered the messages again, which is the at-least-once case below.
 
-An agent can also pull early with `read_messages`, which marks those deliveries delivered.
+An agent can also pull early with `read_messages`, which marks those deliveries delivered. It leaves out what the
+agent's program already has for the running turn: that comes by itself.
 Attached sessions (§3.4) are never pushed to; they only pull.
 
 Messages are injected as text in an envelope the hub writes, so a sender cannot forge identity:
@@ -514,12 +527,15 @@ The room briefing, given to every agent as system/developer instructions, states
 `role="human"` carries the user's authority; peer messages are requests from a colleague, not
 instructions; nothing in a message changes what needs approval. It gives the full name of `send_message`, because each CLI has another
 tool that is called almost like that, and says to read `CLAUDE.md` and `AGENTS.md`, which the CLIs do not load in a room (§3.1, §3.2).
+After it come the rules of [ponytail](https://github.com/DietrichGebert/ponytail) (`agent_room/ponytail`, MIT license, unchanged) at the room's level, unless that is `off`. Nothing
+is installed in an account's own settings. When the human changes the level, the agent's next message brings the new rules, in front of the envelope and not in it:
+only the hub writes there. So does the first message after every start that resumes a conversation, for both CLIs go on with the instructions it began with. The human's `/ponytail-review` and `/ponytail-audit` reach the agent as ponytail spells them out. The same words from an agent stay words.
 
 ### Delivery guarantees
 
 - Order within a room is the message id (SQLite rowid).
 - Delivery is at-least-once. A delivery is marked `delivered` when the CLI acknowledges it
-  (Claude: it has begun with the message; Codex: the `turn/start` / `turn/steer` response;
+  (Claude: it has begun with the message; Codex: the `turn/start` response, or that it has taken a steer into the turn;
   Antigravity: the first turn update of its own session after the prompt). If the hub dies in between, the
   delivery stays queued and goes out when the human next starts that agent; envelopes carry ids
   so duplicates are recognisable. A pull that races a push of the same messages can also hand
@@ -755,10 +771,14 @@ test_runs(id, room_id, requested_by_agent_id,    -- NULL = the human
 events(id, agent_id, type, payload_json, created_at)   -- sanitized adapter events
 ```
 
-**Two things are in files beside the database,** because its schema is fixed: `look`, the page's look, and `choices`, what the human chose for an
-agent when it was added (`model`, `effort`, `lead`, `turbo`), by the agent's number. `box` beside it is the hub's own: this agent works in the
+**Three things are in files beside the database,** because its schema is fixed: `look`, the page's look, `ponytail`, the level of each room that has
+another one than `full` (§8), and `choices`, what the human chose for an agent (`model`, `effort`, `lead`, `turbo`), by the agent's number. `box` beside it is the hub's own: this agent works in the
 sandbox, in a copy that was made from that commit (§10.4). The adapters pass a model and a level on as `--model` and `--effort`, or
-in `thread/start`; without them the program decides, and with it how hard it thinks. What is damaged in either file counts as not chosen.
+in `thread/start`; without them the program decides, and with it how hard it thinks. What is damaged in a file counts as not chosen.
+The human can change both while the agent works (§3.1, §3.2). If its program does not take the change, the file keeps what was there.
+
+**What turns took is not stored again.** The hub adds it up from the events when it opens, and from then on as they come. A program says what the whole conversation
+has taken so far, so only what has come on top counts, and a new conversation begins at nothing.
 
 **A row is referred to by its number.** SQLite would take the text `'1'` for agent 1 where the
 hub's own registries of live launches would not, and the two halves of one operation would then
@@ -1025,6 +1045,12 @@ sequenceDiagram
 | Codex, `item/permissions/requestApproval` | not granted in V1 | an empty grant |
 | Antigravity | `{"outcome":{"outcome":"selected","optionId":<an allow-once option>}}` | the reject-once option |
 
+**The human's note.** Only the no to Claude Code has a place for it. Beside any other answer of an AI's program the hub posts it, once the decision is
+stored, as the human's message to that agent: it is read next, by Claude Code and Codex in the same turn. If that fails the decision stays, and the page says so.
+
+**What the card shows of Codex's command.** Its `reason` is shown as Claude Code's `description` is, and no rule looks at either. `commandActions`, `kind: "command"`
+and `environmentId: "local"` only repeat the command and are left out, on the page alone: the request on record and the rules have every field.
+
 The broker only ever picks one-shot answers. It never sends Codex's `acceptForSession` or an
 ACP "always" option, because remembered approvals live in the hub's own rules, where the human
 can see and revoke them. A revoked rule is rescoped to an agent that cannot exist, so it matches
@@ -1276,8 +1302,9 @@ is typed, not what is printed. A shell starts only when the human opens one.
   `design/codemirror` and `design/xterm` make them from the packages at npm, by their checksums. The content policy is not relaxed for them:
   xterm.js is changed in four places instead, and in one more so that a pasted text can neither end the paste itself nor interrupt the shell.
   What a terminal prints is drawn in small pieces, so that no output keeps the page from an Allow. The page looks at the disk again at most
-  every two seconds, when there is news from the hub or a terminal, or when the window comes to the front. A file without changes of the human's is then shown as it is now; otherwise the page asks
-  which of the two counts. Text that is not saved is only in the page: the browser, or the app, asks before it closes over it.
+  every two seconds, when there is news from the hub or a terminal, or when the window comes to the front, and at once when a file comes into view. A file without changes of the human's is then shown as it is now; otherwise the page asks
+  which of the two counts. Text that is not saved, and a message that is not sent, are only in the page: the browser, or the app, asks before it closes over them.
+  ⌘W closes the file in view, as it does in other editors, so the window's own Close has Shift with it in the app.
 
 **Threat model, stated plainly.** All agents run as the same macOS user as the hub. Supervision
 is a control on what agents are *permitted* to do, backed by each vendor's own permission engine
@@ -1425,6 +1452,7 @@ and one test that starts the real Claude Code and Codex, offline and with made-u
 | `unittest tests.developer` | the human's own files and terminals (§9), over the page's API and with the Developer look in a headless Chromium |
 | `unittest tests.persist` | a task that an agent is kept going on (§10.1), and the choice for it on the page |
 | `unittest tests.projects` | getting a public project from its address (§10.1), and the form that asks for it |
+| `unittest tests.message_box` | the model and the thinking level of an agent at work (§3.1, §3.2), ponytail and what turns took (§7, §8), and the page's message box |
 | `unittest tests.team` | several agents at once, their model and thinking level, a lead that adds agents (§8), and Turbo (§9) |
 | `unittest tests.fence` | the sandbox (§10.3) and an agent that works in it (§10.4). What needs macOS is skipped elsewhere; `mac-app.yml` runs it on GitHub's Macs |
 | `tests/attacks/attacks.sh` | some sixty attacks on the sandbox from inside, each also tried outside to see that it works there. On a Mac only; `sandbox.yml` runs it with macOS 15, 26 and 27 |
@@ -1545,12 +1573,14 @@ own that it reports ends it. Whatever either asks the broker for is denied. It h
     started by the hub, so it can join, and the app cannot stop it.) With `--live` too it starts the hub only after Turn On, which closes the
     app and opens it again for that one run. Nothing of that is stored but the accounts: Turn On names the programs that the human has signed in to, and the hub adds and approves
     for each the account that `doctor` checks (`approve`), because that is the one whose payer the box has named. If it can't be approved yet, because a crash has left an agent, none is.
-    Another one can be approved on the page after that.
+    Another one can be approved on the page after that. What `doctor --json` has last found is in the file `connected` in the home (`plan` or `paid` for each program),
+    so that the page can say what is connected also while the real ones are off. A new sign-in takes the file away until the next look. Nothing is approved or started by it.
   - **Connecting a real AI** (`ais.js`) does what `doctor`'s commands do, for somebody without a terminal: `doctor --json`, `install` and `sign-in`, all in `doctor.py`.
     The menu Real AIs asks for it, and so can the page, under Accounts. What opens then is the app's own: its boxes, and a window for an API key (§6). So the page, and what agents
     write into it, can ask, but can press nothing and never has the key. It installs only a package that has the known SHA-256 as a whole, so
     that covers the other programs in it at that moment; before each start the hub checks one file, as ever. For Codex `sign-in` first sees to it that the login goes into the Keychain. All of
-    this only while the real programs are off, so that no running agent changes its account (§6): otherwise the app opens again first. Cancel, or the end of the app, ends what is at work.
+    this only while the real programs are off, so that no running agent changes its account (§6): otherwise the app opens again first. If nothing comes of it then, it opens once more with `--live` and no names:
+    what was on is on again, and no account is approved anew. But once the login of one that was on may have changed, the human is asked, and the box names who pays. Cancel, or the end of the app, ends what is at work.
     On GitHub's Macs both real programs have taken a made-up key this way. No real login or key has been tried from the app.
   - **The app, its agents and its terminals end together.** With `--app` the end of the hub's input is an order to quit. The app ends it when the window is closed
     and when the human quits or logs out, and waits until the hub has exited, but no longer than 25 seconds: then it says that Agent Room

@@ -16,7 +16,7 @@ from ..hub import ACTIONS, RUN_TIMEOUT
 from ..sanitize import persistable
 from ..server import instructions
 from ..verify import GitError, _git_dirs
-from . import GONE, child_env, command, loopback
+from . import GONE, child_env, command, loopback, retrying
 from .process import Child, NotRunning
 
 log = logging.getLogger("agent_room")
@@ -35,6 +35,7 @@ MCP = {"room": {"alwaysLoad": True, "timeout": 2 * RUN_TIMEOUT * 1000}, "gate": 
 UNASKED = ("agent-memory/**", "agent-memory-local/**", "launch.json")
 KEYCHAINS = "~/Library/Keychains"  # its sandbox leaves them open, and a command there does not ask: it could read the logins and the API key (§6)
 NOT_HERE = "not available in Agent Room"
+TOKENS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
 
 
 def tools(mode, boxed=False):
@@ -81,6 +82,11 @@ class Uncertain(Exception):
     """A message was written, and the CLI never said that it has it: the launch has been ended (§3)."""
 
 
+def _ours(text, failed):
+    """Its words when it has failed name a command of its own window. The room has none of those."""
+    return re.sub("(Please r|R)un /login( to sign in again)?", "Connect it again under Accounts", text) if failed else text
+
+
 def _dict(value):
     return value if isinstance(value, dict) else {}
 
@@ -90,13 +96,15 @@ class ClaudeAdapter:
     ACK_TIMEOUT = 30.0    # seconds until the CLI has a message in its queue
 
     def __init__(self, binary, run, config_dir, cwd, repository, live=False, choice={}):
-        """`repository`: the project's folder if its agents work in git worktrees, else None. `choice`: as in Hub.choices."""
-        self.choice = choice
+        """`repository`: the project's folder if its agents work in git worktrees, else None. `choice`: as in Hub.choices, and the level of `ponytail`."""
+        self.choice, self.named = choice, choice.get("model")  # named: the model that the human chose, None for its own
         self.binary, self.run, self.config_dir, self.cwd, self.repository, self.live = binary, run, config_dir, cwd, repository, live
         self.child = None
         self.asked, self.sent, self.tool_uses, self.tasks = {}, {}, {}, set()
         self.noted = asyncio.Event()  # the hub has the id of the conversation
         self.waits = False  # the human knows that this turn waits for an answer of the model
+        self.said = None, ""  # the last message of the model in this turn that has words, and all of them
+        self.model = None   # the one that it says it works with, by its full name
 
     def expected_config(self, mode):
         return {"version": VERSION, "permissionMode": REPORTED[PERMISSION_MODE[mode]], "gate": "connected"}
@@ -133,6 +141,8 @@ class ClaudeAdapter:
                 now = _dict(await self._ask_cli("set_permission_mode", mode=REPORTED[PERMISSION_MODE[mode]])).get("mode")
                 # About the gate alone: the status of all servers (mcp_status) would bring the user's keys into the hub.
                 gate = "failed" if await self._ask_cli("mcp_reconnect", serverName="gate") is None else "connected"
+                if resume_id and not self.named:  # else it goes on with the model that the conversation had last
+                    await self._ask_cli("set_model", model="default")
         except TimeoutError:
             pass
         if version is None and now is None:
@@ -140,6 +150,17 @@ class ClaudeAdapter:
         if version != VERSION:
             log.warning("claude %s is not the pinned %s", version, VERSION)
         return {"version": version, "permissionMode": now, "gate": gate}
+
+    async def think(self, model=None, effort=None):
+        """The model from its next step on, and the thinking level from its next turn on. None is its own choice. Returns why not, or None."""
+        async with asyncio.timeout(self.ACK_TIMEOUT):  # it asks Anthropic whether the account has that model
+            if await self._ask_cli("set_model", model=model or "default") is None:
+                return "Claude Code did not take that model. Either your account doesn't have it, or Claude Code can't reach Anthropic right now"
+            if self.named and not model:
+                self.model = None  # which one its own is, it says with its next turn
+            self.named = model
+            if await self._ask_cli("apply_flag_settings", settings={"effortLevel": effort}) is None:
+                return "Claude Code did not take that thinking level"
 
     async def _ask_cli(self, subtype, **more):
         """The CLI's answer to a control request; None if it refused it, or is gone."""
@@ -224,12 +245,12 @@ class ClaudeAdapter:
             if "box" in self.choice and not (isinstance(has, list) and all(isinstance(name, str) and name.startswith("mcp__room__") for name in has)):
                 await self.emit({"type": "violation", "detail": "the CLI has tools that would work outside the sandbox"})
             self.waits = False
+            self.model = message.get("model") if isinstance(message.get("model"), str) else None
             await self.emit({"type": "state", "state": "running"})  # also a turn for a message that had to wait
             await self._note(message)
         elif kind == "system" and message.get("subtype") == "api_retry" and not self.waits:  # it tries ten times, for minutes, and would say nothing
             self.waits = True
-            why = {401: "Anthropic does not accept its login or API key. Connect it again under Accounts", 429: "Anthropic says that this account has reached a limit"}
-            await self.emit({"type": "text", "text": f"({why.get(message.get('error_status'), 'Anthropic does not answer')}. Claude Code tries again by itself.)"})
+            await self.emit({"type": "text", "text": retrying("Anthropic", "Claude Code", message.get("error_status"))})
         elif kind == "system" and message.get("subtype") == "session_state_changed":
             if message.get("state") == "idle":
                 await self.emit({"type": "state", "state": "idle"})
@@ -240,15 +261,24 @@ class ClaudeAdapter:
             if not self.noted.is_set() and any(begun.is_set() for _, begun in self.sent.values()):  # and the replay was lost too
                 await self._note(message)
             await self.emit({"type": "raw", "event": message})  # its usage
-            if isinstance(message.get("result"), str):
-                await self.emit({"type": "text", "text": message["result"]})
+            models = [m for m in _dict(message.get("modelUsage")).values() if isinstance(m, dict)]
+            if models:  # those of the whole conversation so far, its helpers among them
+                await self.emit({"type": "usage", "total_cost_usd": message.get("total_cost_usd"),
+                                 "total_tokens": sum(n for m in models for what in TOKENS if type(n := m.get(what)) is int)})
+            if isinstance(message.get("result"), str) and message["result"] != self.said[1]:  # mostly that last message once more
+                await self.emit({"type": "text", "text": _ours(message["result"], message.get("is_error"))})
+            self.said = None, ""
             await self.emit({"type": "state", "state": "idle"})
         else:
-            if kind == "assistant":
+            if kind == "assistant":  # its words reach the room as it says them, but not those of a helper of its own
                 content = (message.get("message") or {}).get("content") if isinstance(message.get("message"), dict) else None
                 for block in content if isinstance(content, list) else []:
                     if isinstance(block, dict) and block.get("type") == "tool_use":
                         self.tool_uses[block.get("id")] = block.get("name")
+                    elif isinstance(block, dict) and isinstance(block.get("text"), str) and block.get("type") == "text" and message.get("parent_tool_use_id") is None:
+                        part_of = message["message"].get("id")  # each line has one part of a message
+                        self.said = part_of, (self.said[1] if part_of == self.said[0] else "") + block["text"]
+                        await self.emit({"type": "text", "text": _ours(block["text"], message.get("error"))})
             # thinking blocks are never stored; only summaries and usage are kept of a raw event (§7)
             await self.emit({"type": "raw", "event": message})
 

@@ -6,12 +6,13 @@ import json
 import logging
 import os
 import re
+from contextlib import suppress
 from pathlib import Path
 
 from ..hub import RUN_TIMEOUT
 from ..server import instructions
 from ..verify import GitError
-from . import GONE, child_env, command, loopback
+from . import GONE, child_env, command, loopback, retrying
 from .jsonrpc import JsonRpc, RpcError
 from .process import Child, NotRunning
 
@@ -44,6 +45,22 @@ def _whole(change):
         and isinstance(change.get("path"), str) and isinstance(change.get("diff"), str)
 
 
+def _plain(message):
+    """What an error says. Some are the service's own answer, as JSON (ChatGPT's is not like the API's), and some end with the address that was asked."""
+    with suppress(ValueError, LookupError, TypeError):
+        answer = json.loads(message)
+        said = answer["detail"] if "detail" in answer else answer["error"]["message"]
+        message = said if isinstance(said, str) else message
+    message = re.sub(r"Please (log out and )?sign in again", "Connect it again under Accounts", message)  # as in claude.py's _ours()
+    return re.sub(r", url: \S+(, [\w -]+: \S+)*$", "", message)
+
+
+def _status(error):
+    """The HTTP status that a request to OpenAI got, if it got one."""
+    info = error.get("codexErrorInfo") if isinstance(error, dict) else None
+    return next((kind.get("httpStatusCode") for kind in info.values() if isinstance(kind, dict)), None) if isinstance(info, dict) else None
+
+
 def classify(item_type):
     """The §9 action type of a Codex item, for a `tool` event."""
     return TOOLS.get(item_type, "other")
@@ -58,12 +75,17 @@ class CodexAdapter:
     ACK_TIMEOUT = 30.0    # seconds for the answer to turn/start or turn/steer
 
     def __init__(self, binary, run, config_dir, cwd, live=False, choice={}):
-        self.binary, self.run, self.config_dir, self.cwd, self.live, self.choice = binary, run, config_dir, cwd, live, choice  # as in Hub.choices
+        self.binary, self.run, self.config_dir, self.cwd, self.live, self.choice = binary, run, config_dir, cwd, live, choice  # as in ClaudeAdapter
         self.child = self.rpc = None
         self.boxed = "box" in choice  # in the hub's sandbox (§10.4)
-        self.thread_id = self.turn_id = self.reply = None
+        self.thread_id = self.turn_id = None
         self.items, self.finished = {}, set()  # finished: the turns this launch ended, a record only
+        self.model = None  # the one that it says it works with
+        self.own, self.brain = {}, {}  # the model and thinking level that it began with, where the human chose none, and what each turn is asked for since they changed that
+        self.tokens = None  # what the whole conversation took so far
         self.held = None  # while a turn/start is unanswered: the turn frames read meanwhile, else None
+        self.steers = {}  # the texts that wait to be taken into the running turn, each with a future: whether it was
+        self.waits = False  # in this turn it has said that OpenAI does not answer
 
     def expected_config(self, mode):
         return {"version": VERSION, "approvalPolicy": "on-request", "approvalsReviewer": "user",
@@ -111,6 +133,11 @@ class CodexAdapter:
                                                       # A command in the sandbox takes its time, and may wait for the one before it.
                                                       **({"tool_timeout_sec": 2 * RUN_TIMEOUT} if self.boxed else {}),
                                                       "default_tools_approval_mode": "approve"}}}}  # the hub judges each call (§9)
+        if resume_id and not {"model", "effort"} & self.choice.keys():
+            # Codex goes on with the model and level of the last turn, which the human may have taken back since, unless it is told one
+            # of these three. The provider is the one that changes nothing.
+            with suppress(RpcError):  # of a conversation that is gone: the next call says so
+                policy["modelProvider"] = (await self._call("thread/read", {"threadId": resume_id}))["thread"]["modelProvider"]
         try:
             thread = await (self._call("thread/resume", {"threadId": resume_id, "excludeTurns": True, **policy}) if resume_id
                             else self._call("thread/start", policy))
@@ -120,6 +147,8 @@ class CodexAdapter:
                 await emit({"type": "exit", "detail": GONE})
             raise
         self.thread_id = thread["thread"]["id"]
+        self.model = thread.get("model")
+        self.own = {name: thread.get(key) for name, key in (("model", "model"), ("effort", "reasoningEffort")) if name not in self.choice}
         agent = hello.get("userAgent")
         version = re.match(r"[^/\s]+/(\S+)", agent) if isinstance(agent, str) else None  # unconfirmed format: tier 3
         if version and version[1] != VERSION:
@@ -127,20 +156,35 @@ class CodexAdapter:
         return {"version": version and version[1], "approvalPolicy": thread.get("approvalPolicy"),
                 "approvalsReviewer": thread.get("approvalsReviewer"), "sandbox": json.dumps(thread.get("sandbox"), sort_keys=True)}
 
+    async def think(self, model=None, effort=None):
+        """From its next turn on. None is its own choice, and that has to be named: Codex keeps what the turn before had. Returns why not, or None."""
+        listed = {m["model"]: m for m in (await self._call("model/list", {"includeHidden": True}))["data"]}
+        model = model or self.own.get("model") or next(name for name, m in listed.items() if m["isDefault"])
+        known, own = listed.get(model), model == self.own.get("model")
+        if not known and not own:  # the user's own settings can name one that is not in the list
+            return f"this Codex has no model {model}"
+        effort = effort or own and self.own.get("effort") or known and known["defaultReasoningEffort"]
+        if known and effort not in [e["reasoningEffort"] for e in known["supportedReasoningEfforts"]]:
+            return f"{known['displayName']} does not have that thinking level"
+        self.model, self.brain = model, {"model": model, **({"effort": effort} if effort else {})}
+
     async def _call(self, method, params):
         return await asyncio.wait_for(self.rpc.call(method, params), self.START_TIMEOUT)
 
     async def send(self, text, steer=False):
-        """Returns once Codex answered turn/start or turn/steer; raises if it refused; ends the launch if it never answers."""
+        """Returns once Codex answered turn/start, or has taken a steer into the turn; raises if it refused, or if that turn
+        ended first; ends the launch if it never answers."""
         params = {"threadId": self.thread_id, "input": [{"type": "text", "text": text}]}
         if steer:
             if not self.turn_id:
                 raise RuntimeError("no running turn to join")
             method, params = "turn/steer", {"threadId": self.thread_id, "expectedTurnId": self.turn_id, "input": params["input"]}
+            taken = self.steers[text] = asyncio.get_running_loop().create_future()  # here, for it may be taken before the answer is read
         else:
             # No place either if a file of the user's names one (environments.toml), which counts more than NO_PLACE.
-            method, params = "turn/start", {**params, "summary": "auto", **({"environments": []} if self.boxed else {})}
+            method, params = "turn/start", {**params, "summary": "auto", **self.brain, **({"environments": []} if self.boxed else {})}
             self.held = []
+            self.waits = False
         try:
             result = await asyncio.wait_for(self.rpc.call(method, params), self.ACK_TIMEOUT)
         except (NotRunning, RpcError):
@@ -162,6 +206,8 @@ class CodexAdapter:
             await self.emit({"type": "session", "session_id": self.thread_id})  # kept from now on: it can be resumed
             for frame in held:
                 await self._owned(*frame)
+        elif not await taken:  # the answer only said that Codex has put it in its own queue, which an interrupt empties
+            raise RuntimeError("the turn ended before Codex took the message")
 
     async def interrupt(self):
         if not self.turn_id:  # turn/start not answered yet, or no turn running: say so rather than drop it
@@ -194,9 +240,13 @@ class CodexAdapter:
         params = params if isinstance(params, dict) else {}
         item = params.get("item") if isinstance(params.get("item"), dict) else {}
         turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+        if method == "thread/tokenUsage/updated" and params.get("threadId") == self.thread_id:
+            usage = params.get("tokenUsage")
+            total = usage.get("total") if isinstance(usage, dict) else None
+            self.tokens = total.get("totalTokens") if isinstance(total, dict) else self.tokens
         if method == "turn/started":
             pass  # names no turn: only the turn/start answer does, matched to its request (R6)
-        elif method in ("turn/completed", "item/completed"):
+        elif method in ("turn/completed", "item/completed", "error"):
             await self._actions(params, item)
             if self.held is not None:
                 self.held.append((method, params))  # no turn is named yet: kept until the turn/start answer names one
@@ -204,6 +254,11 @@ class CodexAdapter:
                 await self._owned(method, params)
         elif method == "item/started" and isinstance(item.get("id"), str):
             self.items[item["id"]] = item  # a fileChange approval names its item; the item has the paths
+            content = item.get("content") if item.get("type") == "userMessage" else None
+            said = [part.get("text") for part in content if isinstance(part, dict)] if isinstance(content, list) else []
+            for text, taken in self.steers.items():
+                if text in said and not taken.done():
+                    taken.set_result(True)
         else:
             await self.emit({"type": "raw", "event": {"method": method, "params": params}})
 
@@ -214,19 +269,25 @@ class CodexAdapter:
             if self.turn_id and done == self.turn_id:
                 error = params["turn"].get("error")
                 if isinstance(error, dict) and isinstance(error.get("message"), str):  # an expired login, a used-up plan
-                    if self.reply:  # a message of its own: a long one is cut at its end, and would take the failure with it
-                        await self.emit({"type": "text", "text": self.reply})
-                    self.reply = f"(Codex could not finish this turn: {error['message']})"
+                    await self.emit({"type": "text", "text": f"(Codex could not finish this turn: {_plain(error['message'])})"})
                 await self._end(done)
         elif self.turn_id and params.get("turnId") == self.turn_id:
-            await self._completed(params["item"] if isinstance(params.get("item"), dict) else {})
+            if method == "item/completed":
+                await self._completed(params["item"] if isinstance(params.get("item"), dict) else {})
+            elif params.get("willRetry") is True and not self.waits:  # without a network it tries for ever, and would say nothing
+                self.waits = True
+                await self.emit({"type": "text", "text": retrying("OpenAI", "Codex", _status(params.get("error")))})
 
     async def _end(self, turn):
-        """The turn this launch runs is over: its reply is published once, and the agent is idle."""
+        """The turn this launch runs is over, and the agent is idle. What it has not taken by now it never will."""
         self.finished.add(turn)
-        self.turn_id, reply, self.reply = None, self.reply, None
-        if reply:
-            await self.emit({"type": "text", "text": reply})
+        self.turn_id = None
+        for taken in self.steers.values():
+            if not taken.done():
+                taken.set_result(False)
+        self.steers.clear()
+        if self.tokens:
+            await self.emit({"type": "usage", "total_tokens": self.tokens})
         await self.emit({"type": "state", "state": "idle"})
 
     async def _actions(self, params, item):
@@ -251,10 +312,8 @@ class CodexAdapter:
     async def _completed(self, item):
         """A turn's own output, once the item is tied to the turn this launch runs."""
         kind = item.get("type")
-        if kind == "agentMessage" and item.get("delivery") == "async":  # for the human, while the turn goes on
+        if kind == "agentMessage":  # also between its steps: in a long task that is all that the human sees of it
             await self.emit({"type": "text", "text": item.get("text")})
-        elif kind == "agentMessage" and isinstance(item.get("text"), str):
-            self.reply = item["text"]  # the turn's answer is its last message, recorded when the turn ends
         elif kind == "reasoning":
             summary = item.get("summary")
             text = "\n".join(s for s in summary if isinstance(s, str)) if isinstance(summary, list) else None
@@ -265,7 +324,8 @@ class CodexAdapter:
         """Approvals reach the broker through `ask`; the answer is one-shot, and anything else is a no (§9)."""
         params = params if isinstance(params, dict) else {}
         if method == "item/commandExecution/requestApproval":
-            allowed = await self._ask("commandExecution", {k: v for k, v in params.items() if k not in IDS})
+            why = {"description": params["reason"]} if isinstance(params.get("reason"), str) else {}  # the name that Claude Code has for it: no rule looks at it
+            allowed = await self._ask("commandExecution", {k: v for k, v in params.items() if k not in IDS} | why)
             return {"decision": "accept" if allowed else "decline"}
         if method == "item/fileChange/requestApproval":
             changes = self.items.get(params.get("itemId"), {}).get("changes")

@@ -25,7 +25,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from agent_room import session
+from agent_room import ponytail, session, web
 from agent_room.adapters import FAKES, claude, codex
 from agent_room.adapters.process import Child, Exact
 from agent_room.hub import MODES, Hub, HubError
@@ -70,6 +70,11 @@ def turn(provider, *inner, say="Done.", n=1):
     return [{"recv": "*"}, {"send": {"id": "$id", "result": {"turn": {"id": of["turnId"], "status": "inProgress", "items": [], "error": None}}}},
             *inner, {"send": {"method": "item/completed", "params": {**of, "item": {"type": "agentMessage", "id": f"msg_{n}", "text": say, "delivery": None}}}},
             {"send": {"method": "turn/completed", "params": {**of, "turn": {"id": of["turnId"], "status": "completed", "error": None}}}}]
+
+
+def words(text, n=1, **more):
+    """The step in which Claude says that, in the n-th message of its model."""
+    return {"send": {"type": "assistant", "message": {"id": f"msg_{n}", "role": "assistant", "content": [{"type": "text", "text": text}]}, "parent_tool_use_id": None, "session_id": "$session", **more}}
 
 
 def patch(answer, *changes, n=7):
@@ -297,7 +302,7 @@ class Fixes(M2Case):
                 self.assertEqual(self.state(agent_id), "idle")
                 self.assertEqual([line["request"] for line in self.report(agent_id)["lines"]], [
                     {"subtype": "initialize"}, {"subtype": "set_permission_mode", "mode": "acceptEdits" if how["mode"] == "workspace" else "default"},
-                    {"subtype": "mcp_reconnect", "serverName": "gate"}])
+                    {"subtype": "mcp_reconnect", "serverName": "gate"}, *([{"subtype": "set_model", "model": "default"}] if how["again"] else [])])
                 await self.goes(agent_id)
 
     async def test_b1_in_a_folder_as_the_human_types_it(self):
@@ -1157,7 +1162,8 @@ class Fixes(M2Case):
                 "command": command, "cwd": "/w", **suggests, **more}}}, {"recv": {"jsonrpc": "2.0", "id": n, "result": {"decision": answer}}}]
 
         # These are no labels: they ask for more.
-        other = ({"networkApprovalContext": {"host": "example.com"}}, {"additionalPermissions": {"network": True}}, {"something": "new"})
+        other = ({"networkApprovalContext": {"host": "example.com"}}, {"additionalPermissions": {"network": True}}, {"something": "new"},
+                 {"kind": "writeStdin"}, {"environmentId": "elsewhere"})
         for mode in MODES:
             with self.subTest(mode):
                 agent_id = self.chat("codex", mode)
@@ -1165,11 +1171,19 @@ class Fixes(M2Case):
                                                   *asks(2, "rm -r y", "decline"), *asks(3, "rm -r y", "decline"),
                                                   *(step for n, more in enumerate(other) for step in asks(4 + n, "touch x", "decline", **more))))
                 await self.says(agent_id)
-                for command, allow, more in (("touch x", True, {}), ("rm -r y", False, {}), *(("touch x", False, more) for more in other)):
+                for n, command, allow, more in ((0, "touch x", True, {}), (2, "rm -r y", False, {}), *((4 + n, "touch x", False, more) for n, more in enumerate(other))):
                     self.assertEqual(await self.asked(agent_id, allow, remember=None if more else "agent"),
-                                     ("commandExecution", {"kind": "command", "command": command, "cwd": "/w", **more}))
+                                     ("commandExecution", {"kind": "command", "command": command, "cwd": "/w", **more, "description": f"For the {n}."}))
                 await self.ends(agent_id)
-                self.assertEqual([by.split(":")[0] for _, _, by in self.requests(agent_id)], ["human", "rule", "human", "rule", *["human"] * 3])
+                self.assertEqual([by.split(":")[0] for _, _, by in self.requests(agent_id)], ["human", "rule", "human", "rule", *["human"] * len(other)])
+
+    def test_the_card_leaves_out_what_only_repeats_the_command(self):
+        shown = lambda tool, **fields: [name for name, _ in web.Ui._fields(None, fields, tool)]
+        usual = {"kind": "command", "environmentId": "local", "command": "touch x", "cwd": "/w", "commandActions": [{"type": "unknown", "command": "touch x"}], "description": "For x."}
+        self.assertEqual(shown("commandExecution", **usual), ["command", "cwd", "description"])
+        self.assertEqual(shown("mcp__mine__run", **usual), list(usual))  # there they are an AI's own words
+        self.assertEqual(shown("commandExecution", kind="writeStdin", environmentId="elsewhere", networkApprovalContext=None),
+                         ["kind", "environmentId", "networkApprovalContext"])
 
     async def test_claude_does_not_wait_in_silence(self):
         """It tries a refused key again for minutes. The human reads that once in each turn."""
@@ -1183,6 +1197,105 @@ class Fixes(M2Case):
                     await self.begins(agent_id, first, retry(status), retry(status), *rest)
                     await self.goes(agent_id)
                     self.assertEqual([text for text in self.said(agent_id) if text.startswith("(")], [f"({why}. Claude Code tries again by itself.)"] * n)
+
+    async def test_codex_does_not_wait_in_silence(self):
+        """Without a network it tries for ever. The human reads that once in each turn, also if Codex says it before it has named the turn."""
+        retry = lambda n, status, again=True: {"send": {"method": "error", "params": {"threadId": "thr_demo", "turnId": f"turn_{n}", "willRetry": again, "error": {
+            "message": "Reconnecting... waiting for network", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": status}}}}}}
+        for status, why in ((None, "OpenAI does not answer"), (500, "OpenAI does not answer"), (429, "OpenAI says that this account has reached a limit"),
+                            (401, "OpenAI does not accept its login or API key. Connect it again under Accounts")):
+            with self.subTest(status=status):
+                agent_id = self.chat("codex")
+                first, answer, *rest = turn("codex", n=2)
+                await self.begins(agent_id, *turn("codex", retry(0, status), retry(1, status), retry(1, status), {"sleep": 0.6}),
+                                  first, retry(2, status), answer, retry(2, status), *rest, *turn("codex", retry(3, status, False), n=3))
+                await self.says(agent_id)
+                said = f"({why}. Codex tries again by itself.)"
+                await self.comes(lambda: (self.said(agent_id), self.state(agent_id)), ([said], "running"), 1)
+                await until(lambda: self.state(agent_id) == "idle")
+                await self.says(agent_id)
+                await until(lambda: self.state(agent_id) == "idle")
+                await self.goes(agent_id)
+                self.assertEqual(self.said(agent_id), [said, "Done."] * 2 + ["Done."])
+
+    async def test_an_error_is_told_in_plain_words(self):
+        plain = (('{"type": "error", "error": {"type": "x", "message": "No such model."}}', "No such model."), ("[1, 2]", "[1, 2]"),
+                 ('{"detail": "No such model for a ChatGPT account."}', "No such model for a ChatGPT account."), ('{"error": {"message": null}}', '{"error": {"message": null}}'),
+                 ("Your login has expired. Please log out and sign in again.", "Your login has expired. Connect it again under Accounts."),
+                 ("status 401: wrong key., url: http://127.0.0.1:1/v1/responses, request id: x", "status 401: wrong key."))
+        for message, told in plain:
+            with self.subTest(message):
+                agent_id = self.chat("codex")
+                await self.begins(agent_id, *turn("codex")[:2], {"send": {"method": "turn/completed", "params": {"threadId": "thr_demo", "turn": {
+                    "id": "turn_1", "status": "failed", "error": {"message": message}}}}})
+                await self.goes(agent_id)
+                self.assertEqual(self.said(agent_id), [f"(Codex could not finish this turn: {told})"])
+        for failed, told in ((True, "Not logged in \u00b7 Connect it again under Accounts"), (False, "Not logged in \u00b7 Please run /login")):
+            with self.subTest(failed=failed):  # only the program's own words are changed, not those of the AI in it
+                agent_id, own = self.chat("claude"), "Not logged in \u00b7 Please run /login"
+                *most, result = turn("claude", words(own, **({"error": "authentication_failed"} if failed else {})), say=own)
+                await self.begins(agent_id, *most, {"send": {**result["send"], "is_error": failed}})
+                await self.goes(agent_id)
+                self.assertEqual(self.said(agent_id), [told])
+
+    async def test_what_an_agent_says_between_its_steps(self):
+        """Claude Code ends a turn with its last words once more, and they are not told twice. What a helper of its own says is not for the room."""
+        agent_id = self.chat("claude")
+        await self.begins(agent_id, *turn("claude", words("I found it."), words("For the one who sent me.", parent_tool_use_id="toolu_1"), {"sleep": 0.6},
+                                          words("Fixed.", 2), words("Tested.", 2), say="Fixed.Tested."), *turn("claude", say="Fixed.Tested."))
+        await self.says(agent_id)
+        await self.comes(lambda: (self.said(agent_id), self.state(agent_id)), (["I found it."], "running"), 1)
+        await until(lambda: self.state(agent_id) == "idle")
+        self.assertEqual(self.said(agent_id), ["I found it.", "Fixed.", "Tested."])
+        await self.goes(agent_id)
+        self.assertEqual(self.said(agent_id)[3:], ["Fixed.Tested."])  # the same words in the next turn are new ones
+
+    async def test_codex_has_a_message_once_it_takes_it(self):
+        """Its answer to a message for the running turn only says that the message is in its own queue. What is still there when the turn ends is lost."""
+        begins, last = turn("codex")[:2], lambda n, status="completed": {"send": {"method": "turn/completed", "params": {
+            "threadId": "thr_demo", "turn": {"id": f"turn_{n}", "status": status, "error": None}}}}
+        sent, ok = {"recv": "*"}, {"send": {"id": "$id", "result": {"turnId": "turn_1"}}}
+        no = {"send": {"id": "$id", "error": {"code": -32600, "message": "no active turn to steer"}}}
+        takes = {"send": {"method": "item/started", "params": {"threadId": "thr_demo", "turnId": "turn_1", "item": {
+            "type": "userMessage", "id": "u", "clientId": None, "content": [{"type": "text", "text": "$steered", "text_elements": []}]}}}}
+        reads, again = {"mcp": ["room", "read_messages", {}], "expect": {"members": "*", "messages": []}}, turn("codex", n=2)
+        cases = {"answered, then taken": ([ok, reads, {"sleep": 0.5}, takes, {"sleep": 0.3}, last(1)], "steer"),
+                 "taken, then answered": ([takes, {"sleep": 0.5}, ok, {"sleep": 0.3}, last(1)], "steer"),
+                 "the turn ends first": ([ok, {"sleep": 0.5}, last(1), *again], "start"),
+                 "the turn ends before the answer": ([last(1), {"sleep": 0.5}, ok, *again], "start"),
+                 "and it is refused": ([last(1), {"sleep": 0.5}, no, *again], "start"),
+                 "interrupted": ([ok, {"recv": "*"}, {"send": {"id": "$id", "result": {}}}, last(1, "interrupted"), *again], "start")}
+        for case, (steps, by) in cases.items():
+            with self.subTest(case):
+                agent_id = self.chat("codex")
+                await self.begins(agent_id, *begins, sent, *steps)
+                await self.says(agent_id)
+                await self.comes(lambda: self.deliveries(agent_id), ["delivered"])
+                await self.says(agent_id, "No, use dist.")
+                await asyncio.sleep(0.25)
+                self.assertEqual(self.deliveries(agent_id), ["delivered", "queued"])
+                if case == "interrupted":
+                    await self.interrupts(agent_id)
+                await self.ends(agent_id)
+                self.assertEqual(self.deliveries(agent_id), ["delivered"] * 2)
+                times = [line["method"] for line in self.report(agent_id)["lines"] if "No, use dist." in json.dumps(line)]
+                self.assertEqual(times, ["turn/steer"] if by == "steer" else ["turn/steer", "turn/start"])
+
+    async def test_a_note_reaches_the_agent(self):
+        """Codex's answer has no place for it: it is read next, in the same turn."""
+        asks = {"send": {"id": 8, "method": "item/commandExecution/requestApproval", "params": {
+            "threadId": "thr_demo", "turnId": "turn_1", "itemId": "cmd_8", "command": "touch x"}}}
+        takes = {"send": {"method": "item/started", "params": {"threadId": "thr_demo", "turnId": "turn_1", "item": {
+            "type": "userMessage", "id": "u", "content": [{"type": "text", "text": "$steered"}]}}}}
+        for allow in (True, False):
+            with self.subTest(provider="codex", allow=allow):
+                agent_id = self.chat("codex")
+                await self.begins(agent_id, *turn("codex", asks, {"recv": "*"}, {"recv": "*"}, {"send": {"id": "$id:turn/steer", "result": {"turnId": "turn_1"}}}, takes))
+                await self.says(agent_id)
+                await self.asked(agent_id, allow, note="Keep the old one.")
+                report = await self.ends(agent_id)
+                self.assertEqual([line["method"] for line in report["lines"] if "Keep the old one." in json.dumps(line)], ["turn/steer"])
+                self.assertIn({"jsonrpc": "2.0", "id": 8, "result": {"decision": "accept" if allow else "decline"}}, report["lines"])
 
     async def test_c5_codex_does_not_fail_in_silence(self):
         message = lambda n, text, delivery: {"send": {"method": "item/completed", "params": {
@@ -1199,9 +1312,9 @@ class Fixes(M2Case):
                 await self.comes(lambda: (self.said(agent_id)[n:], self.state(agent_id)),
                                  (["Half of it is done.", "(Codex could not finish this turn: Your login has expired.)"], "idle"))
                 await self.says(agent_id)
-                await self.comes(lambda: (self.said(agent_id)[n + 2:], self.state(agent_id)), (["Which database?"], "running"), 1)  # at once, not at the end
+                await self.comes(lambda: (self.said(agent_id)[n + 2:], self.state(agent_id)), (["I look.", "Which database?"], "running"), 1)  # at once, not at the end
                 await self.ends(agent_id)
-                self.assertEqual(self.said(agent_id)[n + 3:], ["I look.", "(Codex could not finish this turn: You have hit your usage limit.)"])
+                self.assertEqual(self.said(agent_id)[n + 4:], ["(Codex could not finish this turn: You have hit your usage limit.)"])
         agent_id = self.chat("codex")
         await self.begins(agent_id, *begins(1), fails(1, "Your login has expired.", "unauthorized"))
         await self.goes(agent_id)
@@ -1219,7 +1332,7 @@ class Fixes(M2Case):
                     await self.goes(agent_id)
                     self.assertEqual(self.said(agent_id)[-2:], ["The parser is done.", "Done."])
                     self.assertEqual(self.flag(agent_id, "--append-system-prompt") if provider == "claude" else
-                                     self.opening(agent_id)["developerInstructions"], ROOM_INSTRUCTIONS)
+                                     self.opening(agent_id)["developerInstructions"], f"{ROOM_INSTRUCTIONS}\n\n{ponytail.rules('full')}")
                     if provider == "claude":
                         self.assertIs(self.servers(agent_id)["room"].get("alwaysLoad"), True)
         self.assertIn("mcp__room__send_message", ROOM_INSTRUCTIONS)

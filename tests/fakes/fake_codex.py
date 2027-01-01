@@ -5,7 +5,7 @@ thread/resume, and its token from the environment variable that names it.
 
 By itself it does what Codex 0.180.0 did offline (M5_FIXES_PLAN.md): it obeys a project that it takes for trusted, keeps its
 conversations, and does what its settings allow, those of the call before the user's own. "$sandbox" in a line that it sends is
-how it describes its sandbox, and "$turns" the conversation so far. More steps, for what the AI in it wants:
+how it describes its sandbox, "$turns" the conversation so far, and "$steered" the last message that is to join a turn. More steps, for what the AI in it wants:
   {"history": n}                     that conversation is n characters long
   {"open": url}                      it opens a web address. `reached` in the report has what it got to
   {"connector": [tool, input]}       it uses a connector of the user's ChatGPT account. One called read_… says that it only reads
@@ -27,6 +27,8 @@ from _scenario import Fake, pairs
 
 FORBIDDEN = ("danger-full-access", "thread/shellCommand", "acceptForSession", "config/read")  # the last one answers with the user's keys
 CONFIG = Path(os.environ.get("CODEX_HOME", "."))
+MODELS = (("gpt-6.3-astra", "GPT-6.3-Astra", "medium", "low medium high xhigh max ultra"), ("gpt-6.2-sol", "GPT-6.2-Sol", "low", "low medium high xhigh max ultra"),
+          ("gpt-5.5", "GPT-5.5", "medium", "low medium high xhigh"))
 
 
 def forbidden(value):
@@ -51,7 +53,7 @@ class Codex(Fake):
     def __init__(self):
         super().__init__(forbidden, servers)
         self.report |= {"reached": [], "cleaned": 0}
-        self.known = {"sandbox": self.sandbox, "turns": self.turns}
+        self.known = {"sandbox": self.sandbox, "turns": self.turns, "steered": lambda: self.steered}
         self.call, self.experimental, self.history, self.commands, self.interrupted = {}, False, 10, [], False
 
     def own(self):
@@ -111,9 +113,23 @@ class Codex(Fake):
             if method == "thread/resume" and not kept.exists():
                 self.refuse(message, f"no rollout found for thread id {params['threadId']}")
                 return True
+        elif method == "thread/read" and kept.exists():
+            self.write(json.dumps({"id": message["id"], "result": {"thread": {"id": params["threadId"], "modelProvider": "openai"}}}).encode())
+            return True
+        elif method == "thread/read":
+            self.refuse(message, "thread not loaded")
+            return True
+        elif method == "model/list":
+            self.write(json.dumps({"id": message["id"], "result": {"data": [
+                {"id": name, "model": name, "displayName": shown, "isDefault": name == "gpt-6.3-astra", "defaultReasoningEffort": usual,
+                 "supportedReasoningEfforts": [{"reasoningEffort": e, "description": ""} for e in efforts.split()]} for name, shown, usual, efforts in MODELS],
+                "nextCursor": None}}).encode())
+            return True
         elif method == "turn/start":
             kept.parent.mkdir(exist_ok=True)
             kept.touch()
+        elif method == "turn/steer":
+            self.steered = params["input"][0]["text"]
         elif method == "turn/interrupt":
             self.interrupted = True
         elif method == "thread/backgroundTerminals/clean":

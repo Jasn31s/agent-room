@@ -63,7 +63,7 @@ class Gate(HubCase):
             self.hub.add_profile(provider, profile, binary_path=binary_path)
             self.hub.lock_provider(provider, profile)
         agent_id, _ = self.hub.create_agent(self.room, name, provider, profile)
-        with self.assertRaisesRegex(HubError, r"failed to start \(LiveProvidersDisabled\)"):
+        with self.assertRaisesRegex(HubError, "the real AIs are off"):
             await self.hub.start_agent(agent_id)
         self.assertEqual(self.spawned, [], binary_path)
         self.assertFalse(self.ran.exists(), binary_path)
@@ -104,7 +104,7 @@ class Gate(HubCase):
 
     async def test_a_profile_without_a_binary_is_refused(self):
         agent_id = await self.agent("plain", start=False)  # HubCase's profiles name no binary
-        with self.assertRaisesRegex(HubError, r"LiveProvidersDisabled"):
+        with self.assertRaisesRegex(HubError, "the real AIs are off"):
             await self.hub.start_agent(agent_id)
         self.assertEqual(self.spawned, [])
 

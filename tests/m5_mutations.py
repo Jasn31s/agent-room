@@ -28,6 +28,7 @@ CLOSED = 'closed = self.run.parents[1], self.config_dir or self.run / "config"'
 GIT = '_git_dirs(self.repository)[1] if self.repository else here / ".git"'
 UNASKED = '*(f"Edit(/{_literal(here)}/**/.claude/{name})" for name in UNASKED), '
 WORKSPACE = 'if mode == "workspace":\n        s["sandbox"]'
+TAKEN = "asyncio.timeout(self.ACK_TIMEOUT):  # it says that at once"
 BRIEFING = '"--append-system-prompt", instructions(self.choice)]'
 OFFERED = '"--tools", tools(mode, "box" in self.choice),'
 WEB = '"web_search": "disabled" if self.boxed else "cached",'
@@ -282,9 +283,9 @@ CASES = [
     ("C1c", "adapters.claude", BEGUN, BEGUN.replace("begun.set()", "pass")),
     ("C1d", "adapters.claude", "await begun.wait()", "await asyncio.wait_for(begun.wait(), self.ACK_TIMEOUT)"),
     ("C1e", "adapters.claude", "await self.noted.wait()", "pass"),
-    ("C1f", "adapters.claude", "asyncio.timeout(self.ACK_TIMEOUT)", "asyncio.timeout(None)"),
+    ("C1f", "adapters.claude", TAKEN, TAKEN.replace("self.ACK_TIMEOUT", "None")),
     ("C1g", "adapters.claude", 'elif kind == "user" and message.get("uuid") in self.sent:', "elif False:"),
-    ("C1h", "adapters.claude", "asyncio.timeout(self.ACK_TIMEOUT)", "asyncio.timeout(None if steer else self.ACK_TIMEOUT)"),
+    ("C1h", "adapters.claude", TAKEN, TAKEN.replace("self", "None if steer else self")),
     ("C1i", "adapters.claude", "ACK_TIMEOUT = 30.0", "ACK_TIMEOUT = 20.0"),
     ("C1j", "adapters.claude", "ACK_TIMEOUT = 30.0", "ACK_TIMEOUT = 40.0"),
     ("C1k", "adapters.claude", "await begun.wait()", "await asyncio.wait_for(begun.wait(), 3600)"),
@@ -315,20 +316,20 @@ CASES = [
     ("C4b", "adapters.codex", '"proposedExecpolicyAmendment", ', ""),
     ("C4c", "adapters.codex", ', "availableDecisions")', ")"),
     ("C4d", "adapters.codex", '"startedAtMs", ', '"startedAtMs", "networkApprovalContext", '),
-    ("C4e", "adapters.codex", 'self._ask("commandExecution", {k: v for k, v in params.items() if k not in IDS})',
-     'self._ask("commandExecution", {k: v for k, v in params.items() if k in ("kind", "command", "cwd")})'),
+    ("C4e", "adapters.codex", 'self._ask("commandExecution", {k: v for k, v in params.items() if k not in IDS} | why)',
+     'self._ask("commandExecution", {k: v for k, v in params.items() if k in ("kind", "command", "cwd")} | why)'),
     ("C4f", "adapters.codex", ', "availableDecisions")', ', "availableDecisions", "additionalPermissions")'),
-    ("C4g", "adapters.codex", "for k, v in params.items() if k not in IDS})\n            return {\"decision\"", """for k, v in params.items()
-                                                                     if k not in (IDS if self.mode == "strict" else IDS[:5])})\n            return {"decision\""""),
+    ("C4g", "adapters.codex", "for k, v in params.items() if k not in IDS} | why)\n            return {\"decision\"", """for k, v in params.items()
+                                                                     if k not in (IDS if self.mode == "strict" else IDS[:5])} | why)\n            return {"decision\""""),
     ("C5a", "adapters.codex", FAILED, "if False:"),
-    ("C5b", "adapters.codex", 'if kind == "agentMessage" and item.get("delivery") == "async":', "if False:"),
-    ("C5c", "adapters.codex", "if self.reply:  # a message of its own", "if False:  # a message of its own"),
+    ("C5b", "adapters.codex", 'if kind == "agentMessage":', "if False:"),
+    ("C5c", "adapters.codex", "turn: {_plain(error['message'])})", "turn)"),
     ("C5d", "adapters.codex", FAILED, FAILED[:-1] + ' and error.get("codexErrorInfo") == "usageLimitExceeded":'),
     ("C5e", "adapters.codex", FAILED, FAILED[:-1] + ' and self.mode == "strict":'),
-    ("C5f", "adapters.codex", 'item.get("delivery") == "async":', 'item.get("delivery") == "async" and self.mode == "strict":'),
+    ("C5f", "adapters.codex", 'if kind == "agentMessage":', 'if kind == "agentMessage" and self.mode == "strict":'),
     ("C5g", "adapters.codex", FAILED, FAILED[:-1] + " and not self.finished:"),
-    ("C5h", "adapters.codex", 'item.get("delivery") == "async":', 'item.get("delivery") == "async" and not self.finished:'),
-    ("C5i", "adapters.codex", 'item.get("delivery") == "async":', 'item.get("delivery") == "async" and not self.reply:'),
+    ("C5h", "adapters.codex", 'if kind == "agentMessage":', 'if kind == "agentMessage" and not self.finished:'),
+    ("C5i", "adapters.codex", 'if kind == "agentMessage":', 'if kind == "agentMessage" and item.get("delivery") == "async":'),
     ("C6a", "server", " (mcp__room__send_message)", ""),
     ("C6b", "server", "a CLAUDE.md or ", ""),
     ("C6c", "server", " or an AGENTS.md", ""),

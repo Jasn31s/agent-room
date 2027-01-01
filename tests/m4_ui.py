@@ -424,7 +424,7 @@ class Tests(UiCase):
     # ---- 4. the result
 
     async def test_ac22_every_ending_is_told_in_words(self):
-        agents = {name: await self.launch(name, "codex", *TOLD) for name in ("ann", "bob", "cat")}
+        agents = {name: await self.launch(name, "codex", *TOLD * 2) for name in ("ann", "bob", "cat")}  # bob hears of two
         short, expected = self.sha[:12], []
 
         async def ends(words, mood, state, whose="you", why=""):

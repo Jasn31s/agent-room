@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest import IsolatedAsyncioTestCase, TestCase, mock
 
 import httpx2
 
@@ -151,6 +151,44 @@ class FailClosed(HubCase):
         self.assertEqual(self.fakes["a"].turns, [])
         self.assertEqual(self.q("SELECT state FROM deliveries")[0][0], "queued")
         self.assertIn("file edit in read-only mode", self.hub.agent(a)["state_reason"])
+
+    async def test_a_program_that_ends_by_itself_leaves_a_line_in_the_room(self):
+        lines = lambda: [row[0] for row in self.q("SELECT body FROM messages WHERE kind='system'")]
+        for name, how, left in (("a", "crash", ["a stopped by itself (exit status -9). Start it again, then tell it to go on."]), ("b", "stop", []), ("c", "interrupt", [])):
+            with self.subTest(how):
+                before, agent_id = len(lines()), await self.agent(name, "codex")
+                launch = self.hub.launches[agent_id]
+                launch.interrupting = how == "interrupt"  # so Claude Code takes one, and it is started again
+                if how == "stop":
+                    await self.hub.stop_agent(agent_id)
+                await self.fakes[name].emit({"type": "exit", "detail": "exit status -9"})
+                await until(lambda: self.state(agent_id) == "stopped")
+                self.assertEqual(lines()[before:], left)
+
+    async def test_a_note_that_the_answer_has_no_place_for_is_a_message(self):
+        """Only the no to Claude Code brings it along. Else it comes as the human's message, once, and whatever becomes of it, the decision stays."""
+        note = "Keep the old one."
+        got = lambda name: sum(note in text for text in self.fakes[name].turns + self.fakes[name].steers)
+        for name, provider, allow, times in (("a", "claude", True, 1), ("b", "claude", False, 0), ("c", "codex", True, 1), ("d", "codex", False, 1)):
+            with self.subTest(provider=provider, allow=allow):
+                agent_id = await self.agent(name, provider)
+                task, rid = await self.ask(agent_id, command="ls")
+                self.hub.decide(rid, allow, note=note)
+                self.assertEqual(await task, (allow, note))
+                await asyncio.sleep(0.05)
+                self.assertEqual((got(name), [tuple(row) for row in self.q("SELECT m.sender_kind, m.body, d.state FROM deliveries d JOIN messages m ON m.id=d.message_id "
+                                                                           "WHERE d.agent_id=?", agent_id)]), (times, [("human", note, "delivered")] * times))
+        task, rid = await self.ask(agent_id, command="ls")
+        with mock.patch.object(self.hub, "_store", side_effect=OSError("full")), self.assertRaisesRegex(HubError, "this is decided. But d did not get your note"):
+            self.hub.decide(rid, True, note=note)
+        self.assertEqual(await task, (True, note))
+        task, rid = await self.ask(agent_id, command="ls")
+        self.hub.add_rule("agent", agent_id, "Bash", "ls", "deny")
+        with self.assertRaisesRegex(HubError, "can no longer be allowed"):
+            self.hub.decide(rid, True, note=note)
+        self.assertEqual(await task, (False, "remembered rule"))
+        await asyncio.sleep(0.05)
+        self.assertEqual(got("d"), 2)
 
     async def test_broker_errors_and_bad_input_deny(self):
         a = await self.agent("a")
