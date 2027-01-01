@@ -126,8 +126,11 @@ class Tests(Code):
         return await self.page.locator(f"{place} .run > summary > :nth-child(2)").evaluate_all("all => all.map((e) => [e.textContent, e.querySelector('b').dataset.mood])")
 
     async def test_an_agent_with_turbo_works_in_a_copy_until_its_work_is_brought_back(self):
-        async def holds(home):
-            return None
+        tried, answers = asyncio.Event(), ["it does not start on this Mac (TimeoutError)", None]
+
+        async def holds(home):  # the page needs it at once, to say what an agent has changed
+            await tried.wait()
+            return answers.pop(0)
 
         async def listening(port):
             return [port]
@@ -144,9 +147,8 @@ class Tests(Code):
         await self.seen(form, "Not now: Agent Room is still trying out its sandbox.")
         await self.fill(form, Name="t")
         await turbo.check()
-        with mock.patch.object(fence, "holds", mock.AsyncMock(return_value="it does not start on this Mac (TimeoutError)")):
-            self.hub.try_wall()
-            await self.hub._wall
+        tried.set()
+        await until(lambda: self.hub._wall and self.hub._wall.done())
         await self.seen(form, "Not now: the sandbox does not hold on this Mac: it does not start on this Mac (TimeoutError).")
         await self.press(form, "Add agent")
         await self.seen(form, "(TimeoutError). It is being tried again: ask once more in a few seconds")

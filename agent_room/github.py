@@ -274,20 +274,20 @@ async def look(home, me, project, slug, branch, start, sha):
         if not commits or merged == (await run("rev-parse", "refs/heads/base^{tree}")).strip():
             raise GitError(f"all of this work is in {about['base']} on GitHub already")
         past = await run("log", "-c", "--format=", "--name-only", "-z", "--no-renames", f"refs/heads/base..{sha}")
-        changed = _changed(await run("diff", *NUMBERS.split(), since.decode().strip(), sha))
-        now = await run("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", since.decode().strip(), sha)
-        gone = sorted({*past.split(b"\0")} - {*now.split(b"\0")} - {b""})
+        numbers = await run("diff", *NUMBERS.split(), since.decode().strip(), sha)
+        now = {line.split(b"\t", 2)[2] for line in numbers.split(b"\0")[:-1]}
+        gone = sorted({*past.split(b"\0")} - now - {b""})
         # GitHub runs what is in the branch. So what the project itself has changed or deleted since the agent began counts too
         runs = await run("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--diff-filter=d", "refs/heads/base", sha, "--", CHECKS)
-        checks = sorted({name for name in now.split(b"\0") if name.startswith(CHECKS.encode())} | {*runs.split(b"\0")} - {b""})
+        checks = sorted({name for name in now if name.startswith(CHECKS.encode())} | {*runs.split(b"\0")} - {b""})
         here = (await run("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--diff-filter=d", since.decode().strip(), sha)).split(b"\0")[:SHOWN]
         kinds = await run("check-attr", "-z", f"--source={sha}", "filter", "--", *map(os.fsdecode, filter(None, here)), check=False) or b""  # None with a git older than 2.40
         if large := [name.decode(errors="replace") for name, _, kind in zip(*[iter(kinds.split(b"\0"))] * 3) if kind == b"lfs"]:
             raise GitError(f"this project keeps {large[0]} in Git LFS, which Agent Room can't upload. Push this work yourself")
         yours = int(await run("rev-list", "--count", f"refs/heads/base..{start}", check=False) or 0)
         tree = (await run("rev-parse", f"{sha}^{{tree}}")).decode().strip()
-    pulls = await _api(home, f"repos/{about['repo']}/pulls?state=open&head={about['repo'].split('/')[0]}:{branch}", "[.[]|{number,url:.html_url,commit:.head.sha}]|tojson")
-    return {**about, "branch": branch, "moved": bool(more) and f"refs/heads/there{more}" not in there, "commit": sha, "tree": tree, "more": max(len(commits) - SHOWN, 0), "yours": yours, **changed,
+    pulls = await _api(home, f"repos/{about['repo']}/pulls?state=open&head={about['repo'].split('/')[0]}:{branch}", "[.[]|{number,commit:.head.sha}]|tojson")
+    return {**about, "branch": branch, "moved": bool(more) and f"refs/heads/there{more}" not in there, "commit": sha, "tree": tree, "more": max(len(commits) - SHOWN, 0), "yours": yours, **_changed(numbers),
             "commits": [[short, by, words if len(words) <= LONG else f"{words[:LONG]}\u2026 and {len(words) - LONG} more signs"] for short, by, words in commits[:SHOWN]],
             **{what: [name.decode(errors="replace") for name in names[:SHOWN]] for what, names in (("checks", checks), ("gone", gone), ("both", [name for name in both if name]))},
             "checks_count": len(checks), "gone_count": len(gone), "both_count": len(both) - both.count(b""),
@@ -295,9 +295,7 @@ async def look(home, me, project, slug, branch, start, sha):
 
 
 def _pull(repo, pull):
-    if not re.fullmatch(re.escape(f"{SITE}/{repo}/pull/") + r"\d+", pull["url"]):
-        raise GitError("GitHub answered with something else than a pull request")
-    return pull
+    return {**pull, "url": f"{SITE}/{repo}/pull/{int(pull['number'])}"}
 
 
 async def send(home, project, offer, title, text):
@@ -308,6 +306,6 @@ async def send(home, project, offer, title, text):
     if offer["pull"]:
         return offer["pull"]
     with suppress(NotSignedIn):
-        return _pull(repo, await _api(home, f"repos/{repo}/pulls", "{number,url:.html_url}|tojson",
+        return _pull(repo, await _api(home, f"repos/{repo}/pulls", "{number}|tojson",
                                       {"title": title, "body": text, "head": offer["branch"], "base": offer["base"]}))
     raise GitError("your commits are on GitHub, but your login there has just ended: connect GitHub again")

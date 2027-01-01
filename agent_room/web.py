@@ -58,7 +58,7 @@ ACTIONS = {
     "prepare_pull": {"agent_id"},
     "open_pull": {"agent_id", "repo", "base", "commit", "title", "text"},
     "connect_github": set(),
-    "github_login": set(),
+    "github_login": {"wait"},
     "issue_attach_token": {"agent_id"},
     "revoke_attach_token": {"agent_id"},
     "post": {"room_id", "to", "text", "later"},

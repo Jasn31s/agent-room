@@ -70,7 +70,7 @@ class Account:
         self.addCleanup(server.shutdown)
         (self.outside / "bin").mkdir()
         shutil.copy(FAKE, self.outside / "bin/gh")
-        self.knows(login="ada", site=self.site, pulls=[], repos={"ada/parser": {"repo": "ada/parser", "private": False, "base": "main", "archived": False, "push": True}})
+        self.knows(login="ada", root=str(server.root), pulls=[], repos={"ada/parser": {"repo": "ada/parser", "private": False, "base": "main", "archived": False, "push": True}})
         for patch in (mock.patch.object(github, "SITE", self.site), mock.patch.object(github, "DEVICE", f"{self.site}/login/device"), mock.patch.dict(os.environ, PATH=f"{self.outside}/bin:{os.environ['PATH']}"),
                       mock.patch.object(verify, "ONLINE", ("-c", "credential.helper=", "-c", "protocol.allow=never", "-c", "protocol.http.allow=always"))):
             patch.start()
@@ -434,6 +434,11 @@ class Pull(Online):
         again = await self.hub.prepare_pull(agent)
         self.assertEqual(again["commits"], offer["commits"])
 
+    async def test_asked_twice_it_does_one_after_the_other(self):
+        agent = await self.worked("for i in $(seq 2000); do echo $i > $i.txt; done")
+        first, second = await asyncio.gather(self.hub.prepare_pull(agent), self.hub.prepare_pull(agent))
+        self.assertEqual(first, second)
+
     async def test_while_it_works_nothing_is_committed(self):
         agent = await self.worked()
         self.hub.db.execute("UPDATE agents SET state='running' WHERE id=?", (agent,))
@@ -451,9 +456,9 @@ class Pull(Online):
         agent = await self.worked()
         self.hub._wall = None
         self.wall("/usr/bin/env", holds="no")
-        for ask in (self.hub.changes, self.hub.prepare_pull):
-            with self.assertRaisesRegex(HubError, "the sandbox does not hold"):
-                await ask(agent)
+        with self.assertRaisesRegex(HubError, "the sandbox does not hold"):
+            await self.hub.prepare_pull(agent)
+        self.assertEqual(await self.hub.changes(agent), {"count": 0})
 
     async def test_what_goes_out_leaves_nothing_behind(self):
         agent = await self.worked()
@@ -533,7 +538,7 @@ class Connect(Online):
         with self.assertRaisesRegex(HubError, "the code was not entered within 15 minutes"):
             await self.hub.connect_github()
         self.knows(login="ada")  # meanwhile, in Terminal
-        self.assertEqual(await self.hub.github_login(), "ada")
+        self.assertEqual(await self.hub.github_login(wait=False), "ada")
         with mock.patch.dict(os.environ, PATH="/usr/bin:/bin"), mock.patch.object(github.sys, "platform", "linux"):
             if not shutil.which("gh"):
                 with self.assertRaisesRegex(HubError, "is not on this computer"):
@@ -614,7 +619,7 @@ class Page(Account, m4_ui.Code):
         await self.does("echo two > b.txt")
         await self.card.get_by_role("button").click()
         await self.press(self.dialog, "Connect GitHub")
-        await expect(self.dialog.locator("#code-is")).to_have_text("Your code: AB12-CD34")
+        await expect(self.dialog.locator("#code-is p")).to_have_text("Your code: AB12-CD34")
         async with self.page.context.expect_page() as opened:
             await self.dialog.get_by_role("button", name="Copy the code and open GitHub").click()
         self.assertEqual((await opened.value).url, github.DEVICE)
@@ -638,7 +643,7 @@ class Page(Account, m4_ui.Code):
         await self.card.get_by_role("button").click()
         await expect(self.dialog.get_by_role("status")).to_contain_text("GitHub shows ada no repository ada/parser")
         await self.press(self.dialog, "Use another account")
-        await expect(self.dialog.locator("#code-is")).to_have_text("Your code: AB12-CD34")
+        await expect(self.dialog.locator("#code-is p")).to_have_text("Your code: AB12-CD34")
 
     async def test_a_code_that_was_not_entered(self):
         """It says so once, and there can be another one."""
@@ -653,6 +658,51 @@ class Page(Account, m4_ui.Code):
         await self.page.get_by_role("button", name="Connect GitHub").click()
         await expect(dialog.get_by_role("button", name="Connect GitHub")).to_be_visible()
         await expect(dialog.locator(".error")).to_be_empty()
+
+        self.knows(refuses="")
+        (self.user / "gh.json").write_text((self.user / "gh.json").read_text().replace(', "refuses": ""', ""))
+        await self.press(dialog, "Connect GitHub")
+        await expect(dialog.locator("#code-is")).to_be_visible()
+        await self.press(dialog, "Close")  # the code still waits
+        await self.page.get_by_role("button", name="Connect GitHub").click()
+        await expect(dialog.get_by_role("button", name="Connect GitHub")).to_be_visible()
+
+    async def test_by_keyboard(self):
+        """The focus goes with what is said, and a key that is held down pushes nothing."""
+        at = lambda: self.page.evaluate("document.activeElement.textContent")  # noqa: E731
+        await self.does("echo two > b.txt")
+        button = self.page.get_by_role("button", name="Commit, push & PR: t")
+        await button.focus()
+        await self.page.keyboard.press("Enter")
+        await self.page.keyboard.press("Enter")
+        await expect(self.dialog.locator("form")).to_be_visible()
+        self.assertTrue((await at()).startswith("To ada/parser"))
+        await self.page.keyboard.press("Enter")
+        self.assertEqual(self.there("git branch --list 'room/*'"), "")
+        await self.dialog.get_by_role("button", name="Push and open pull request").focus()
+        await self.page.keyboard.press("Enter")
+        await expect(self.dialog.get_by_role("button", name="Show it on GitHub")).to_be_focused()
+
+    async def test_opened_again_while_it_pushes(self):
+        await self.does("echo two > b.txt")
+        (self.remote / "hooks").mkdir(exist_ok=True)
+        (self.remote / "hooks/pre-receive").write_text("#!/bin/sh\nsleep 2\n")
+        (self.remote / "hooks/pre-receive").chmod(0o755)
+        await self.card.get_by_role("button").click()
+        await self.press(self.dialog, "Push and open pull request")
+        await self.press(self.dialog, "Close")
+        await self.card.get_by_role("button").click()
+        await expect(self.dialog.get_by_role("status")).to_have_text("GitHub has all of it already: pull request #7 is open.", timeout=20_000)
+
+    async def test_a_private_repository_a_new_branch_and_many_files(self):
+        about = json.loads((self.user / "gh.json").read_text())["repos"]["ada/parser"]
+        self.knows(repos={"ada/parser": about | {"private": True}})
+        self.there(f"git update-ref refs/heads/room/code/t $({m4_ui.GIT} commit-tree -m other main^{{tree}})")
+        await self.does("for i in $(seq 302); do echo > $i.txt; done")
+        await self.card.get_by_role("button").click()
+        await expect(self.dialog.locator("#pull-where")).to_have_text("To ada/parser, which is private: room/code/t.2 into main.")
+        await expect(self.dialog.locator("#pull-moved")).to_be_visible()
+        await expect(self.dialog.locator("#pull-files li").last).to_have_text("and 2 more, which you can only see on GitHub")
 
     async def test_why_its_work_cannot_be_counted_stands_in_its_place(self):
         await self.does("git init -q app; echo x > app/x")

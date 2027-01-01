@@ -301,14 +301,18 @@
 
   <dialog id="pull" aria-labelledby="pull-title">
     <div class="dialog-head"><h2 id="pull-title">Pull request</h2><button type="button" class="line" data-closes>Close</button></div>
-    <p id="pull-news" role="status"></p>
+    <p id="pull-news" role="status" tabindex="-1"></p>
+    <p class="error" role="alert"></p>
     <section id="sign-in" hidden>
-      <p class="small">GitHub's own program, gh, signs you in and keeps the login on this computer. It can then read and change your repositories, and Agent Room uses it only when you press a button for that.</p>
-      <p id="code-is" hidden>Your code: <b id="github-code"></b></p>
-      <div class="ends"><button type="button" class="solid" id="get-code">Connect GitHub</button><button type="button" class="solid" id="enter-code" hidden>Copy the code and open GitHub</button></div>
+      <p class="small" tabindex="-1">GitHub's own program, gh, signs you in and keeps the login on this computer. It can then read and change your repositories, and Agent Room uses it only when you press a button for that.</p>
+      <div class="ends"><button type="button" class="solid" id="get-code">Connect GitHub</button></div>
+    </section>
+    <section id="code-is" hidden>
+      <p tabindex="-1">Your code: <b id="github-code"></b></p>
+      <div class="ends"><button type="button" class="solid" id="enter-code">Copy the code and open GitHub</button></div>
     </section>
     <form id="pull-form" aria-label="Pull request" hidden>
-      <p id="pull-where"></p>
+      <p id="pull-where" tabindex="-1"></p>
       <div id="pull-words"><label>Title <input name="title" required maxlength="250" autocomplete="off"></label>
         <label>Description (optional) <textarea name="text" rows="3"></textarea></label></div>
       <p id="pull-moved" hidden>The branch that it had on GitHub has changes that are not in its work here. So this goes to a new branch, and nothing is overwritten.</p>
@@ -320,9 +324,8 @@
       <p id="pull-both" hidden></p>
       <label class="tick" id="pull-checks"><input type="checkbox"> <span></span></label>
       <p class="small">If this project has checks on GitHub, they run what you push.</p>
-      <div class="ends"><button class="solid"></button></div>
+      <div class="ends"><button class="solid">Push</button></div>
     </form>
-    <p class="error" role="alert"></p>
     <div class="ends" id="pull-link" hidden><button type="button" class="solid">Show it on GitHub</button></div>
   </dialog>
 

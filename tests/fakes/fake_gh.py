@@ -2,6 +2,7 @@
 """Stands for GitHub's program gh. What it knows is in ~/gh.json: who is signed in (`login`), the repositories and the pull requests."""
 import json
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -48,14 +49,14 @@ elif args[0] == "api":
             no(1, "gh: Not Found (HTTP 404)")
         print(json.dumps(repo))
     elif found := re.fullmatch(r"repos/([^/]+/[^/]+)/pulls\?state=open&head=ada:(.+)", path):
-        print(json.dumps([{k: pull[k] for k in ("number", "url", "commit")} for pull in known["pulls"] if pull["head"] == found[2]]))
+        commit = lambda head: subprocess.run(["git", "-C", f"{known['root']}/{found[1]}.git", "rev-parse", head], capture_output=True, text=True).stdout.strip()  # noqa: E731
+        print(json.dumps([{"number": 7, "commit": commit(pull["head"])} for pull in known["pulls"] if pull["head"] == found[2]]))
     elif (found := re.fullmatch(r"repos/([^/]+/[^/]+)/pulls", path)) and "POST" in args:
         if "says" in known:
             print(json.dumps({"message": "Validation Failed", "errors": [{"message": known["says"]}]}))
             no(1, "gh: Validation Failed (HTTP 422)")
         pull = json.loads(Path(args[args.index("--input") + 1]).read_text())
-        pull |= {"number": 7, "url": f"{known['site']}/{found[1]}/pull/7", "commit": ""}
         KNOWN.write_text(json.dumps(known | {"pulls": [*known["pulls"], pull]}))
-        print(json.dumps({"number": 7, "url": pull["url"]}))
+        print(json.dumps({"number": 7}))
     else:
         no(1, "gh: Not Found (HTTP 404)")

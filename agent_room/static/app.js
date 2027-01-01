@@ -118,6 +118,7 @@ function offline(why) {
   put($("offline"), why);
   if (why) for (const el of document.querySelectorAll("#live dialog[open]")) el.close();  // it would cover this; what was typed stays
   if (why) $("models").hidePopover();
+  if (why) work.clear();  // asked again once the hub is back
 }
 
 const LOST = "Disconnected. What you see may be old, and nothing here works right now. "
@@ -623,7 +624,9 @@ function renderWork() {
     el.querySelector(".lines").replaceChildren(...why ? [why] : lines(now));
     el.querySelector(".lines").title = why || plural(now.count, "file");
     el.querySelector("button").hidden = why || pull && !more;
-    put(el.querySelector("button span"), "box" in a ? pull ? "Commit & push" : "Commit, push & PR" : pull ? "Push" : "Push & PR");  // a worktree's agent commits by itself
+    const label = "box" in a ? pull ? "Commit & push" : "Commit, push & PR" : pull ? "Push" : "Push & PR";  // a worktree's agent commits by itself
+    put(el.querySelector("button span"), label);
+    el.querySelector("button").ariaLabel = `${label}: ${a.name}`;
     const link = el.querySelector("a");
     link.hidden = !pull;
     if (pull) Object.assign(link, { href: pull.url, textContent: `#${pull.number}`, ariaLabel: `Pull request ${pull.number} on GitHub` });
@@ -649,13 +652,12 @@ const pull = $("pull"), pullForm = $("pull-form"), pullError = pull.querySelecto
 let whose = null, bundle = null, mine = null;  // the last: what the open dialog waits for
 
 function step(name, news = "") {
-  for (const id of ["sign-in", "pull-form", "pull-link"]) $(id).hidden = id !== name;
+  for (const id of ["sign-in", "code-is", "pull-form", "pull-link"]) $(id).hidden = id !== name;
   put($("pull-news"), news);
+  (news ? $("pull-news") : $(name)?.querySelector("p"))?.focus();
 }
 
 function signIn(why = "") {
-  $("code-is").hidden = $("enter-code").hidden = true;
-  $("get-code").hidden = false;
   put($("get-code"), why ? "Use another account" : "Connect GitHub");
   step("sign-in", why);
 }
@@ -664,10 +666,10 @@ async function prepare(a) {
   whose = a;
   mine?.abort();
   const now = mine = new AbortController();
-  step("", a ? `Looking at what ${a.name} has changed\u2026` : "Asking GitHub\u2026");
   put($("pull-title"), a ? `${a.name}'s work on GitHub` : "GitHub");
   if (!pull.open) pull.showModal();
-  const answer = await act(a ? "prepare_pull" : "github_login", a ? { agent_id: a.id } : {}, pullError, now.signal);
+  step("", a ? `Looking at what ${a.name} has changed\u2026` : "Asking GitHub\u2026");
+  const answer = await act(a ? "prepare_pull" : "github_login", a ? { agent_id: a.id } : { wait: false }, pullError, now.signal);
   if (mine !== now) return;
   if (!a) return signIn(answer?.result && `Connected as ${answer.result}.`);
   lookAt(a.id, work.get(a.id)?.after);
@@ -682,7 +684,7 @@ async function prepare(a) {
     old ? ` This goes into pull request #${old.number}, which is open already.` : "");
   $("pull-words").hidden = Boolean(old);
   pullForm.elements.title.value = old ? "More" : words[0].slice(0, 250);
-  pullForm.elements.text.value = words.length > 1 ? words.toReversed().map((w) => `- ${w}`).join("\n") : "";
+  pullForm.elements.text.value = words.length > 1 ? words.toReversed().map((w) => `- ${w}`).join("\n").slice(0, 60000) : "";
   $("pull-count").replaceChildren(plural(bundle.count, "file"), " ", ...lines(bundle));
   $("pull-files").replaceChildren(...bundle.files.map(([name, added, removed]) => h("li", {}, h("span", {}, visible(name)), h("span", { className: "lines" }, ...added === null ? ["not text"] : lines({ added, removed })))),
     ...rest(bundle.count, bundle.files.length));
@@ -702,10 +704,8 @@ async function prepare(a) {
   $("pull-checks").querySelector("span").replaceChildren("I have read ", ...few(bundle.checks, bundle.checks_count), `: GitHub runs ${bundle.checks_count === 1 ? "it" : "them"} at once, with this repository's secrets`);
   put($("pull-commits-count"), plural(bundle.commits.length + bundle.more, "commit"));
   $("pull-commits").replaceChildren(...bundle.commits.map(([short, by, words]) => h("li", {}, h("span", {}, visible(words)), h("span", { className: "by" }, `${short} by `, visible(by)))), ...rest(bundle.commits.length + bundle.more, bundle.commits.length));
-  const go = pullForm.querySelector(".solid");
-  put(go, old ? "Push" : "Push and open pull request");
-  go.disabled = old?.commit === bundle.commit;
-  if (go.disabled) done(old, "GitHub has all of it already: pull");
+  put(pullForm.querySelector(".solid"), old ? "Push" : "Push and open pull request");
+  if (old?.commit === bundle.commit) done(old, "GitHub has all of it already: pull");
 }
 
 const few = (names, n) => [...names.slice(0, 20).flatMap((name, i) => [i ? ", " : "", h("b", {}, visible(name))]), n > 20 ? ` and ${n - 20} more` : ""];
@@ -734,14 +734,13 @@ $("open-github").onclick = () => prepare(null);
 $("get-code").onclick = async () => {
   const now = mine;
   step("", "Asking GitHub for a code\u2026");
-  const answer = await act("connect_github", {}, pullError);
+  const error = h("p"), answer = await act("connect_github", {}, error);
   if (mine !== now) return;
-  step("sign-in");
-  if (!answer) return;
+  put(pullError, error.textContent);
+  if (!answer) return signIn();
   put($("github-code"), answer.result.code);
   $("enter-code").onclick = () => { copy(answer.result.code); open(answer.result.address, "_blank", "noopener"); };
-  $("get-code").hidden = true;
-  $("code-is").hidden = $("enter-code").hidden = false;
+  step("code-is");
   const login = await act("github_login", {}, pullError, now.signal);
   if (mine === now) login ? prepare(whose) : signIn();
 };
