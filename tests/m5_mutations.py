@@ -22,7 +22,8 @@ from . import m4_mutations, remediation_mutations as catalogue
 
 SUITE_TIMEOUT = 300  # seconds
 SETTINGS = '"--setting-sources", "user",'
-WRITTEN = "json.dumps(settings(mode, closed, here, str(git)))"
+ASKED = 'settings(mode, closed, here, str(git), "box" in self.choice)'
+WRITTEN = f"json.dumps({ASKED})"
 CLOSED = 'closed = self.run.parents[1], self.config_dir or self.run / "config"'
 GIT = '_git_dirs(self.repository)[1] if self.repository else here / ".git"'
 UNASKED = '*(f"Edit(/{_literal(here)}/**/.claude/{name})" for name in UNASKED), '
@@ -50,12 +51,12 @@ INTERRUPT = """try:
 
 def once(change):
     """The settings for Claude, with this change as soon as a chat goes on. `change` is about s."""
-    return f"json.dumps((lambda s: {change} if resume_id else s)(settings(mode, closed, here, str(git))))"
+    return f"json.dumps((lambda s: {change} if resume_id else s)({ASKED}))"
 
 
 def unless(where, change):
     """The settings for Claude, with this change unless `where` holds."""
-    return f"json.dumps((lambda s: s if {where} else {change})(settings(mode, closed, here, str(git))))"
+    return f"json.dumps((lambda s: s if {where} else {change})({ASKED}))"
 
 
 NO_QUESTION = 's | {"permissions": {**s["permissions"], "ask": []}}'
@@ -160,7 +161,8 @@ CASES = [
                if (Path(self.repository) / ".git").is_dir() or "/worktrees/" in (Path(self.repository) / ".git").read_text() else here / ".git") if""")),
     ("A11a", "adapters.claude", '"failIfUnavailable": True,', ""),
     ("A11b", "adapters.claude", '"disableClaudeAiConnectors": True,', ""),
-    ("A12a", "adapters.claude", '"credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}]}', ""),
+    ("A12a", "adapters.claude", '"credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}],', '"credentials": {'),
+    ("A12e", "adapters.claude", '"files": [{"path": KEYCHAINS, "mode": "deny"}]', ""),
     ("A12b", "adapters.codex", '"shell_environment_policy": {"exclude": ["AGENT_ROOM_TOKEN"]},', ""),
     ("A12c", "adapters", '"core.hooksPath"', '"core.x"'),
     ("A12d", "adapters.claude", 'mode == "workspace" and re.search', 'mode == "none" and re.search'),

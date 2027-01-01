@@ -870,7 +870,7 @@ class Fixes(M2Case):
                     self.assertEqual(self.settings(agent_id)["sandbox"], {
                         "enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
                         "filesystem": {"disabled": False, "denyWrite": [str(folder)]},
-                        "credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}]}})
+                        "credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}], "files": [{"path": "~/Library/Keychains", "mode": "deny"}]}})
 
     async def test_a7_claude_writes_no_notes(self):
         odd = self.outside / "[work] a*b?! e\N{COMBINING ACUTE ACCENT}\\ "  # a rule is a pattern, and these mean something in it
@@ -947,7 +947,7 @@ class Fixes(M2Case):
             subprocess.run(["git", *"-c user.name=t -c user.email=t@t commit -q --allow-empty -m x".split()], cwd=self.here(agent_id), env=env, check=True)
             self.assertEqual(self.started(), [], provider)
             kept_out = self.settings(agent_id)["sandbox"].get("credentials") if provider == "claude" else self.opening(agent_id)["config"].get("shell_environment_policy")
-            self.assertEqual(kept_out, {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}]} if provider == "claude" else {"exclude": ["AGENT_ROOM_TOKEN"]})
+            self.assertEqual(kept_out, {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}], "files": [{"path": "~/Library/Keychains", "mode": "deny"}]} if provider == "claude" else {"exclude": ["AGENT_ROOM_TOKEN"]})
 
     async def test_a12_no_auto_where_a_folder_is_called_like_a_pattern(self):
         for n, sign in enumerate("*?[]"):

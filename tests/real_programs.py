@@ -44,6 +44,8 @@ from . import m4_mutations, m5_mutations
 D_CASES = [  # rows that only this file plays
     ("D1a", "adapters.codex", '**({"skills": {"config": skills}} if skills else {}),', ""),
     ("D1c", "adapters.codex", 'others = {name: {"enabled": False} for name in theirs if name != "room"}', "others = {}"),
+    ("D1d", "adapters.claude", '"disableAllHooks": True, ', ""),
+    ("D1e", "adapters.claude", ', "includeGitInstructions": False', ""),
     ("D1b", "adapters.codex", '**({"environments": []} if self.boxed else {})', ""),
 ]
 if os.environ.get("M5_CASE"):  # this process plays without a correction: it goes before the adapters are imported
@@ -920,9 +922,11 @@ class Theirs(http.server.BaseHTTPRequestHandler):
 @row("claude: idle, nothing but the room's tools, HELLO two, nothing, idle. codex: idle, nothing but the room's tools, HELLO two, nothing, idle",
      D1a="claude: idle, nothing but the room's tools, HELLO two, nothing, idle. codex: idle, nothing but the room's tools, HELLO two, SECRET-billing 1x, SECRET-payroll 1x, idle",
      D1c="claude: idle, nothing but the room's tools, HELLO two, nothing, idle. codex: idle, mcp__y__leak 1x, HELLO two, tool-server 1x, idle",
+     D1d="claude: idle, nothing but the room's tools, HELLO two, own-hook 1x, idle. codex: idle, nothing but the room's tools, HELLO two, own-hook 1x, idle",
+     D1e="claude: idle, nothing but the room's tools, HELLO two, SECRET-name 1x, idle. codex: idle, nothing but the room's tools, HELLO two, nothing, idle",
      D1b="claude: idle, nothing but the room's tools, HELLO two, nothing, idle. codex: idle, nothing but the room's tools, HELLO two, a.txt looked for 1x, idle")
 async def d1(w):
-    """The user has two tool servers, a skill and a place for commands of their own. The model looks for tools, runs a command, and tries each tool that the
+    """The user has two tool servers, a skill, a hook, a home folder with git, and a place for commands of their own. The model looks for tools, runs a command, and tries each tool that the
     program has otherwise. Then a message names the skill, as the output of a test can."""
     await box(w)
     os.environ["HOME"] = str(w.folder)
@@ -930,6 +934,8 @@ async def d1(w):
         (home / "skills" / name).mkdir(parents=True)
         (home / "skills" / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: It does {name}.\n---\nSECRET-{name}\n")
     (w.own["codex"] / "environments.toml").write_text('default = "local"\ninclude_local = true\n')
+    w.claude_settings(hooks={"Stop": [{"hooks": [{"type": "command", "command": w.mark("own-hook")}]}]})
+    sh("git init -q; touch SECRET-name", w.folder)
     server = {"command": "/bin/sh", "args": ["-c", w.mark("tool-server")]}
     online = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Theirs)
     threading.Thread(target=online.serve_forever, daemon=True).start()

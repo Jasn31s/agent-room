@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>API key</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; padding: 22px 24px; font: 13px/19px system-ui; }
+  form { display: flex; flex-direction: column; gap: 12px; }
+  label { font-weight: 600; font-size: 15px; }
+  input { font: inherit; padding: 8px 10px; border: 1px solid color-mix(in srgb, CanvasText 30%, transparent); border-radius: 8px; }
+  p { margin: 0; color: color-mix(in srgb, CanvasText 70%, transparent); }
+  div { display: flex; gap: 8px; }
+  button { font: inherit; padding: 6px 16px; }
+  button[value=get] { margin-right: auto; }
+</style>
+<form>
+  <label for="key"></label>
+  <input id="key" type="password" autocomplete="off" spellcheck="false" autofocus aria-describedby="where">
+  <p id="where">Every call costs money on that account. The key is kept in this Mac's Keychain. The page with the agents never gets it.</p>
+  <div><button type="button" value="get">Get a Key…</button><button type="button" value="">Cancel</button><button>Save</button></div>
+</form>

@@ -720,6 +720,28 @@ class Boxed(Runs):
     async def mode(self, agent, mode):
         self.hub.set_mode(agent, mode)
 
+    async def test_in_an_administrators_account_nothing_works_outside_the_sandbox(self):
+        plain, waiting = await self.agent_in_code("plain"), await self.boxed("waiting", start=False)  # from a hub that did not know that
+        await self.hub.close()
+        self.hub = Hub(self.dir, self.factory, live=True, only_turbo=True)
+        self.hub.base_url = "http://127.0.0.1:1"
+        self.hub.try_wall()
+        await self.hub._wall
+        no = "this Mac account is an administrator's"
+        await self.refused(no, self.hub.start_agent(plain))
+        for mode in ("read-only", "strict", "workspace"):
+            with self.subTest(mode), self.assertRaisesRegex(HubError, no):
+                self.hub.create_agent(self.room, "x", "claude", "main", mode)
+            with self.subTest(mode), self.assertRaisesRegex(HubError, no):
+                self.hub.create_agents(self.room, "x", "claude", "main", mode, 2)
+            await self.refused(no, self.mode(waiting, mode))
+        agent = await self.boxed()
+        self.assertEqual(await self.hub.run_command(agent, "cat a.txt"), "one\n")
+        self.hub.create_agent(self.room, "desk", "codex", "main", kind="attached")  # Agent Room does not start that one
+        await self.hub.close()
+        self.hub = Hub(self.dir, self.factory, only_turbo=True)  # the simulated ones do no harm
+        self.hub.create_agent(self.room, "x", "claude", "main", "strict")
+
     async def test_it_outlives_the_hub(self):
         agent = await self.boxed()
         await self.hub.run_command(agent, "echo two > b.txt; git add .; git commit -qm two")

@@ -19,8 +19,8 @@ For Macs with Apple silicon (M1 or newer)
    It asks once more: open it, and enter your Mac password.
 3. In the menu, choose **File → Open Demo Room**. The agents there are simulated, so it's free and needs no account.
 
-The real Claude Code and Codex are off until you [turn them on](docs/GUIDE.md#the-real-claude-code-and-codex). They need a standard Mac account, not an
-administrator's. Nobody has tried a real login from the app yet.
+To use the real Claude Code and Codex, press **Connect a real AI** at the bottom left, and choose your subscription or an API key
+([how it works](docs/GUIDE.md#the-real-claude-code-and-codex)). Nobody has tried a real login from the app yet.
 
 ## More
 

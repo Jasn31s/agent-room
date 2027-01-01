@@ -1,6 +1,6 @@
 """The finished Mac app, as the .dmg brings it: on a Mac only, and one that is nobody's, because it replaces /Applications/Agent Room.app.
 
-    uv run --locked --group ui python -m tests.mac_app_packed app/dist/Agent-Room-0.1.0.dmg
+    uv run --locked --group ui python -m tests.mac_app_packed app/dist/Agent-Room-*.dmg
 
 The workflow mac-app.yml runs it. It uses the app through macOS's accessibility, as a human would, and leaves screenshots in pictures/.
 What it cannot see is a notification: macOS asks the human for that first, and GitHub's Macs do not even show the question.
@@ -11,10 +11,15 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from agent_room.adapters.claude import settings
+
 from .mac_app import PREPARE
+from .real_programs import Model, use
 
 APP = Path("/Applications/Agent Room.app")
 PROGRAM, PYTHON = APP / "Contents/MacOS/Agent Room", APP / "Contents/Resources/python/bin/python3"
@@ -130,6 +135,74 @@ def sandbox():
         assert done.stdout.startswith("holds: None\n") and "A  a\n" in done.stdout and "read it: 1" in done.stdout and "SECRET" not in done.stdout
 
 
+KEYS = {"claude": "sk-ant-api03-made_up-0123456789", "codex": "sk-proj-made_up-0123456789"}
+
+
+def keys():
+    """The app's own Python installs the real Claude Code and Codex, and each takes an API key, a made-up one. No file holds it, and Claude Code
+    sends it to its maker, for whom this program stands in. A command in the programs' own sandboxes, as in Auto, can't get it out of the Keychain."""
+    came, helper = [], None
+
+    class Maker(Model):
+        def parse_request(self):
+            return BaseHTTPRequestHandler.parse_request(self)  # any login
+
+        def do_POST(self):
+            asked = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            came.append((self.headers.get("x-api-key"), json.dumps(asked)))
+            if self.path.split("?")[0] != "/v1/messages":
+                return self.answer(404, {})
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("connection", "close")
+            self.end_headers()
+            tries = asked.get("tools") and "tool_result" not in came[-1][1]
+            self.claude(asked["model"], len(came), [use("Bash", command=f"echo TRIED; {helper}", description="x") if tries else ("say", "Done.")])
+
+    with tempfile.TemporaryDirectory(dir=Path.home()) as folder, ThreadingHTTPServer(("127.0.0.1", 0), Maker) as maker:
+        threading.Thread(target=maker.serve_forever, daemon=True).start()
+        env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(Path.home()), "AGENT_ROOM_HOME": f"{folder}/hub"}
+
+        def agent_room(*args, key=""):
+            read, write = os.pipe()  # its end would be the end of the app
+            os.write(write, f"{key}\n".encode())
+            done = subprocess.run([PYTHON, "-I", "-m", "agent_room", *args], stdin=read, capture_output=True, text=True, timeout=300, env=env)
+            os.close(read), os.close(write)
+            print(*args, done.stdout, done.stderr)
+            assert not done.returncode
+            return done.stdout
+
+        for ai, key in KEYS.items():
+            agent_room("install", ai)
+            agent_room("sign-in", ai, "key", key=key)
+        assert {ai: found["state"] for ai, found in json.loads(agent_room("doctor", "--json")).items()} == dict.fromkeys(KEYS, "paid")
+        home = Path(folder) / "hub" / "profiles"
+        assert not [path for path in home.rglob("*") if path.is_file() and any(key.encode() in path.read_bytes() for key in KEYS.values())]
+        helper = json.loads((home / "claude" / "settings.json").read_text())["apiKeyHelper"]
+        auto = settings("workspace", [], folder, f"{folder}/.git")
+        opened = {**auto, "sandbox": {**auto["sandbox"], "credentials": {}}}
+        own = json.loads((home / "claude" / "settings.json").read_text())
+        (home / "claude" / "settings.json").write_text(json.dumps({**own, "sandbox": {"filesystem": {"allowRead": ["~/Library/Keychains"]}}}))  # it must not lift it
+        got = []
+        for given in (auto, opened):
+            came.clear()
+            said = subprocess.run([home.parent / "programs/claude/claude", "-p", "hello", "--permission-mode", "acceptEdits", "--tools", "Bash", "--settings", json.dumps(given)],
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, cwd=folder,
+                                  env={**env, "CLAUDE_CONFIG_DIR": str(home / "claude"), "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{maker.server_port}", "CLAUDE_CODE_MAX_RETRIES": "0"})
+            answers = [part["content"] for _, body in came for message in json.loads(body)["messages"] if isinstance(message["content"], list)
+                       for part in message["content"] if part["type"] == "tool_result"]
+            print(said.stdout, said.stderr, len(came), answers)
+            assert KEYS["claude"] in [key for key, _ in came] and "TRIED" in str(answers)
+            got.append(KEYS["claude"] in str(answers))
+        print("A command in Claude's sandbox gets the key: with Agent Room's settings, and without what they close:", got)
+        assert not got[0]
+        said = subprocess.run([home.parent / "programs/codex/vendor/aarch64-apple-darwin/bin/codex", "sandbox", "--", "/bin/sh", "-c", f"echo TRIED; {helper}"], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=60, cwd=folder, env={**env, "CODEX_HOME": str(home / "codex")})
+        print(said.stdout, said.stderr)
+        assert "TRIED" in said.stdout and KEYS["claude"] not in said.stdout
+        maker.shutdown()
+
+
 def start(home):
     """Open the app as Finder does, and wake up the third of the demo's agents."""
     subprocess.run([PYTHON, "-I", "-c", PREPARE, home], check=True)
@@ -163,6 +236,7 @@ def program():
 def main(dmg):
     install(dmg)
     sandbox()
+    keys()
     for name, end in ENDS.items():
         with tempfile.TemporaryDirectory() as folder:
             start(Path(folder) / "hub")

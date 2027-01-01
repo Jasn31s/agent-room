@@ -33,6 +33,7 @@ TOOLS = ("Bash", "Read", *EDIT_TOOLS, "WebFetch", "WebSearch", "Task", "TaskStop
 MCP = {"room": {"alwaysLoad": True, "timeout": 2 * RUN_TIMEOUT * 1000}, "gate": {"timeout": 7 * 24 * 3600 * 1000}}
 # What Claude writes in a project unasked, in every mode: notes of its helpers for later chats, and programs for its desktop app.
 UNASKED = ("agent-memory/**", "agent-memory-local/**", "launch.json")
+KEYCHAINS = "~/Library/Keychains"  # its sandbox leaves them open, and a command there does not ask: it could read the logins and the API key (§6)
 NOT_HERE = "not available in Agent Room"
 
 
@@ -47,9 +48,9 @@ def _literal(folder):
     return re.sub(r"([][*! ])", r"\\\1", str(folder).replace("\\", "\\" * 4))
 
 
-def settings(mode, closed, here, git):
+def settings(mode, closed, here, git, boxed=False):
     """What counts before the user's own settings. `closed`: the folders where Claude would write notes for later chats, unasked.
-    `here`: the folder that it works in. `git`: the project's git folder, which its sandbox leaves open."""
+    `here`: the folder that it works in. `git`: the project's git folder, which its sandbox leaves open. `boxed`: as in tools()."""
     closed = [unicodedata.normalize("NFC", str(folder)) for folder in closed]  # an accent is one letter in what Claude calls its own folder
     s = {"showThinkingSummaries": True, "crossSessionInbound": "refuse",  # nothing from the user's other chats
          "disableClaudeAiConnectors": True,  # nor their mail and files, which come with a login at claude.ai
@@ -62,7 +63,10 @@ def settings(mode, closed, here, git):
     if mode == "workspace":
         s["sandbox"] = {"enabled": True, "failIfUnavailable": True,  # else commands run without it when it cannot start
                         "autoAllowBashIfSandboxed": True, "filesystem": {"disabled": False, "denyWrite": [git]},
-                        "credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}]}}  # a command is not the agent
+                        "credentials": {"envVars": [{"name": "AGENT_ROOM_TOKEN", "mode": "deny"}],  # a command is not the agent
+                                        "files": [{"path": KEYCHAINS, "mode": "deny"}]}}  # not denyRead: an allowRead of the user's own would lift that
+    if boxed:  # the program itself is outside: it starts no hook of the user's with what the AI wrote, and tells no names of files from a home folder with git
+        s |= {"disableAllHooks": True, "includeGitInstructions": False}
     return s
 
 
@@ -113,7 +117,7 @@ class ClaudeAdapter:
         argv = [*command(self.binary, self.live), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
                 "--verbose", "--replay-user-messages", "--resume" if resume_id else "--session-id", session,
                 "--mcp-config", str(mcp), "--permission-prompt-tool", "mcp__gate__permission_prompt",
-                "--permission-mode", PERMISSION_MODE[mode], "--settings", json.dumps(settings(mode, closed, here, str(git))),
+                "--permission-mode", PERMISSION_MODE[mode], "--settings", json.dumps(settings(mode, closed, here, str(git), "box" in self.choice)),
                 "--setting-sources", "user",  # the project's own files start nothing and allow nothing
                 *(part for what in ("model", "effort") if what in self.choice for part in (f"--{what}", self.choice[what])),
                 "--tools", tools(mode, "box" in self.choice),

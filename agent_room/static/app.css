@@ -99,6 +99,7 @@ aside .small { margin: 0 10px; }
 .side-foot #looks [aria-pressed=true] { background: var(--sel); color: var(--ink); font-weight: 600; }
 .side-foot .error:not(:empty) { margin: 6px 10px 0; }
 #simulated { margin: 8px 10px 0; font-size: 12px; line-height: 16px; color: var(--faint); }
+.side-foot #real:not([hidden]) { justify-content: center; width: calc(100% - 20px); height: 32px; margin: 8px 10px 0; font-weight: 600; }
 
 /* the conversation */
 main { flex: 999 1 560px; min-width: 0; height: 100vh; display: flex; flex-direction: column; }
@@ -297,6 +298,10 @@ dialog form > .tick { flex-direction: row; align-items: center; margin-top: -8px
 :is(#modes, #what) .icon { grid-area: 1 / 2 / span 2; stroke-width: 2.6; opacity: 0; }
 :is(#modes, #what) :checked ~ .icon { opacity: 1; }
 #accounts { max-width: 440px; gap: 14px; }
+#connect { display: flex; flex-direction: column; gap: 8px; }
+#connect div { display: flex; align-items: center; gap: 8px; }
+#connect b { flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 500; }
+#turn-on { height: 38px; border-radius: var(--r-button); font-size: 14px; }
 #profiles li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; line-height: 18px; color: var(--dim); }
 #profiles b { flex: 1; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--ink); }
 #profiles .approved { color: var(--ok); }

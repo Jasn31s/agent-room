@@ -4,8 +4,10 @@
 """
 import asyncio
 import os
+import re
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from playwright.async_api import expect
@@ -327,6 +329,61 @@ class Page(UiCase):
         await self.press(form, "Cancel")
         await self.open_row("c")
         await expect(self.agent_box("c").locator("option[disabled]")).to_have_text("Turbo")
+
+    async def test_an_administrators_account_needs_git(self):
+        self.hub.needs_git = True  # also while the real AIs are off
+        full, empty = Path(self.dir, "full"), Path(self.dir, "empty")
+        for folder in (full, empty):
+            folder.mkdir()
+        (full / "a").touch()
+        await self.page.reload()
+        form = await self.open("New room")
+        await self.seen(form, "An empty folder gets it by itself")
+        await self.fill(form, Name="new", Project_directory=str(full))
+        await self.press(form, "Create room")
+        await self.seen(form.get_by_role("alert"), "has files but no git")
+        await self.fill(form, Project_directory=str(empty))
+        await self.press(form, "Create room")
+        await expect(form).to_be_hidden()
+        self.assertEqual([tuple(r) for r in self.q("SELECT project_path, repository FROM rooms WHERE name='new'")], [(str(empty), 1)])
+        self.hub.live = self.hub.only_turbo = True
+        for why, said in ((None, "They work in a sandbox"), ("that is why", "Not now: that is why.")):
+            with self.subTest(why), mock.patch.object(self.hub, "no_turbo", lambda room, why=why: why):
+                await self.page.reload()
+                await self.seen(self.page.locator("#hello-more"), said)
+
+    async def test_the_app_turns_the_real_ais_on_before_it_adds_one(self):
+        self.hub.add_profile("codex", "personal")
+        self.hub.lock_provider("codex", "personal")
+        room = self.hub.create_room("second", self.dir)
+        page = await (await self.browser.new_context(user_agent="Electron/45")).new_page()
+        await page.goto(self.server.ui.invite())
+        await page.get_by_role("button", name=re.compile("^second")).click()
+        await page.evaluate("window.open = (address) => { window.asked = address; }")
+        await page.get_by_role("region", name="Start this room").get_by_role("button", name="Codex").click()
+        await page.wait_for_function("window.asked === 'agent-room:on'")
+        self.assertEqual(self.q("SELECT count(*) FROM agents WHERE room_id=?", room)[0][0], 0)
+
+    async def test_an_administrators_account_offers_only_turbo(self):
+        self.hub.create_agent(self.room, "c", "codex", "sim", "workspace")
+        self.hub.live = self.hub.only_turbo = True
+        for why in (None, "with the real AIs on, Turbo needs a project with git"):
+            with self.subTest(why), mock.patch.object(self.hub, "no_turbo", lambda room, why=why: why):
+                await self.page.reload()
+                form = await self.open("Add an agent")
+                for name in ("Read only", "Limited", "Auto"):
+                    await expect(form.get_by_role("radio", name=re.compile(f"^{name}"))).to_be_disabled()
+                await expect(form.get_by_role("radio", name="Turbo")).to_be_checked()  # also if it can't be had: then the hub says why not
+                await self.seen(form, "This Mac account is an administrator's")
+                await self.seen(form, "Not now: with the real AIs on, Turbo needs a project" if why else "in a sandbox")
+                await self.fill(form, Name="d")
+                with mock.patch.object(self.hub, "create_agent", side_effect=HubError("the hub says why")) as made:
+                    await self.press(form, "Add agent")
+                    await self.seen(form, "the hub says why")
+                self.assertEqual(made.call_args.args[4], "turbo")
+                await self.press(form, "Cancel")
+                await self.open_row("c")
+                await expect(self.agent_box("c").locator("option[disabled]")).to_have_count(4 if why else 3)
 
     async def test_a_command_of_the_real_programs_is_everywhere_only_to_deny(self):
         a = await self.launch("a", "codex")

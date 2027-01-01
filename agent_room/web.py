@@ -261,7 +261,7 @@ class Ui:
         cards = {int(c) for c in query.get("cards", "").split(",") if c.isascii() and c.isdigit() and len(c) < 19}
         ids = ",".join(map(str, sorted(cards | self.hub.pending.keys())))  # whole numbers, checked above
         return {
-            "live": self.hub.live, "sandbox": fence.MAC, "no_turbo": room and self.hub.no_turbo(room), "look": self.hub.look, "rooms": rooms, "room": room,
+            "live": self.hub.live, "sandbox": fence.MAC, "only_turbo": self.hub.only_turbo, "needs_git": self.hub.needs_git, "no_turbo": room and self.hub.no_turbo(room), "look": self.hub.look, "rooms": rooms, "room": room,
             "tasks": sorted(tasks),  # of every room
             "terminals": [{"id": n, "room": t.room_id, "code": t.code} for n, t in self.hub.terminals.items()],  # code: null while it runs
             "profiles": rows("SELECT p.id, p.provider, p.name, p.config_dir, p.binary_path, l.provider IS NOT NULL AS locked "

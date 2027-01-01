@@ -142,16 +142,28 @@ login="${CLAUDE_CONFIG_DIR:-$CODEX_HOME}/login"
 case "$*" in
   "auth status" | "login status") [ -e "$HOME/slow" ] && sleep 60
     [ "$(cat "$login" 2>&1)" = broken ] && exit 7
+    grep -qs apiKeyHelper "$CLAUDE_CONFIG_DIR/settings.json" && { echo '{"loggedIn": true, "authMethod": "api_key_helper"}'; exit; }
     [ -e "$login" ] || { echo "Not logged in"; exit 1; }
     case "$1 $(cat "$login")" in
       auth*) echo '{"loggedIn": true, "authMethod": "'"$(cat "$login")"'", "email": "canary"}' ;;
       "login claude.ai") echo "Logged in using ChatGPT" >&2 ;;
       *) echo "API key configured - sk-proj***canary" >&2 ;;
     esac ;;
-  "auth login" | login) [ -e "$HOME/slow" ] && sleep 60; echo claude.ai > "$login" ;;
-  "auth login --console") echo api_key > "$login" ;;
+  "auth login" | login) [ -e "$HOME/slow" ] && sleep 60; [ -e "$HOME/no" ] && exit 1; echo claude.ai > "$login" ;;
+  "login --with-api-key") cat > "$HOME/given"; echo api_key > "$login" ;;
 esac
 """
+SECURITY = """#!/bin/sh
+# Stands in for macOS's program for the Keychain: a file for each item, with the key in it as it was given.
+echo "$*" >> "$HOME/security"
+case "$1" in
+  -i) read -r add update a account s service x key; [ "$add $update $a $account $s $x" = "add-generic-password -U -a agent-room -s -X" ] || exit 1
+    [ -e "$HOME/locked" ] || echo "$key" > "$HOME/$service" ;;
+  find-generic-password) [ "$2 $3 $4 $6" = "-a agent-room -s -w" ] && [ -e "$HOME/$5" ] && python3 -c 'import sys; print(bytes.fromhex(open(sys.argv[1]).read()).decode())' "$HOME/$5" ;;
+  delete-generic-password) rm "$HOME/$5" ;;
+esac
+"""
+KEY = {"claude": "sk-ant-api03-canary-made_up-0123456789", "codex": "sk-proj-canary-made_up-0123456789"}
 
 
 class Doctor(unittest.TestCase):
@@ -160,7 +172,8 @@ class Doctor(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.account = Path(folder.name)
         self.home = self.account / "Agent's room"  # the printed commands have to work with such a name too
-        for patched in (mock.patch.dict(os.environ, {"HOME": str(self.account), "ANTHROPIC_API_KEY": "canary"}), mock.patch.object(doctor, "administrator", lambda: False)):
+        for patched in (mock.patch.dict(os.environ, {"HOME": str(self.account), "ANTHROPIC_API_KEY": "canary"}), mock.patch.object(doctor, "administrator", lambda: False),
+                        mock.patch.object(doctor, "SECURITY", str(self.account / "bin" / "security"))):
             patched.start()
             self.addCleanup(patched.stop)
 
@@ -277,6 +290,8 @@ while [ $# -gt 1 ]; do [ "$1" = -o ] && into=$2; [ "$1 $2" = "--proto =https" ] 
 [ "$safe" ] && [ -z "$OFFLINE" ] || exit 6
 case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served}/codex.tgz ;; esac > "$into"\n""")
         (bin_ / "curl").chmod(0o755)
+        (bin_ / "security").write_text(SECURITY)
+        (bin_ / "security").chmod(0o755)
         patched = mock.patch.dict(os.environ, {"PATH": f"{bin_}:{os.environ['PATH']}"})
         patched.start()
         self.addCleanup(patched.stop)
@@ -296,6 +311,11 @@ case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served
         cancelling.start()
         self.addCleanup(cancelling.join)
 
+    def sign_in(self, provider, how):
+        if how == "key":
+            os.write(self.app, f" {KEY[provider]}\n".encode())  # with what was copied along
+        doctor.for_the_app(self.home, "sign-in", provider, how)
+
     def states(self):
         said = doctor.for_the_app(self.home, "doctor", "--json")
         self.assertNotIn("canary", said)
@@ -309,15 +329,17 @@ case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served
             self.assertTrue((place(self.home, provider)[0].parent / "another").exists())
         self.assertEqual({path.name for path in (self.home / "programs").iterdir()}, set(PROGRAMS))  # nothing else is left
         self.assertEqual(self.states(), {"claude": "out", "codex": "out"})
-        doctor.for_the_app(self.home, "sign-in", "claude", "key")
-        doctor.for_the_app(self.home, "sign-in", "codex", "plan")
+        self.sign_in("claude", "key")
+        self.sign_in("codex", "plan")
         self.assertEqual(self.states(), {"claude": "paid", "codex": "plan"})
-        doctor.for_the_app(self.home, "sign-in", "claude", "plan")  # one takes the other's place
-        self.assertEqual(self.states(), {"claude": "plan", "codex": "plan"})
+        self.sign_in("claude", "plan")  # one takes the other's place
+        self.sign_in("codex", "key")
+        self.assertEqual(self.states(), {"claude": "plan", "codex": "paid"})
+        self.sign_in("codex", "plan")
         logins = [line for line in self.started() if "status" not in line]
-        self.assertEqual([re.sub("^.*room/programs/", "", line) for line in logins], [
-            "claude/claude auth login --console, key: , no updates: 1", "codex/vendor/aarch64-apple-darwin/bin/codex login, key: , no updates: 1",
-            "claude/claude auth login, key: , no updates: 1"])  # no key of the human's own environment
+        self.assertEqual([re.sub("^.*room/programs/", "", line) for line in logins], [f"{program}, key: , no updates: 1" for program in (
+            "codex/vendor/aarch64-apple-darwin/bin/codex login", "claude/claude auth login", "codex/vendor/aarch64-apple-darwin/bin/codex login --with-api-key",
+            "codex/vendor/aarch64-apple-darwin/bin/codex login")])  # no key of the human's own environment
         self.assertEqual((self.home / "profiles/codex/config.toml").read_text(), 'cli_auth_credentials_store = "keyring"\n')
         self.assertEqual(self.ask()[0], 0)
         program = place(self.home, "claude")[0]
@@ -326,6 +348,84 @@ case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served
             doctor.for_the_app(self.home, "sign-in", "claude", "plan")
         doctor.for_the_app(self.home, "install", "claude")
         self.assertEqual(self.states()["claude"], "plan")  # the login is not in the program's folder
+
+    def test_where_a_key_goes(self):
+        self.packages()
+        for provider in PROGRAMS:
+            doctor.for_the_app(self.home, "install", provider)
+        settings = place(self.home, "claude")[1] / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text('{"model": "opus"}')
+        for provider in PROGRAMS:
+            self.sign_in(provider, "key")
+        self.assertEqual((self.account / "given").read_text(), KEY["codex"])
+        kept = json.loads(settings.read_text())
+        self.assertEqual((kept.pop("model"), list(kept)), ("opus", ["apiKeyHelper"]))
+        self.assertEqual(subprocess.run(kept["apiKeyHelper"], shell=True, capture_output=True, text=True).stdout, KEY["claude"] + "\n")
+        for path in self.home.rglob("*"):
+            self.assertFalse(path.is_file() and KEY["claude"].encode() in path.read_bytes(), path)
+        self.assertNotIn("canary-made_up", (self.account / "security").read_text() + "".join(self.started()))  # nor on a command line
+        (self.account / "no").touch()
+        with self.assertRaisesRegex(SystemExit, "did not come to its end"):
+            self.sign_in("claude", "plan")
+        self.assertEqual(self.states()["claude"], "paid")  # the key still counts
+        (self.account / "no").unlink()
+        self.sign_in("claude", "plan")
+        self.assertEqual((settings.read_text(), self.states()["claude"]), ('{\n  "model": "opus"\n}', "plan"))
+        self.assertEqual(list(self.account.glob("agent-room-claude-*")), [])
+        self.sign_in("claude", "key")
+        settings.write_text("{}")  # as if the human had pressed Cancel in the middle of it
+        self.sign_in("claude", "plan")
+        self.assertEqual(list(self.account.glob("agent-room-claude-*")), [])
+
+    def test_what_is_no_key_goes_nowhere(self):
+        self.packages()
+        for provider in PROGRAMS:
+            doctor.for_the_app(self.home, "install", provider)
+        for provider, wrong in (("claude", KEY["codex"]), ("claude", "sk-ant-oat01-0123456789012345678901"), ("claude", KEY["claude"] + " x"), ("claude", KEY["claude"] + '"'),
+                                ("claude", "sk-ant-api03-0123"), ("claude", ""), ("codex", KEY["claude"]), ("codex", "hello"), ("codex", "sk-é" + "x" * 30), ("codex", "sk-admin-" + "x" * 30)):
+            os.write(self.app, wrong.encode() + b"\n")
+            with self.subTest(wrong), self.assertRaisesRegex(SystemExit, "This is not an API key"):
+                doctor.for_the_app(self.home, "sign-in", provider, "key")
+        self.assertEqual((self.states(), (self.account / "security").exists()), ({"claude": "out", "codex": "out"}, False))
+        (self.account / "locked").touch()
+        with self.assertRaisesRegex(SystemExit, "could not be put into your Keychain"):
+            self.sign_in("claude", "key")
+        self.assertEqual(self.states()["claude"], "out")
+        settings = place(self.home, "claude")[1] / "settings.json"
+        for text in ("no json", "[]"):
+            settings.write_text(text)
+            with self.subTest(text), self.assertRaisesRegex(SystemExit, "can't read Claude Code's settings"):
+                self.sign_in("claude", "key")
+            self.assertEqual(settings.read_text(), text)
+
+    def test_the_account_is_approved_for_the_human(self):
+        """After Turn On in the app, whose box has named the account that it looked at. So that one it is, whatever was approved before."""
+        self.packages()
+        doctor.for_the_app(self.home, "install", "claude")
+        hub = Hub(self.home, None, live=True)
+        self.addCleanup(lambda: asyncio.run(hub.close()))
+        approved = lambda provider: [tuple(row) for row in hub.db.execute(  # noqa: E731
+            "SELECT p.name, p.binary_path, p.config_dir FROM profiles p JOIN provider_locks l ON l.profile_id=p.id WHERE p.provider=?", (provider,))]
+        for _ in range(2):  # each time that they are turned on
+            doctor.approve(hub, "claude")
+            self.assertEqual((approved("claude"), approved("codex")), ([("personal", "", "")], []))
+        program = str(place(self.home, "claude")[0])
+        hub.add_profile("claude", "own", "/somewhere", program)
+        hub.lock_provider("claude", "own")
+        doctor.approve(hub, "claude")
+        self.assertEqual(approved("claude"), [("personal", "", "")])
+        hub.add_profile("claude", "another", "")  # the same login. An agent belongs to one of them
+        hub.lock_provider("claude", "another")
+        doctor.approve(hub, "claude")
+        self.assertEqual(approved("claude"), [("another", "", "")])
+        hub.lock_provider("claude", "own")
+        with mock.patch.object(hub, "_unconfirmed", lambda provider: ["a"]), self.assertRaisesRegex(HubError, "not been confirmed stopped"):
+            doctor.approve(hub, "claude")
+        self.assertEqual(approved("claude"), [])  # and not the one that the box did not name
+        hub.add_profile("codex", "personal", "", "/usr/local/bin/codex")
+        doctor.approve(hub, "codex")
+        self.assertEqual(approved("codex"), [("personal-real", "", "")])
 
     def test_nothing_but_the_accepted_package_is_installed(self):
         self.packages()
@@ -390,14 +490,12 @@ case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served
         doctor.for_the_app(self.home, "sign-in", "codex", "plan")
         self.assertEqual(self.states()["codex"], "plan")
 
-    def test_an_administrator_gets_none_of_it(self):
+    def test_an_administrator_is_told_what_works_there(self):
         self.packages()
         with mock.patch.object(doctor, "administrator", lambda: True):
-            self.assertIn("standard", json.loads(doctor.for_the_app(self.home, "doctor", "--json"))["refused"].replace("\n", " "))
-            for args in doctor.FOR_THE_APP[1:]:
-                with self.subTest(args), self.assertRaisesRegex(SystemExit, "administers this Mac"):
-                    doctor.for_the_app(self.home, *args)
-        self.assertEqual(list(self.home.iterdir()), [])
+            self.assertIn("work only with\nTurbo", self.ask()[1])
+            doctor.for_the_app(self.home, "install", "claude")
+            self.assertEqual(self.states(), {"claude": "out", "codex": "missing"})
 
 
 real_administrator = doctor.administrator
@@ -441,17 +539,35 @@ class Started(UiCase):
                     await asyncio.wait_for(program.communicate(), 20)
                 self.assertEqual(program.returncode, 0)
 
-    async def test_an_administrator_and_a_wrong_word_get_no_hub(self):
-        for args, administrator, words in ((["--live"], True, "standard account"), (["doctor"], True, "standard account"),
-                                           (["--app", "--live"], True, "standard account"), (["install", "claude"], True, "standard account"),
-                                           (["install", "antigravity"], False, "Usage"), (["sign-in", "codex", "key"], False, "Usage"),
-                                           (["--Live"], False, "Usage"), (["--live", "doctor"], False, "Usage")):
+    async def test_a_wrong_word_gets_no_hub(self):
+        for args in (["install", "antigravity"], ["sign-in", "codex", "paste"], ["--Live"], ["--live", "doctor"], ["--live", "claude"], ["--app", "claude"], ["--app", "--live", "antigravity"]):
             with self.subTest(args):
-                home, program = await self.begin(*args, administrator=administrator)
+                home, program = await self.begin(*args)
                 out, _ = await asyncio.wait_for(program.communicate(), 20)
-                self.assertIn(words, out.decode())
+                self.assertIn("Usage", out.decode())
                 self.assertNotEqual(program.returncode, 0)
                 self.assertFalse(home.exists())
+
+    async def test_the_app_names_the_accounts_and_an_administrator_has_only_turbo(self):
+        for administrator in (True, False):
+            with self.subTest(administrator):
+                home, program = await self.begin("--app", "--live", "claude", "codex", administrator=administrator)
+                try:
+                    said = ""
+                    while not (found := re.search(r"http://127\.0\.0\.1:\d+/ui/\S+", said)):
+                        line = await asyncio.wait_for(program.stdout.readline(), 20)
+                        self.assertTrue(line, said)
+                        said += line.decode()
+                    self.assertEqual("This account administers this Mac" in said, administrator)
+                    page = await (await self.browser.new_context()).new_page()
+                    await page.goto(found[0])
+                    await page.get_by_role("button", name="Accounts", exact=True).first.click()
+                    await expect(page.locator("#profiles .approved:visible")).to_have_count(2)
+                    self.assertEqual(await page.evaluate("state.only_turbo"), administrator)
+                    await expect(page.locator("#connect")).to_be_hidden()  # that is for the app
+                finally:
+                    program.send_signal(signal.SIGINT)
+                    await asyncio.wait_for(program.communicate(), 20)
 
 
 class GoesOn(UiCase):

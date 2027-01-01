@@ -11,6 +11,7 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -23,7 +24,7 @@ import httpx2
 from playwright.async_api import async_playwright, expect
 
 from agent_room.__main__ import path
-from agent_room.doctor import administrator
+from agent_room.hub import DB_NAME
 from agent_room.session import family, processes
 
 from .m3_ui import MINE, UiCase
@@ -353,47 +354,98 @@ class Window(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((said.read_text(), hubs()), ("Agent Room has stopped\n", set()))
         self.assertEqual(await asyncio.to_thread(app.wait, 20), 0)
 
-    async def test_the_menu_sets_the_real_ais_up_and_turns_them_on(self):
-        """The human presses the buttons named in `presses`. In doctor's place is a program that says what it would say, and which notes its own arguments."""
-        said, box, fake = (Path(self.user.parent, name) for name in ("said", "box.js", "fake.py"))
+    async def test_the_real_ais_are_connected_and_turned_on(self):
+        """The human presses what `presses` names, one after the other, in the app's boxes and in its window for a key. In doctor's place is a program that
+        says what it would say, and which notes its own arguments and the key."""
+        said, box, fake, left = (Path(self.user.parent, name) for name in ("said", "box.js", "fake.py", "presses"))
         fake.write_text(f"""import json, pathlib, sys
 here, args = pathlib.Path({str(self.user.parent)!r}), sys.argv[1:]
-with open(here / "said", "a") as said: print("RUNS", *args, file=said)
+key = sys.stdin.readline() if args[-1] == "key" else ""
+with open(here / "said", "a") as said: print("RUNS", *args, key.strip(), file=said)
 if args[0] == "doctor":
     how = lambda ai: (here / ai).read_text() if (here / ai).exists() else "missing"
     print(json.dumps({{ai: {{"name": name, "state": how(ai), "said": "It is " + how(ai) + "."}} for ai, name in (("claude", "Claude Code 2.1.358"), ("codex", "Codex 0.180.0"))}}))
 elif args[1:] == ["codex", "plan"]: sys.stdin.read()  # nobody answers in the browser
+elif key == "wrong\\n": sys.exit("This is not an API key.")
 elif args == ["install", "codex"] and not (here / "tried").exists(): (here / "tried").touch(); sys.exit("Nothing was installed.")
 else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "paid"}}[args[-1] if args[0] == "sign-in" else args[0]])
 """)
-        presses = ["Claude Code…", "Install", "Claude Code…", "With an API Key", "Codex…", "Install", "OK", "Codex…", "Install", "Codex…", "With My ChatGPT Plan", "Cancel",
-                   "Claude Code…", "With My Claude Plan", "Turn On…", "Turn On"]
-        box.write_text(f"""const {{ dialog, Menu }} = require("electron"), child = require("node:child_process"), {{ spawn }} = child, presses = {json.dumps(presses)};
-            const note = (text) => require("node:fs").appendFileSync({json.dumps(str(said))}, text + "\\n");
+        left.write_text(json.dumps(["OK",  # nothing is connected yet
+            "Cancel", "Reload", "Get a Key…", "Save wrong", "Install", "OK", "Save claudes", "Not Now", "Install", "OK", "Install", "Open Browser", "Cancel", "Save openais", "Turn On",
+            "claude-plan", "Continue", "Open Browser", "Turn On"]))  # the first one on the page, when the app is open again
+        box.write_text(f"""const {{ app, dialog, shell, Menu }} = require("electron"), child = require("node:child_process"), {{ spawn }} = child, fs = require("node:fs");
+            const presses = JSON.parse(fs.readFileSync({json.dumps(str(left))})), note = (text) => fs.appendFileSync({json.dumps(str(said))}, text + "\\n");
+            const next = () => {{ const one = presses.shift(); fs.writeFileSync("{left}.new", JSON.stringify(presses)); fs.renameSync("{left}.new", "{left}"); return one; }};
             child.spawn = (program, args, more) => args[3] === "--app" ? (note("HUB " + args.slice(2).join(" ")), spawn(program, args, more)) : spawn(program, ["-I", {json.dumps(str(fake))}, ...args.slice(3)], more);
+            shell.openExternal = (address) => note("OPENS " + address);
             dialog.showErrorBox = (title, text) => note(title + ": " + text);
-            dialog.showMessageBox = (win, {{ message, buttons, signal }}) => new Promise((done) => {{
-              note(message + " | " + buttons.join(" | "));
+            dialog.showMessageBox = (win, {{ message, detail, buttons, signal }}) => new Promise((done) => {{
+              note(message + " | " + buttons.join(" | ") + (message === "Turn on the real AIs?" ? " | " + detail.split("\\n\\n")[0].replace("\\n", " ") : ""));
               if (signal && !(message.startsWith("Waiting") && presses[0] === "Cancel")) return signal.addEventListener("abort", () => done({{ response: 0 }}));
-              setTimeout(() => done({{ response: buttons.indexOf(presses.shift()) }}), 200); }});
-            process.on("SIGUSR2", () => Menu.getApplicationMenu().items[2].submenu.items[0].click());""")
-        self.addCleanup(subprocess.run, ["pkill", "-f", "--", f"--user-data-dir={self.user}"])  # the one that it opens again
+              setTimeout(() => done({{ response: buttons.indexOf(next()) }}), 200); }});
+            app.on("browser-window-created", (event, win) => win.webContents.on("did-finish-load", async () => {{
+              if (win.webContents.getURL().includes("/ui/") && presses[0] === "claude-plan") return win.webContents.executeJavaScript(`open("agent-room:${{next()}}")`, true);
+              if (!win.webContents.getURL().endsWith("/key.html") || win.again) return;
+              for (let get = true; get;) {{
+                await new Promise((done) => setTimeout(done, 300));
+                const [button, ...typed] = next().split(/ (?=\\w+$)/);
+                if (button === "Reload") {{ win.again = true; note("KEY again"); return win.webContents.reload(); }}
+                get = button === "Get a Key…";
+                note("KEY " + await win.webContents.executeJavaScript(`{{ document.forms[0].key.value = ${{JSON.stringify(typed.join())}};
+                  const pressed = [...document.querySelectorAll("button")].find((el) => el.textContent === ${{JSON.stringify(button)}}); setTimeout(() => pressed.click(), 50);
+                  document.querySelector("label").textContent + " | " + pressed.textContent }}`));
+              }}
+            }}));
+            const menu = ["Connect Claude API key…", "Connect ChatGPT subscription…"];
+            process.on("SIGUSR2", () => {{ const label = menu.shift(); Menu.getApplicationMenu().items[2].submenu.items.find((item) => item.label === label).click(); }});""")
+        async def ended():  # the one that it opens again. It waits for its hub
+            asked = "-f", "--", f"--user-data-dir={self.user}"
+            subprocess.run(["pkill", *asked])
+            await until(lambda: subprocess.run(["pgrep", *asked], stdout=subprocess.DEVNULL).returncode, 30)
+        self.addAsyncCleanup(ended)
         app, page = await self.begin("-r", str(box))
+        after = lambda n: until(lambda: len(json.loads(left.read_text())) == n, 20)  # noqa: E731
+        await expect(page.locator("#real")).to_have_text("Connect a real AI")
+        await page.locator("#real").click()
+        accounts = page.get_by_role("dialog", name="Accounts")
+        await accounts.get_by_role("button", name="Turn on the real AIs").click()
+        await after(19)
+        await asyncio.sleep(1)
+        for n in (18, 17, 13):  # cancelled, loaded again from the menu, which has to end it too, and then a wrong key
+            await accounts.get_by_role("button", name="Claude API key").click()
+            await after(n)
+            await asyncio.sleep(1)
+        app.send_signal(signal.SIGUSR2)  # the same from the menu
+        await after(11)
+        await asyncio.sleep(1)
+        app.send_signal(signal.SIGUSR2)
+        await after(9)
+        await asyncio.sleep(1)
+        await accounts.get_by_role("button", name="ChatGPT subscription").click()
+        await after(6)
+        await asyncio.sleep(1)
         now = processes()
         hub = {n for n, p in now.items() if p.parent == app.pid and p.name.startswith("python")}
-        app.send_signal(signal.SIGUSR2)
+        await accounts.get_by_role("button", name="OpenAI API key").click()
         self.assertEqual(await asyncio.to_thread(app.wait, 40), 0)
         self.assertEqual(hub & processes().keys(), set())
-        await until(lambda: "administers this Mac" in said.read_text() or "HUB agent_room --app --live\n" in said.read_text(), 20)
+        live = "HUB agent_room --app --live claude codex"
+        await until(lambda: said.read_text().count(live) == 2, 60)
         lines = said.read_text().splitlines()
-        self.assertEqual([line for line in lines if line.startswith(("RUNS", "HUB")) and "doctor" not in line], [
-            "HUB agent_room --app", "RUNS install claude", "RUNS sign-in claude key", "RUNS install codex", "RUNS install codex", "RUNS sign-in codex plan",
-            "RUNS sign-in claude plan", "HUB agent_room --app --live"])
-        self.assertIn("Set up Claude Code or Codex | Claude Code… | Codex… | Close", lines)  # nothing to turn on yet
-        self.assertIn("Claude Code and Codex | Turn On… | Claude Code… | Codex… | Close", lines)
-        self.assertIn("Sign in to Codex 0.180.0 | With My ChatGPT Plan | Cancel", lines)
-        if administrator():  # as on GitHub's computers. The app does not decide that
-            await until(lambda: "Agent Room has stopped: This account administers this Mac" in said.read_text(), 20)
+        self.assertEqual([line for line in lines if line.startswith(("RUNS", "HUB", "OPENS", "KEY")) and "doctor" not in line], [
+            "HUB agent_room --app", "KEY Paste your Claude API key | Cancel", "KEY again", "KEY Paste your Claude API key | Get a Key…", "OPENS https://platform.claude.com/settings/keys",
+            "KEY Paste your Claude API key | Save", "RUNS install claude ", "RUNS sign-in claude key wrong", "KEY Paste your Claude API key | Save", "RUNS sign-in claude key claudes",
+            "RUNS install codex ", "RUNS install codex ", "RUNS sign-in codex plan ", "KEY Paste your OpenAI API key | Save", "RUNS sign-in codex key openais", live,
+            "HUB agent_room --app", "RUNS sign-in claude plan ", live])
+        turn = "Turn on the real AIs? | Turn On | Not Now | Claude Code 2.1.358: "
+        self.assertEqual([line for line in lines if line.startswith(turn)], [f"{turn}{what}" for what in (
+            "an API account. Every call costs money.", "an API account. Every call costs money. Codex 0.180.0: an API account. Every call costs money.",
+            "your subscription. It has its limits. Codex 0.180.0: an API account. Every call costs money.")])
+        self.assertIn("Connect your Claude subscription? | Continue | Cancel", lines)
+        approved = lambda: sorted(sqlite3.connect(self.home / DB_NAME).execute(  # noqa: E731
+            "SELECT p.provider, p.name FROM provider_locks l JOIN profiles p ON p.id=l.profile_id WHERE p.provider!='antigravity'"))
+        await until(lambda: approved() == [("claude", "personal"), ("codex", "personal")], 20)
+        self.assertEqual(json.loads(left.read_text()), [])
 
     async def test_a_folder_is_chosen_for_a_new_room(self):
         box = Path(self.user.parent, "box.js")
