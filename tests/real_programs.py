@@ -774,7 +774,7 @@ async def c5(w):
     return " | ".join(re.sub("(usage limit[.]).*", r"\1", text) for text in w.said())
 
 
-@row("described: 4, briefed: claude codex", C6a="described: 4, briefed: nobody", C6e="described: 0, briefed: claude codex")
+@row("described: 6, briefed: claude codex", C6a="described: 6, briefed: nobody", C6e="described: 0, briefed: claude codex")
 async def c6(w):
     """The room's tools that Claude's model gets with a description, and whose model gets the hub's briefing."""
     briefed = []
