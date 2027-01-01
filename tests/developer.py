@@ -577,6 +577,16 @@ class Page(Repository, UiCase):
         await self.page.locator("#tree button", has_text=name).click()
         await expect(self.page.locator(".editor:not([hidden]) .cm-content")).to_be_focused()
 
+    async def scroll(self, wanted):
+        """Far down in the file, to a line that has this text. The editor may miss a scroll that comes before it has been drawn once."""
+        line = self.page.locator(".editor:not([hidden]) .cm-line", has_text=wanted)
+        for n in range(50):
+            await self.page.locator(".editor:not([hidden]) .cm-scroller").evaluate("(el, top) => { el.scrollTop = top; }", 8000 + n % 2)
+            await asyncio.sleep(0.1)
+            if await line.count():
+                return line
+        self.fail(f"{wanted!r} is not drawn")
+
     async def text(self, wanted):
         await expect(self.page.locator(".editor:not([hidden]) .cm-content")).to_have_text(wanted)
 
@@ -664,8 +674,7 @@ class Page(Repository, UiCase):
             return [...editor.querySelectorAll(".cm-line")].filter((el) => el.getBoundingClientRect().bottom > top + 1 && el.textContent)[0].textContent; }"""
         self.disk.write_text("\n".join(lines))
         await self.file()
-        await page.locator(".editor .cm-scroller").evaluate("(el) => { el.scrollTop = 8000; }")
-        await page.locator(".editor .cm-line", has_text="const line411 ").click()
+        await (await self.scroll("const line411 ")).click()
         first = await page.evaluate(in_view)
         self.assertRegex(first, "line40")
         for n, change in enumerate((lambda now: [*now, "the end"], lambda now: ["a header"] * 40 + now, lambda now: ["new" if "line3 " in line or "line612 " in line else line for line in now])):
@@ -693,8 +702,7 @@ class Page(Repository, UiCase):
         await page.set_viewport_size({"width": 1000, "height": 800})
         await page.locator("#views").get_by_text("Code").click()
         await self.file()
-        await page.locator(".cm-scroller").evaluate("(el) => { el.scrollTop = 8000; }")
-        await expect(page.locator(".cm-line", has_text="const line410 ")).to_be_in_viewport()
+        await expect(await self.scroll("const line410 ")).to_be_in_viewport()
         await page.locator("#views").get_by_text("Chat").click()
         self.disk.write_text("\n".join(["a header"] * 40 + lines))
         async with page.expect_response(lambda answer: "read_file" in answer.url):
