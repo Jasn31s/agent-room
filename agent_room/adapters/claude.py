@@ -96,6 +96,7 @@ class ClaudeAdapter:
         self.child = None
         self.asked, self.sent, self.tool_uses, self.tasks = {}, {}, {}, set()
         self.noted = asyncio.Event()  # the hub has the id of the conversation
+        self.waits = False  # the human knows that this turn waits for an answer of the model
 
     def expected_config(self, mode):
         return {"version": VERSION, "permissionMode": REPORTED[PERMISSION_MODE[mode]], "gate": "connected"}
@@ -222,8 +223,13 @@ class ClaudeAdapter:
             has = message.get("tools")
             if "box" in self.choice and not (isinstance(has, list) and all(isinstance(name, str) and name.startswith("mcp__room__") for name in has)):
                 await self.emit({"type": "violation", "detail": "the CLI has tools that would work outside the sandbox"})
+            self.waits = False
             await self.emit({"type": "state", "state": "running"})  # also a turn for a message that had to wait
             await self._note(message)
+        elif kind == "system" and message.get("subtype") == "api_retry" and not self.waits:  # it tries ten times, for minutes, and would say nothing
+            self.waits = True
+            why = {401: "Anthropic does not accept its login or API key. Connect it again under Accounts", 429: "Anthropic says that this account has reached a limit"}
+            await self.emit({"type": "text", "text": f"({why.get(message.get('error_status'), 'Anthropic does not answer')}. Claude Code tries again by itself.)"})
         elif kind == "system" and message.get("subtype") == "session_state_changed":
             if message.get("state") == "idle":
                 await self.emit({"type": "state", "state": "idle"})

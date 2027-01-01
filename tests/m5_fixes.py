@@ -1171,6 +1171,19 @@ class Fixes(M2Case):
                 await self.ends(agent_id)
                 self.assertEqual([by.split(":")[0] for _, _, by in self.requests(agent_id)], ["human", "rule", "human", "rule", *["human"] * 3])
 
+    async def test_claude_does_not_wait_in_silence(self):
+        """It tries a refused key again for minutes. The human reads that once in each turn."""
+        retry = lambda status: {"send": {"type": "system", "subtype": "api_retry", "attempt": 3, "max_retries": 10, "error_status": status, "session_id": "$session"}}
+        first, *rest = turn("claude")
+        for status, why in ((401, "Anthropic does not accept its login or API key. Connect it again under Accounts"),
+                            (429, "Anthropic says that this account has reached a limit"), (None, "Anthropic does not answer")):
+            agent_id = self.chat("claude")
+            for n in range(1, 3):
+                with self.subTest(status=status, turn=n):
+                    await self.begins(agent_id, first, retry(status), retry(status), *rest)
+                    await self.goes(agent_id)
+                    self.assertEqual([text for text in self.said(agent_id) if text.startswith("(")], [f"({why}. Claude Code tries again by itself.)"] * n)
+
     async def test_c5_codex_does_not_fail_in_silence(self):
         message = lambda n, text, delivery: {"send": {"method": "item/completed", "params": {
             "threadId": "thr_demo", "turnId": f"turn_{n}", "item": {"type": "agentMessage", "id": text, "text": text, "delivery": delivery}}}}

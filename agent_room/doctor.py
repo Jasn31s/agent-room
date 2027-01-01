@@ -39,7 +39,10 @@ FOR_THE_APP = [["doctor", "--json"], ["install", "claude"], ["install", "codex"]
                ["sign-in", "claude", "plan"], ["sign-in", "claude", "key"], ["sign-in", "codex", "plan"], ["sign-in", "codex", "key"]]
 PLAN = re.compile(rb'"authMethod":\s*"claude\.ai"|Logged in using ChatGPT')
 KEYRING = 'cli_auth_credentials_store = "keyring"'  # else Codex keeps its login in a plain file, which Claude could read
-KEYS = {"claude": re.compile(r"sk-ant-api[\w-]{20,500}", re.ASCII), "codex": re.compile(r"sk-(?!ant-|admin-|or-)[\w-]{20,500}", re.ASCII)}  # not the ones for administrators, or of a plan
+KEYS = {"claude": re.compile(r"sk-ant-(?!admin|oat|ort|sid)[\w-]{20,500}", re.ASCII), "codex": re.compile(r"sk-(?!ant-|admin-|or-)[\w-]{20,500}", re.ASCII)}  # not the ones for administrators, or of a plan
+# Where each maker says for nothing whether it knows a key, and how it wants to be told it.
+MAKERS = {"claude": ("Anthropic", "https://api.anthropic.com/v1/models", ("x-api-key: {}", "anthropic-version: 2023-06-01")),
+          "codex": ("OpenAI", "https://api.openai.com/v1/models", ("Authorization: Bearer {}",))}
 SECURITY = "/usr/bin/security"  # macOS's own program for the Keychain
 TIMEOUT = 60  # seconds: with some logins Claude took 33 for its first answer
 
@@ -169,6 +172,8 @@ def sign_in(home, provider, how):
     program = real(provider, program)
     folder.mkdir(parents=True, exist_ok=True)
     key = _typed(provider) if how == "key" else None
+    if key:
+        _known(provider, key)
     if provider == "codex":
         settings = folder / "config.toml"
         if not settings.exists():
@@ -191,8 +196,21 @@ def _typed(provider):
     while not key.endswith(b"\n") and len(key) < 4096 and (more := os.read(0, 4096)):
         key += more
     if not KEYS[provider].fullmatch(key := key.decode(errors="replace").strip()):
-        raise SystemExit({"claude": "This is not an API key for Claude. It begins with sk-ant-api.", "codex": "This is not an API key of OpenAI's. It begins with sk-."}[provider])
+        raise SystemExit({"claude": "This is not an API key for Claude. It begins with sk-ant-, but not with sk-ant-admin or sk-ant-oat.",
+                          "codex": "This is not an API key of OpenAI's. It begins with sk-, but not with sk-admin-."}[provider])
     return key
+
+
+def _known(provider, key):
+    """Ask its maker about the key: with a wrong one Claude Code would try again for minutes before it says so. Only a clear no counts. Without a network,
+    or with a key that may not ask this, the first message shows whether it works."""
+    maker, address, headers = MAKERS[provider]
+    _, said = _ask_for_the_app(["curl", "-s", "--proto", "=https", "--max-time", "20", "-w", "%{http_code}", "-K", "-", address],
+                               reads="".join(f'header = "{header.format(key)}"\n' for header in headers))
+    if b"anthropic-workspace-id" in said:
+        raise SystemExit("This key is for your whole organization, and Claude Code needs one for a single workspace. Make a new key, and choose a workspace under Scope.")
+    if said.endswith(b"401"):
+        raise SystemExit(f"{maker} does not accept this key. It may have expired, or a part of it is missing. Copy all of it, or make a new one.")
 
 
 def _claude_key(folder, key):

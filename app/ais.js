@@ -6,7 +6,7 @@ const { spawn } = require("node:child_process");
 const path = require("node:path");
 
 const AIS = {
-  claude: { name: "Claude Code", plan: "Claude subscription", key: "Claude API key", keys: "https://platform.claude.com/settings/keys" },
+  claude: { name: "Claude Code", plan: "Claude subscription", key: "Claude API key", keys: "https://platform.claude.com/keys/api-keys" },
   codex: { name: "Codex", plan: "ChatGPT subscription", key: "OpenAI API key", keys: "https://platform.openai.com/api-keys" },
 };
 

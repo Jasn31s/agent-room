@@ -433,7 +433,7 @@ else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "pa
         await until(lambda: said.read_text().count(live) == 2, 60)
         lines = said.read_text().splitlines()
         self.assertEqual([line for line in lines if line.startswith(("RUNS", "HUB", "OPENS", "KEY")) and "doctor" not in line], [
-            "HUB agent_room --app", "KEY Paste your Claude API key | Cancel", "KEY again", "KEY Paste your Claude API key | Get a Key…", "OPENS https://platform.claude.com/settings/keys",
+            "HUB agent_room --app", "KEY Paste your Claude API key | Cancel", "KEY again", "KEY Paste your Claude API key | Get a Key…", "OPENS https://platform.claude.com/keys/api-keys",
             "KEY Paste your Claude API key | Save", "RUNS install claude ", "RUNS sign-in claude key wrong", "KEY Paste your Claude API key | Save", "RUNS sign-in claude key claudes",
             "RUNS install codex ", "RUNS install codex ", "RUNS sign-in codex plan ", "KEY Paste your OpenAI API key | Save", "RUNS sign-in codex key openais", live,
             "HUB agent_room --app", "RUNS sign-in claude plan ", live])

@@ -163,7 +163,7 @@ case "$1" in
   delete-generic-password) rm "$HOME/$5" ;;
 esac
 """
-KEY = {"claude": "sk-ant-api03-canary-made_up-0123456789", "codex": "sk-proj-canary-made_up-0123456789"}
+KEY = {"claude": "sk-ant-usr-canary-made_up-0123456789", "codex": "sk-proj-canary-made_up-0123456789"}
 
 
 class Doctor(unittest.TestCase):
@@ -286,8 +286,9 @@ class Doctor(unittest.TestCase):
         bin_.mkdir()
         (bin_ / "curl").write_text(f"""#!/bin/sh
 [ -e {self.account}/slow ] && {{ echo $$ > {self.account}/pid; sleep 60; }}
-while [ $# -gt 1 ]; do [ "$1" = -o ] && into=$2; [ "$1 $2" = "--proto =https" ] && safe=yes; shift; done
+while [ $# -gt 1 ]; do [ "$1" = -o ] && into=$2; [ "$1 $2" = "--proto =https" ] && safe=yes; [ "$1 $2" = "-K -" ] && cat > {self.account}/told; shift; done
 [ "$safe" ] && [ -z "$OFFLINE" ] || exit 6
+case "$1" in *api.*/v1/models) echo "$1" >> {self.account}/asked; cat {self.account}/answer 2> /dev/null || printf '{{"data": []}}200'; exit ;; esac
 case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served}/codex.tgz ;; esac > "$into"\n""")
         (bin_ / "curl").chmod(0o755)
         (bin_ / "security").write_text(SECURITY)
@@ -382,12 +383,25 @@ case "$1" in https://*claude*) cat {served}/claude.tgz ;; https://*) cat {served
         self.packages()
         for provider in PROGRAMS:
             doctor.for_the_app(self.home, "install", provider)
-        for provider, wrong in (("claude", KEY["codex"]), ("claude", "sk-ant-oat01-0123456789012345678901"), ("claude", KEY["claude"] + " x"), ("claude", KEY["claude"] + '"'),
+        for provider, wrong in (("claude", KEY["codex"]), ("claude", "sk-ant-oat01-0123456789012345678901"), ("claude", "sk-ant-admin01-0123456789012345678901"), ("claude", KEY["claude"] + " x"), ("claude", KEY["claude"] + '"'),
                                 ("claude", "sk-ant-api03-0123"), ("claude", ""), ("codex", KEY["claude"]), ("codex", "hello"), ("codex", "sk-é" + "x" * 30), ("codex", "sk-admin-" + "x" * 30)):
             os.write(self.app, wrong.encode() + b"\n")
             with self.subTest(wrong), self.assertRaisesRegex(SystemExit, "This is not an API key"):
                 doctor.for_the_app(self.home, "sign-in", provider, "key")
+        self.assertFalse((self.account / "asked").exists())
+        for answer, no in (('{"error": {"message": "sk-proj-***6789"}}401', "does not accept this key"), ('{"error": "must include the anthropic-workspace-id header"}400', "a single workspace")):
+            (self.account / "answer").write_text(answer)
+            for provider in PROGRAMS:
+                with self.subTest(answer), self.assertRaisesRegex(SystemExit, no) as said:
+                    self.sign_in(provider, "key")
+                self.assertNotIn("6789", str(said.exception))
+                self.assertIn(KEY[provider], (self.account / "told").read_text())
+        self.assertEqual((self.account / "asked").read_text().split(), ["https://api.anthropic.com/v1/models", "https://api.openai.com/v1/models"] * 2)
         self.assertEqual((self.states(), (self.account / "security").exists()), ({"claude": "out", "codex": "out"}, False))
+        for answer in ('{"error": "missing scopes"}403', "000"):  # no clear no
+            (self.account / "answer").write_text(answer)
+            self.sign_in("codex", "key")
+        self.assertEqual(self.states()["codex"], "paid")
         (self.account / "locked").touch()
         with self.assertRaisesRegex(SystemExit, "could not be put into your Keychain"):
             self.sign_in("claude", "key")

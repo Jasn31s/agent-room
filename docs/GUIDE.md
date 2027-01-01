@@ -119,6 +119,7 @@ In the Mac app, press **Connect a real AI** at the bottom left. Under Accounts, 
 - **Subscription:** your browser opens Anthropic's or OpenAI's own page, and you sign in there. Agent Room does not see your password. Agents then use up the
   limits of your plan.
 - **API key:** you paste it into a small window of the app. It is kept in your Mac's Keychain, and the page with the agents never gets it. Every call costs money.
+  A Claude key has to be for one workspace, not for the whole organization. Agent Room asks Anthropic or OpenAI at once whether the key is good.
 
 The first time, Agent Room installs the program from npm, about 150 MB, and checks that it is exactly the version it knows. One choice takes the other's place,
 so you can change between them.

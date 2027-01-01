@@ -135,7 +135,10 @@ def sandbox():
         assert done.stdout.startswith("holds: None\n") and "A  a\n" in done.stdout and "read it: 1" in done.stdout and "SECRET" not in done.stdout
 
 
-KEYS = {"claude": "sk-ant-api03-made_up-0123456789", "codex": "sk-proj-made_up-0123456789"}
+KEYS = {"claude": "sk-ant-usr-made_up-" + "0123456789" * 9, "codex": "sk-proj-made_up-" + "0123456789" * 14}  # as long as real ones
+
+
+UNASKED = "import sys; from agent_room import __main__ as main, doctor; doctor._known = lambda *_: None; doctor.for_the_app(main.home(), *sys.argv[1:])"
 
 
 def keys():
@@ -163,18 +166,19 @@ def keys():
         threading.Thread(target=maker.serve_forever, daemon=True).start()
         env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(Path.home()), "AGENT_ROOM_HOME": f"{folder}/hub"}
 
-        def agent_room(*args, key=""):
+        def agent_room(*args, key="", run=("-m", "agent_room"), no=""):
             read, write = os.pipe()  # its end would be the end of the app
             os.write(write, f"{key}\n".encode())
-            done = subprocess.run([PYTHON, "-I", "-m", "agent_room", *args], stdin=read, capture_output=True, text=True, timeout=300, env=env)
+            done = subprocess.run([PYTHON, "-I", *run, *args], stdin=read, capture_output=True, text=True, timeout=300, env=env)
             os.close(read), os.close(write)
             print(*args, done.stdout, done.stderr)
-            assert not done.returncode
+            assert no in done.stderr if no else not done.returncode
             return done.stdout
 
         for ai, key in KEYS.items():
             agent_room("install", ai)
-            agent_room("sign-in", ai, "key", key=key)
+            agent_room("sign-in", ai, "key", key=key, no="does not accept this key")  # says its maker itself
+            agent_room("sign-in", ai, "key", key=key, run=("-c", UNASKED))
         assert {ai: found["state"] for ai, found in json.loads(agent_room("doctor", "--json")).items()} == dict.fromkeys(KEYS, "paid")
         home = Path(folder) / "hub" / "profiles"
         assert not [path for path in home.rglob("*") if path.is_file() and any(key.encode() in path.read_bytes() for key in KEYS.values())]

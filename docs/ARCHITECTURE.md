@@ -640,7 +640,7 @@ provider; for Antigravity the hub also refuses a second stored profile.
   the vendor's program opens the vendor's page in the browser, and what comes back goes to that program alone. Nothing here embeds an OAuth page,
   or reads a token file or Keychain item of a login.
 - **An API key** the human can paste into a window of the Mac app. It goes from there to `doctor.py` over a pipe, never onto a command line, into a file or into the hub's page,
-  and then into the Keychain: for Codex by `codex login --with-api-key`; for Claude as an item of Agent Room's, which the `apiKeyHelper` in that profile's settings
+  to its maker, which is asked for its list of models and so says whether the key is good, and then into the Keychain: for Codex by `codex login --with-api-key`; for Claude as an item of Agent Room's, which the `apiKeyHelper` in that profile's settings
   reads with macOS's own `security`. Claude Code puts that before a login, so a new login with a plan takes both away. What runs with the human's rights and
   outside a sandbox can read the item, as it can Claude Code's own login. A command in `workspace` runs unasked in Claude Code's own sandbox, which leaves the Keychain open: so the
   hub closes `~/Library/Keychains` there, as a credential, which no `allowRead` of the human's own lifts. Codex's sandbox is tried with it on GitHub's Macs too (`tests.mac_app_packed`).
