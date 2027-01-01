@@ -328,6 +328,8 @@ class Window(unittest.IsolatedAsyncioTestCase):
         for n, (where, wanted) in enumerate(((".cm-content", all_four), (".xterm-screen", all_four), ("#text", all_four), ("#tree button >> nth=0", None), ("#here", "copy")), 2):
             if wanted == "copy":
                 await page.evaluate("getSelection().selectAllChildren(document.querySelector('#here'))")
+            if where == "#text" and await page.locator("#views").is_visible():  # a small screen has room for the chat or the code
+                await page.locator("#views").get_by_text("Chat").click()
             await page.locator(where).click(button="right")
             if wanted:
                 await until(lambda n=n: len(said.read_text().splitlines()) == n - (where == "#here"))
