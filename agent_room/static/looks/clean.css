@@ -68,6 +68,8 @@ header { padding: 14px 24px 8px; }
 .strip { padding: 16px; }
 .strip-head > .waited { color: var(--wait); }
 .choice button, .choice select { height: 34px; }
+.choice > label { flex: 1 1 230px; max-width: max-content; white-space: nowrap; }
+.choice .select { min-width: 0; } .choice select { width: 100%; }
 .choice .deny { border: 0; background: #301213; color: var(--bad); }
 .choice .deny:hover:enabled { background: #431a1b; }
 
@@ -90,8 +92,13 @@ header { padding: 14px 24px 8px; }
 :is(#send, #halt) { grid-column: 5; width: 32px; height: 32px; border-radius: 99px; }
 #halt { background: var(--sel); color: var(--ink); }
 #halt .icon { width: 16px; height: 16px; }
-#to-label { grid-area: 2 / 2; margin: 0; line-height: 32px; } #to { grid-area: 2 / 3; }
+#to-label { grid-area: 2 / 2; align-self: start; margin: 0; line-height: 32px; } #to { grid-area: 2 / 3; }
 #pill { grid-column: 4; align-self: end; max-width: 240px; }
+@media (max-width: 640px) {  /* whom it is for has a line to itself */
+  .box { grid-row-end: 4; }
+  #to-label { grid-area: 2 / 1; padding-left: 6px; } #to { grid-area: 2 / 2 / auto / -1; }
+  .box > button, #pill { grid-row: 3; }
+}
 .chip { padding-left: 8px; border-color: transparent; }
 .chip:has(:checked) { background: #292929; }
 .chip .face { --size: 16px; }
@@ -105,6 +112,7 @@ header { padding: 14px 24px 8px; }
 #hello { font-size: 22px; line-height: 28px; font-weight: 600; } #hello-more { font-size: 14px; }
 
 dialog h2 { font-size: 16px; }
+#pull-words textarea { font-size: 14px; }
 .pair label { font-size: 13px; line-height: 18px; color: var(--dim); }
 .tick { font-size: 13px; color: var(--ink); }
 .dialog-face .face { --size: 36px; }

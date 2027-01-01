@@ -60,8 +60,6 @@ header { min-height: 40px; padding: 8px 16px; border-bottom: 1px solid var(--lin
 .strip-head h3 { font-size: 14px; }
 .strip-head > .waited { color: var(--wait); font: 12px/20px var(--mono); }
 .strip .input dd.main { font: 500 13px/20px var(--mono); }
-.choice { justify-content: flex-end; }  /* where there is no room for one row, Allow stays beside Deny */
-.choice > :is(label, .plain) { margin-right: auto; }
 .choice button, .choice select { height: 34px; }
 #tail { border-color: transparent; }
 #hard { --dot: #0000 3px; background:

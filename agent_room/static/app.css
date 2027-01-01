@@ -50,6 +50,7 @@ input:not([type=radio], [type=checkbox]), select { width: 100%; height: 40px; pa
 
 #offline { position: fixed; inset: 12px 16px auto; z-index: 1; width: fit-content; max-width: 720px; margin: 0 auto; padding: 10px 16px; border-radius: var(--r-panel); background: var(--bad); color: var(--onbtn); font-weight: 500; }
 #live { position: relative; display: flex; flex-wrap: wrap; height: 100vh; overflow-y: auto; }
+@media (min-width: 832px) { #live { flex-wrap: nowrap; } }  /* also when a scroll bar takes some of it */
 #live:disabled > :is(aside, main) { opacity: .55; }
 
 /* the panes of the Developer look: no other one shows them */
@@ -108,11 +109,13 @@ header { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 2
 #path { flex: 1; min-width: 0; font-size: 13px; color: var(--faint); }
 /* what each agent has changed, and the way to GitHub: one line, which scrolls sideways */
 #work { flex: none; padding: 6px 24px 4px; }
-#outgoing { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
-#outgoing li { flex: none; display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 4px 0 14px; border: 1px solid var(--line); border-radius: var(--r-button); background: var(--up); font-size: 13px; }
-#outgoing button { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; font-size: 13px; }
+#outgoing { display: flex; align-items: flex-start; gap: 8px; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--line2) transparent; }
+#outgoing li { flex: none; display: flex; align-items: center; gap: 10px; min-height: 40px; max-width: min(520px, 100%); padding: 0 4px 0 14px; border: 1px solid var(--line); border-radius: var(--r-button); background: var(--up); font-size: 13px; }
+#outgoing button { flex: none; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; font-size: 13px; }
 #outgoing li:has(button[hidden]) { padding-right: 14px; }
 #outgoing a { color: currentColor; }
+#outgoing .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#outgoing .lines { flex: 0 999 auto; padding: 8px 0; line-height: 18px; }
 .lines { flex: none; font-variant-numeric: tabular-nums; }
 .plus { color: var(--ok); }
 .minus { color: var(--bad); }
@@ -227,7 +230,8 @@ main:has(#spacer:not([hidden])) #start { flex: 1 999 auto; }
 .strip .error:not(:empty) { margin-top: 10px; }
 .strip[data-outcome] .error { display: none; }
 .strip-foot { position: relative; margin-top: 14px; }
-.choice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.choice { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }  /* where there is no room for one row, Allow stays beside Deny */
+.choice > :is(label, .plain) { margin-right: auto; }
 .choice label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); }
 .choice select { width: auto; max-width: 260px; height: 36px; border-radius: var(--r-field); background: var(--up); font-size: 13px; text-overflow: ellipsis; }
 .choice .plain { padding: 0 10px; font-size: 13px; }
@@ -423,8 +427,11 @@ dialog form > .tick { flex-direction: row; align-items: center; margin-top: -8px
 #pull details ul { max-height: 190px; overflow-y: auto; margin-top: 4px; }
 #pull details li { display: flex; gap: 12px; padding: 3px 0; font-size: 13px; line-height: 18px; }
 #pull details li > span:first-child { flex: 1; min-width: 0; }
+#pull #pull-commits li { flex-direction: column; gap: 0; }
 #pull-commits span { white-space: pre-wrap; }
-#pull .by { flex: none; max-width: 45%; color: var(--dim); }
+#pull .by { color: var(--dim); }
+#pull-both { max-height: 190px; overflow-y: auto; }
+#sign-in, #code-is { display: flex; flex-direction: column; gap: 18px; }
 #record { max-width: 540px; }
 #rules li, #decisions li { border-top: 1px solid var(--line); font-size: 12.5px; line-height: 18px; color: var(--dim); }
 #rules li { display: flex; align-items: center; gap: 12px; padding: 8px 0; }

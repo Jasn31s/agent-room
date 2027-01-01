@@ -1530,6 +1530,15 @@ class Redesign(UiCase):
             await touch("touchEnd")
             await self.seen(self.card(rid), "Allowed by you")
 
+    async def test_r3_allow_is_never_far_from_deny(self):
+        _, rid, card = await self.request(await self.launch("c", "codex"), command="make")
+        for width in (420, 560, 700, 832, 864, 920, 1280):
+            with self.subTest(width=width):
+                await self.page.set_viewport_size({"width": width, "height": 800})
+                await asyncio.sleep(0.3)
+                deny, allow = [await card.get_by_role("button", name=name).bounding_box() for name in ("Deny", "Allow")]
+                self.assertGreaterEqual(allow["x"] + allow["width"] + 1, deny["x"] + deny["width"])  # at its right, or under it at the same edge
+
     async def test_r3_what_the_window_does_not_show_cannot_be_answered(self):
         agent_id = await self.launch("c", "codex")
         with self.subTest("a narrow window, where the whole page scrolls"):

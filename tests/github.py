@@ -712,6 +712,7 @@ class Page(Account, m4_ui.Code):
     async def test_why_its_work_cannot_be_counted_stands_in_its_place(self):
         await self.does("git init -q app; echo x > app/x")
         await expect(self.card).to_contain_text("the agent made a repository inside its folder: ask it to delete the .git in there")
+        self.assertLessEqual((await self.card.bounding_box())["width"], 520)
         self.sh("rm -rf app; echo one > c.txt", self.tree)
         await self.card.get_by_role("button").click()  # which looks again
         await self.press(self.dialog, "Close")
