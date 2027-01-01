@@ -424,6 +424,8 @@ dialog form > .tick { flex-direction: row; align-items: center; margin-top: -8px
 #pull details ul { max-height: 190px; overflow-y: auto; margin-top: 4px; }
 #pull details li { display: flex; gap: 12px; padding: 3px 0; font-size: 13px; line-height: 18px; }
 #pull details li > span:first-child { flex: 1; min-width: 0; }
+#pull-commits span { white-space: pre-wrap; }
+#pull .by { flex: none; max-width: 45%; color: var(--dim); }
 #record { max-width: 540px; }
 #rules li, #decisions li { border-top: 1px solid var(--line); font-size: 12.5px; line-height: 18px; color: var(--dim); }
 #rules li { display: flex; align-items: center; gap: 12px; padding: 8px 0; }

@@ -312,10 +312,12 @@
       <div id="pull-words"><label>Title <input name="title" required maxlength="250" autocomplete="off"></label>
         <label>Description (optional) <textarea name="text" rows="3"></textarea></label></div>
       <p id="pull-moved" hidden>The branch that it had on GitHub has changes that are not in its work here. So this goes to a new branch, and nothing is overwritten.</p>
+      <p id="pull-yours" hidden></p>
       <p id="pull-open" hidden>It has not committed all of its work yet, and that stays here. Ask it to commit if you want it in there too.</p>
       <details open><summary><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg><span id="pull-count"></span></summary><ul id="pull-files"></ul></details>
       <details open id="pull-gone"><summary><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg><span></span></summary><ul></ul></details>
-      <details><summary><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg><span id="pull-commits-count"></span></summary><ul id="pull-commits"></ul></details>
+      <details><summary><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg><span id="pull-commits-count"></span></summary><p class="small">All of this goes out, also lines that a later commit took away again.</p><ul id="pull-commits"></ul></details>
+      <p id="pull-both" hidden></p>
       <label class="tick" id="pull-checks"><input type="checkbox"> <span></span></label>
       <p class="small">If this project has checks on GitHub, they run what you push.</p>
       <div class="ends"><button class="solid"></button></div>

@@ -1571,7 +1571,8 @@ none is a room tool. They need the wall, and so a Mac.
 - **The login** is that of GitHub's own program, `gh`: the human's, or 2.108.0 in `programs/gh` in the home, which is installed only if it has the known SHA-256. `connect_github` runs
   `gh auth login --web` without a terminal and hands the page the code that gh prints; the human enters it at `github.com/login/device`. gh keeps the
   login in the keychain and gives it to git as a credential helper, for github.com alone. The hub never has it. Its scopes are gh's own (`repo`, `read:org`, `gist`) and `workflow`,
-  without which GitHub refuses changes to a project's checks. If the keychain does not take it, gh would write it to a file: then the hub has gh sign out again. `~/.config/gh` is closed to agents as the keychain is (§6).
+  without which GitHub refuses changes to a project's checks. If the keychain does not take it, gh would write it to a file: then the hub has gh sign out again. `~/.config/gh` is closed to agents as the keychain is (§6), and gh gets
+  no other folder and no token from the hub's environment. If GitHub does not let this login see the repository, or push to it, the page says whose login it is and offers another one.
 - **What an agent has changed** (`changes`) is counted behind the wall in its own folder, because its settings of git count there. That includes what is not committed, and
   happens with a copy of the index and a place of its own for new objects, so git can change nothing but that. Whether the folder is a copy or a worktree of the project, whose `.git` git then has to read, the hub knows; it does not look at the
   folder for that, because the agent can make it look like either. The page asks when a turn of its ends. The count starts where the agent's copy or branch left the project.
@@ -1579,11 +1580,13 @@ none is a room tool. They need the wall, and so a Mac.
   so does a merge that is not finished. An agent in a worktree commits by itself, since that changes the project's `.git` and needs the human's leave (§9); the page says if there is more.
   Then the hub takes the commit out as a test run does (§10.1), and git goes online in a new bare repository. The commit and its history are copied there and not borrowed, for the same reason as in §10.1: what the human has
   seen under a commit's name is what is pushed under it. There is nothing else of the project in it: no settings, hooks, branches, grafts or replacements. It fetches the default branch over https alone, and lists the commits and the files that
-  GitHub does not have there. Files that the work brought and deleted again are listed too, as the history still has them. For files in `.github/workflows` the human has to tick that they have read them: GitHub runs those as soon as they
-  are pushed, with the repository's secrets. The repository is the one in the project's `remote.origin.url`, read as data; only an address on github.com counts. An agent without a
+  GitHub does not have there. Files that the work brought and deleted again are listed too, as the history still has them. So are the whole words and the author of every commit, and how many of the commits are the human's own. For files in `.github/workflows` the human has to tick that they have read them: GitHub runs those as soon as they
+  are pushed, with the repository's secrets. That counts each one in the branch which is not the same in GitHub's default branch now: an agent that began before the project deleted one would bring it back.
+  Files that both sides have changed are named (git 2.38 or newer), and a file that belongs in Git LFS is refused (2.40). The repository is the one in the project's `remote.origin.url`, read as data; only an address on github.com counts. An agent without a
   sandbox could have written it, and so the page shows it, with who can read it there.
-- **`open_pull`** takes only what was shown last: the same repository, base and commit. It pushes that one commit to `room/<room>/<agent>`, never forced. If that branch has something on GitHub that the commit has not, it is left as it is, and the next name is taken (`…-2`). Then it opens the
-  pull request, unless one is open for that branch. If that fails after the push, it says what GitHub said, and the branch stays.
+- **`open_pull`** takes only what was shown last: the same repository, base and commit. It pushes that one commit to `room/<room>/<agent>`, never forced. If that branch has something on GitHub that the commit has not, it is left as it is, and the next name is taken (`….2`; no agent's name has a dot). Then it opens the
+  pull request, unless one is open for that branch. If that fails after the push, it says what GitHub said, in the room too, and the branch stays. Which pull request is open for which agent is in the file `pulls` in the home; GitHub's answer
+  at the next look takes its place.
 - **Names** of files and commits are the agent's: the page spells out signs that cannot be seen (§9).
 - The Mac app opens two kinds of address in the human's browser, and no other: `github.com/login/device`, and a pull request's.
 

@@ -23,9 +23,14 @@ if args[:2] == ["auth", "login"]:
     while not (Path.home() / "entered").exists():
         time.sleep(0.05)
     KNOWN.write_text(json.dumps(known | {"login": "ada"}))
+    print("\u2713 Logged in as ada", file=sys.stderr)
     if "plain" in known:
         print("! Authentication credentials saved in plain text", file=sys.stderr)
 elif args[:2] == ["auth", "logout"]:
+    if args[4:] != ["--user", "ada"]:
+        no(1, "unable to determine which account to log out of, please specify `--hostname` and `--user`")
+    if "stuck" in known:
+        no(1, "permission denied")
     KNOWN.write_text(json.dumps(known | {"login": None}))
 elif not known["login"]:
     no(4, "To get started with GitHub CLI, please run:  gh auth login")

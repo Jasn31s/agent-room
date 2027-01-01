@@ -615,14 +615,14 @@ function renderWork() {
     work.set(a.id, { ...known, after });
     if (after !== "its turn") lookAt(a.id, after);
   }
-  const out = state.agents.filter((a) => work.get(a.id)?.count);
+  const out = state.agents.filter((a) => work.get(a.id)?.count || work.get(a.id)?.why);
   $("work").hidden = !out.length;
   sync($("outgoing"), out, makeWork, (el, a) => {
-    const { pull, new: more, ...now } = work.get(a.id);
-    if (el.was === (el.was = JSON.stringify([now, pull, more]))) return;
-    el.querySelector(".lines").replaceChildren(...lines(now));
-    el.querySelector(".lines").title = plural(now.count, "file");
-    el.querySelector("button").hidden = pull && !more;
+    const { pull, new: more, why, ...now } = work.get(a.id);
+    if (el.was === (el.was = JSON.stringify([now, pull, more, why]))) return;
+    el.querySelector(".lines").replaceChildren(...why ? [why] : lines(now));
+    el.querySelector(".lines").title = why || plural(now.count, "file");
+    el.querySelector("button").hidden = why || pull && !more;
     put(el.querySelector("button span"), "box" in a ? pull ? "Commit & push" : "Commit, push & PR" : pull ? "Push" : "Push & PR");  // a worktree's agent commits by itself
     const link = el.querySelector("a");
     link.hidden = !pull;
@@ -631,9 +631,9 @@ function renderWork() {
 }
 
 async function lookAt(id, after) {
-  const answer = await act("changes", { agent_id: id }, h("p"));  // without the sandbox there is nothing to show
-  if (!answer || work.get(id)?.after !== after) return;
-  work.set(id, { ...answer.result, after });
+  const error = h("p"), answer = await act("changes", { agent_id: id }, error);
+  if (work.get(id)?.after !== after) return;
+  work.set(id, { ...answer?.result, why: error.textContent, after });
   renderWork();
 }
 
@@ -653,6 +653,13 @@ function step(name, news = "") {
   put($("pull-news"), news);
 }
 
+function signIn(why = "") {
+  $("code-is").hidden = $("enter-code").hidden = true;
+  $("get-code").hidden = false;
+  put($("get-code"), why ? "Use another account" : "Connect GitHub");
+  step("sign-in", why);
+}
+
 async function prepare(a) {
   whose = a;
   mine?.abort();
@@ -662,15 +669,12 @@ async function prepare(a) {
   if (!pull.open) pull.showModal();
   const answer = await act(a ? "prepare_pull" : "github_login", a ? { agent_id: a.id } : {}, pullError, now.signal);
   if (mine !== now) return;
+  if (!a) return signIn(answer?.result && `Connected as ${answer.result}.`);
+  lookAt(a.id, work.get(a.id)?.after);
   if (!answer) return step("");
-  if (!a && answer.result) return step("", `Connected as ${answer.result}.`);
-  if (!answer.result?.repo) {
-    $("code-is").hidden = $("enter-code").hidden = true;
-    $("get-code").hidden = false;
-    return step("sign-in");
-  }
+  if (!answer.result.repo) return signIn(answer.result.why);
   bundle = answer.result;
-  const all = bundle.commits.map((c) => c.slice(c.indexOf(" ") + 1).replace(HIDDEN, "")), own = all.filter((w) => !w.startsWith("Work of ")), words = own.length ? own : all;
+  const all = bundle.commits.map(([, , words]) => words.split("\n")[0].replace(HIDDEN, "")), own = all.filter((w) => !w.startsWith("Work of ")), words = own.length ? own : all;
   const old = bundle.pull;
   const rest = (n, shown) => n > shown ? [h("li", {}, `and ${n - shown} more, which you can only see on GitHub`)] : [];
   step("pull-form");
@@ -684,21 +688,27 @@ async function prepare(a) {
     ...rest(bundle.count, bundle.files.length));
   $("pull-open").hidden = !bundle.open;
   $("pull-moved").hidden = !bundle.moved;
+  $("pull-yours").hidden = !bundle.yours;
+  put($("pull-yours"), `${plural(bundle.yours, "commit")} here ${bundle.yours === 1 ? "is" : "are"} from your project, from before ${a.name} began, and not on GitHub yet. ${bundle.yours === 1 ? "It goes" : "They go"} out too.`);
+  $("pull-both").hidden = !bundle.both_count;
+  $("pull-both").replaceChildren("GitHub can't merge this by itself, as both sides have changed ", ...few(bundle.both, bundle.both_count), ". You can open it, and then press Resolve conflicts on its page there.");
   $("pull-gone").hidden = !bundle.gone_count;
   put($("pull-gone").querySelector("span"), `${plural(bundle.gone_count, "file")} that it deleted again. In the history everybody who can read the repository can still read ${bundle.gone_count === 1 ? "it" : "them"}`);
   $("pull-gone").querySelector("ul").replaceChildren(...bundle.gone.map((name) => h("li", {}, visible(name))), ...rest(bundle.gone_count, bundle.gone.length));
   const tick = $("pull-checks").querySelector("input");
-  tick.required = Boolean(bundle.checks);
+  tick.required = Boolean(bundle.checks_count);
   tick.checked = false;
-  $("pull-checks").hidden = !bundle.checks;
-  put($("pull-checks").querySelector("span"), `I have read the ${bundle.checks === 1 ? "file" : `${bundle.checks} files`} in .github/workflows: GitHub runs ${bundle.checks === 1 ? "it" : "them"} at once, with this repository's secrets`);
+  $("pull-checks").hidden = !bundle.checks_count;
+  $("pull-checks").querySelector("span").replaceChildren("I have read ", ...few(bundle.checks, bundle.checks_count), `: GitHub runs ${bundle.checks_count === 1 ? "it" : "them"} at once, with this repository's secrets`);
   put($("pull-commits-count"), plural(bundle.commits.length + bundle.more, "commit"));
-  $("pull-commits").replaceChildren(...bundle.commits.map((c) => h("li", {}, visible(c))), ...rest(bundle.commits.length + bundle.more, bundle.commits.length));
+  $("pull-commits").replaceChildren(...bundle.commits.map(([short, by, words]) => h("li", {}, h("span", {}, visible(words)), h("span", { className: "by" }, `${short} by `, visible(by)))), ...rest(bundle.commits.length + bundle.more, bundle.commits.length));
   const go = pullForm.querySelector(".solid");
   put(go, old ? "Push" : "Push and open pull request");
   go.disabled = old?.commit === bundle.commit;
   if (go.disabled) done(old, "GitHub has all of it already: pull");
 }
+
+const few = (names, n) => [...names.slice(0, 20).flatMap((name, i) => [i ? ", " : "", h("b", {}, visible(name))]), n > 20 ? ` and ${n - 20} more` : ""];
 
 function done({ number, url }, before = "Pull") {
   step("pull-link", `${before} request #${number} is open.`);
@@ -711,9 +721,10 @@ pullForm.onsubmit = async (event) => {
   event.preventDefault();
   const a = whose, now = mine, { title, text } = pullForm.elements;
   step("", "Pushing\u2026");
-  const answer = await act("open_pull", { agent_id: a.id, repo: bundle.repo, base: bundle.base, commit: bundle.commit, title: title.value, text: text.value }, pullError);
+  const error = h("p"), answer = await act("open_pull", { agent_id: a.id, repo: bundle.repo, base: bundle.base, commit: bundle.commit, title: title.value, text: text.value }, error);
   lookAt(a.id, work.get(a.id)?.after);
-  if (mine !== now) return;
+  if (mine !== now) return;  // closed meanwhile: the room is told too
+  put(pullError, error.textContent);
   if (answer) done(answer.result);
   else step("pull-form");
 };
@@ -732,7 +743,7 @@ $("get-code").onclick = async () => {
   $("get-code").hidden = true;
   $("code-is").hidden = $("enter-code").hidden = false;
   const login = await act("github_login", {}, pullError, now.signal);
-  if (mine === now) login ? prepare(whose) : step("sign-in");
+  if (mine === now) login ? prepare(whose) : signIn();
 };
 
 // ---- tests: what Agent Room runs itself, on a commit

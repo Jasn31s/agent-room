@@ -332,6 +332,17 @@ def _choice(choice):
             and isinstance(model := choice.get("model", "x"), str) and bool(MODEL.fullmatch(model)) and _plain(model))
 
 
+def _pulled(kept):
+    """Whether this is what was kept of a pull request."""
+    return (isinstance(kept, dict) and kept.keys() == {"pull", "tree"} and isinstance(kept["tree"], str) and isinstance(pull := kept["pull"], dict)
+            and isinstance(pull.get("number"), int) and isinstance(pull.get("url"), str) and pull["url"].startswith(f"{github.SITE}/"))
+
+
+def _why(e):
+    """What the human reads when git or the disk has failed. A time limit has no words of its own."""
+    return str(e) or "git took too long on this project. Try again when this computer is less busy"
+
+
 def _typed(config):
     return {k: (type(v).__name__, v) for k, v in config.items()}
 
@@ -542,7 +553,8 @@ class Hub:
         self._attached = {}              # sha256(attach token) -> agent_id, for the attach tokens in force
         self._later = set()              # message ids: the human wants them read only when the agent is done with what it does now
         self._runs = {}                  # test_runs id -> Run, for the runs this hub has not seen end
-        self._offers, self._sent = {}, {}  # agent_id -> what the human was shown last of its work for GitHub, and what went there
+        self._offers = {}                # agent_id -> what the human was shown last of its work for GitHub
+        self._sent = self._kept("pulls", _pulled)  # agent_id -> the pull request that is open for its work, and the tree that went there
         self._signing = None             # the task in which GitHub's own program signs the human in
         self._wall = None                # the task of the look at the wall (§10.3), from its first use on
         self._turn = asyncio.Lock()      # one run at a time: they share a folder, and must not disturb each other
@@ -986,6 +998,7 @@ class Hub:
                 "VALUES (?,?,?,?,?,?,?)", (room_id, prof[0], name, kind, mode, "attached" if token else "stopped",
                                            token and _hash(token))).lastrowid
             self._keep_choice(agent_id, choice)
+            self._keep_pull(agent_id)
         if token:
             self._attached[_hash(token)] = agent_id  # in force only once it is stored
         return agent_id, token
@@ -1888,8 +1901,11 @@ class Hub:
             await self._walled()
             project = self._project(a["room_id"])[0]
             return a, project, self.choices[agent_id]["box"] if self._boxed(a) else await git.base(self.home, project, a["branch"])
-        except (git.GitError, fence.NoFence) as e:
-            raise HubError(e) from None
+        except (git.GitError, fence.NoFence, OSError) as e:
+            raise HubError(_why(e)) from None
+
+    def _keep_pull(self, agent_id, pull=None, tree=""):
+        self._sent = self._keep("pulls", self._sent, agent_id, pull and {"pull": pull, "tree": tree})
 
     async def changes(self, agent_id):
         """Human action: what an agent has changed by now, committed or not, and the pull request that already has all of it."""
@@ -1897,31 +1913,32 @@ class Hub:
         try:
             found = await github.changes(self.home, a["worktree_path"], base, None if self._boxed(a) else project)
         except (git.GitError, OSError) as e:
-            raise HubError(e) from None
+            raise HubError(_why(e)) from None
         sent = self._sent.get(agent_id, {})
         return {**found, "pull": sent.get("pull"), "new": found["tree"] != sent.get("tree")}
 
     async def prepare_pull(self, agent_id):
         """Human action: commit what an agent in the sandbox has not, and say what a pull request of its work would hold. Nothing goes out. Without "repo" in the answer,
-        the human has to connect GitHub first. "open": there is more that an agent outside the sandbox has not committed."""
+        the human has to connect GitHub first, or with another account: then "why" says so. "open": there is more that an agent outside the sandbox has not committed."""
         a, project, base = await self._outgoing(agent_id)
-        if a["state"] == "running":
-            raise HubError(f"{a['name']} is still at work. Wait until it is done, or interrupt it")
         try:
-            place = await github.place(self.home, project)
-            if not await github.who(self.home):
+            place, me = await github.place(self.home, project), await github.who(self.home)
+            if not me:
                 return {}
+            if self.agent(agent_id)["state"] == "running":
+                raise HubError(f"{a['name']} is still at work. Wait until it is done, or interrupt it")
             if self._boxed(a):
                 await github.commit_all(self.home, a["worktree_path"], a["name"])
             sha = await self._head(a)
             if sha in (None, base):
-                raise HubError(f"{a['name']} has not changed anything yet" if self._boxed(a) else f"{a['name']} has not committed anything yet. Ask it to commit its work")
-            offer = self._offers[agent_id] = await github.look(self.home, project, place, self.branch(a), sha)
+                raise HubError(f"{a['name']} has not changed anything yet" if self._boxed(a) else f"{a['name']} has committed nothing that your project has not. Ask it to commit its work")
+            offer = self._offers[agent_id] = await github.look(self.home, me, project, place, self.branch(a), base, sha)
+            self._keep_pull(agent_id, offer["pull"], offer["tree"] if offer["pull"] and offer["pull"]["commit"] == sha else "")
             return {**offer, "open": not self._boxed(a) and (await github.changes(self.home, a["worktree_path"], base, project))["tree"] != offer["tree"]}
-        except github.NotSignedIn:
-            return {}
+        except github.NotSignedIn as e:
+            return {"why": str(e)}
         except (git.GitError, OSError) as e:
-            raise HubError(e) from None
+            raise HubError(_why(e)) from None
 
     async def open_pull(self, agent_id, repo, base, commit, title, text=""):
         """Human action: push the commit that they have just been shown to where they have been shown, and open its pull request."""
@@ -1935,9 +1952,10 @@ class Hub:
         try:
             pull = await github.send(self.home, self._project(a["room_id"])[0], offer, title.strip(), text)
         except (git.GitError, OSError) as e:
-            raise HubError(e) from None
+            self._system(a["room_id"], f"The work of {a['name']} did not get into a pull request: {_why(e)}")  # the human may have closed the dialog
+            raise HubError(_why(e)) from None
         self._offers.pop(agent_id, None)
-        self._sent[agent_id] = {"pull": pull, "tree": offer["tree"]}
+        self._keep_pull(agent_id, pull, offer["tree"])
         self._open()
         self._system(a["room_id"], f"The work of {a['name']} up to commit {commit[:12]} is on GitHub, in pull request #{pull['number']} of {repo}: {pull['url']}")
         return pull
@@ -1957,16 +1975,20 @@ class Hub:
     async def github_login(self):
         """Human action: wait until they have signed in. Returns their name there."""
         self._open()
+        signing = self._signing
         try:
-            if self._signing:
-                await asyncio.shield(self._signing)
+            if signing:
+                await asyncio.shield(signing)
             return await github.who(self.home)
         except (git.GitError, OSError) as e:
-            raise HubError(e) from None
+            raise HubError(_why(e)) from None
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():  # nobody waits for the answer any more
                 raise
             raise HubError("another code was asked for meanwhile") from None
+        finally:
+            if signing and signing.done() and self._signing is signing:  # told once
+                self._signing = None
 
     async def verify(self, room_id, ref=None, agent_id=None, shown=None, outside=False):
         """Have the hub run the room's commands on a commit. Returns {"run", "commit"} once that is on record.

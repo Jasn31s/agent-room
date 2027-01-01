@@ -126,12 +126,14 @@ On a Mac, in a project that is on GitHub, a line under the room's name says what
 commits what an agent in the sandbox has not committed yet and shows you where it would go, whether everybody can read it there, and the files and commits. An agent outside the sandbox commits by itself: ask it to.
 New files such as `.env` and `node_modules` stay on your Mac.
 Nothing leaves your Mac until you press "Push and open pull request". Later work of the same agent goes into the same pull request while that is open.
+If GitHub says that you can't push there, press "Use another account", or follow what it says about a fork.
 
 The first time, you connect GitHub: you enter a code on github.com. GitHub's own program, [gh](https://cli.github.com), signs you in and keeps the login in
 your keychain. Agent Room gets it if you don't have it. With that login gh can read and change all of your repositories. Agent Room uses it only when you press one of these buttons, and no agent
 in the sandbox can reach it. An agent outside the sandbox works with your rights, so it asks you before it uses gh.
 
 Look at the files first if what they do matters: on GitHub, a pull request can start the project's own checks. If the agent changed those checks themselves, in `.github/workflows`, you have to tick that you have read them.
+It also says which files have changed on GitHub meanwhile as well: then press Resolve conflicts on the pull request's page.
 Agent Room merges nothing, and it doesn't make a new repository: put a new project on GitHub with GitHub Desktop first.
 
 ## Until it's done
