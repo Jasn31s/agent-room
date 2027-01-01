@@ -31,15 +31,20 @@ DEVICE = f"{SITE}/login/device"  # where the human enters the code
 CODE = re.compile(r"\b[0-9A-Z]{4}-[0-9A-Z]{4}\b")
 PLACE = re.compile(r"(?:https://(?:[^/@\s]*@)?(?:www\.)?github\.com/|(?:ssh://)?git@github\.com[:/])([\w-][\w.-]*/[\w.-]+?)(?:\.git)?/?", re.A | re.I)
 NAME = re.compile(r"[\w-][\w.-]*/[\w.-]+", re.A)
-ASK, MOVE, SIGN_IN = 30, 300, 900  # seconds: for an answer, for commits on their way, and for the human in their browser
+ASK, MOVE, SIGN_IN = 200, 300, 960  # seconds: for an answer (gh may renew its login meanwhile, and loses it if it is killed then), for commits on their way, and for the human in their browser
 SHOWN = 300  # files, and commits, that the human can look at here
 CHECKS = ".github/workflows/"  # what lies there GitHub runs, with the repository's secrets, as soon as it is pushed
 NUMBERS = "--numstat -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=dirty"
+# What nobody wants in there, if the project has no .gitignore. Git goes by it only for files that are new to it.
+ADD = '''printf '%s\\n' .DS_Store .env .env.local node_modules/ .venv/ venv/ __pycache__/ > "$TMPDIR/ignore" && git -c core.excludesFile="$TMPDIR/ignore" add -A'''
 # Behind the wall, in the agent's own folder. What it has not committed counts too. Its index and its objects stay as they are.
 LOOK = f'''objects="$(git rev-parse --path-format=absolute --git-path objects)" && cp "$(git rev-parse --git-path index)" "$TMPDIR/index" && mkdir "$TMPDIR/objects" &&
-export GIT_INDEX_FILE="$TMPDIR/index" GIT_OBJECT_DIRECTORY="$TMPDIR/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" && git add -A &&
+export GIT_INDEX_FILE="$TMPDIR/index" GIT_OBJECT_DIRECTORY="$TMPDIR/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" && {ADD} &&
 git write-tree && git diff --cached {NUMBERS} "$BASE"'''
-COMMIT = '''git add -A && { git diff --cached --quiet || git -c core.hooksPath=/dev/null -c commit.gpgSign=false commit --quiet --no-verify -m "$MESSAGE"; }'''
+COMMIT = '''if [ -n "$(git ls-files -u)" ]; then echo 'it is in the middle of a merge: ask it to finish that' >&2; exit 1; fi
+''' + ADD + ''' || exit 1
+if git diff --cached --raw HEAD | grep -q '^:000000 160000'; then echo 'it made a repository inside its folder: ask it to delete the .git in there' >&2; exit 1; fi
+{ git diff --cached --quiet || git -c core.hooksPath=/dev/null -c commit.gpgSign=false commit --quiet --no-verify -m "$MESSAGE"; }'''
 
 
 # ---- what an agent has changed ----------------------------------------------------------------
@@ -63,6 +68,8 @@ async def _behind_the_wall(home, folder, line, write=(), read=(), **env):
         with (new / "out").open("w+b") as out:
             code, tail = await git.walled(line, env, folder, git.WRITE, (), (tmp, *write), new / "rules", home, (folder, *read), out)
             if code != 0:
+                if b"does not have a commit checked out" in tail.kept:
+                    raise GitError("the agent made a repository inside its folder: ask it to delete the .git in there")
                 raise GitError(f"git could not read the agent's folder: {scrub(tail.kept.decode(errors='replace')).strip()[-200:] or 'it took too long'}")
             out.seek(0)
             return out.read()
@@ -136,6 +143,8 @@ async def _api(home, path, fields, body=None):
         return None
     if code is None or "error connecting" in why or "dial tcp" in why:
         raise GitError("GitHub did not answer. Is this computer online?")
+    with suppress(ValueError, LookupError, TypeError):
+        why = scrub("; ".join(one["message"] for one in json.loads(said)["errors"])) or why
     raise GitError(f"GitHub said no: {why.removeprefix('gh: ')[:300]}")
 
 
@@ -171,7 +180,7 @@ async def sign_in(home, told):
         await install(home)
     async with _folder(home) as new:
         with (new / "said").open("w+b") as out:
-            login = [_gh(home), "auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web", "--skip-ssh-key"]
+            login = [_gh(home), "auth", "login", "--hostname", "github.com", "--web", "--scopes", "workflow"]  # without it GitHub refuses changes to the project's checks
             running = asyncio.ensure_future(git._execute(["/bin/sh", "-c", 'exec "$@" 2>&1', "sh", *login], _env(), new, SIGN_IN, out=out))
             try:
                 while not running.done():
@@ -183,8 +192,9 @@ async def sign_in(home, told):
                     await _run([_gh(home), "auth", "logout", "--hostname", "github.com"], new)
                     raise GitError("your keychain did not take GitHub's login, so it was not kept. Unlock the keychain, then try again")
                 if running.result()[0] != 0:
-                    why = said.splitlines()[-1:]
-                    raise GitError(f"GitHub was not connected: {why[0][:200] if why and not CODE.search(why[0]) else 'the code was not entered in time. Try again'}")
+                    why = (said.splitlines() or [""])[-1]
+                    raise GitError("the code was not entered within 15 minutes. Get a new one" if running.result()[0] is None or "deadline exceeded" in why or "expired" in why
+                                   else f"GitHub was not connected: {why[:200]}")
             finally:
                 running.cancel()
                 await asyncio.wait([running])
@@ -197,7 +207,7 @@ async def place(home, project):
     _, shared = git._git_dirs(project)
     address = await git._git("config", "--file", str(shared / "config"), "--get", "remote.origin.url", cwd=home, check=False)
     if not address:
-        raise GitError("this project is not on GitHub yet. Put it there first, for example with Publish in GitHub Desktop")
+        raise GitError(f"this project is only on this computer so far. In GitHub Desktop (desktop.github.com) choose File, Add Local Repository, pick {project} and press Publish repository. Then try again")
     if not (found := PLACE.fullmatch(address.splitlines()[-1])):
         raise GitError("this project comes from somewhere else than github.com, and Agent Room can only open pull requests there")
     return found[1]
@@ -212,7 +222,7 @@ async def _repository(home, project, sha):
     async with _folder(home) as new:
         await git._git("init", "--quiet", "--bare", "--template=", "it", cwd=new)
         await git._git("fetch", "--quiet", "--no-auto-gc", "--no-tags", str(view), sha, cwd=new / "it", limit=MOVE)
-        online = (*git.ONLINE, "-c", f"credential.{SITE}.helper=!{shlex.quote(_gh(home) or 'gh')} auth git-credential")
+        online = (*git.ONLINE, "-c", "push.negotiate=true", "-c", f"credential.{SITE}.helper=!{shlex.quote(_gh(home) or 'gh')} auth git-credential")
 
         async def run(*args, check=True):
             code, said, why = await _run([*git.GIT, *online, *args], new / "it", MOVE)
@@ -220,6 +230,8 @@ async def _repository(home, project, sha):
                 raise GitError("it took too long. Is this computer online?")
             if code and check:
                 lines = [line.strip() for line in why.splitlines() if line.startswith(("remote: ", "fatal: ", " ! ["))]  # the last one only says that it failed
+                if "`workflow` scope" in why:
+                    raise GitError("your login in GitHub's program gh may not change the project's checks. Enter this in Terminal, then try again: gh auth refresh -h github.com -s workflow")
                 raise GitError(f"git {args[0]} failed: {' '.join(line.removeprefix('remote: ') for line in lines)[:600] or why[-200:]}")
             return None if code else said
         yield run
@@ -230,21 +242,36 @@ async def look(home, project, slug, branch, sha):
     about = await _api(home, f"repos/{slug}", "{repo:.full_name,private,base:.default_branch,archived,push:.permissions.push}|tojson")
     if about is None or not NAME.fullmatch(about["repo"]):
         raise GitError(f"GitHub shows you no repository {slug}. Is it yours, and are you signed in to the right account?")
-    if about.pop("archived") or not about.pop("push"):
-        raise GitError(f"you cannot push to {about['repo']}. Ask its owner for the right to write there")
+    if about.pop("archived"):
+        raise GitError(f"{about['repo']} is archived on GitHub, so nothing can be pushed there")
+    if not about.pop("push"):
+        raise GitError(f"{about['repo']} belongs to somebody else. Press Fork on its page on GitHub, and make a new room here from the address of your fork")
     async with _repository(home, project, sha) as run:
-        await run("fetch", "--quiet", "--no-tags", "--no-auto-gc", f"--negotiation-tip={sha}", f"{SITE}/{about['repo']}.git", f"refs/heads/{about['base']}:refs/heads/base")
+        try:
+            await run("fetch", "--quiet", "--no-tags", "--no-auto-gc", f"--negotiation-tip={sha}", f"{SITE}/{about['repo']}.git", f"refs/heads/{about['base']}:refs/heads/base",
+                      f"refs/heads/{branch}*:refs/heads/there*")
+        except GitError as e:
+            raise GitError(f"{about['repo']} on GitHub is still empty. Put your project there first, for example with GitHub Desktop") if "couldn't find remote ref" in str(e) else e
+        there = (await run("for-each-ref", "--format=%(refname)", "refs/heads/there*")).decode().split()
+        # A branch there can have what this commit has not: the agent has rewritten its work, or somebody has changed it on GitHub. Nothing is forced, so the next name is taken
+        n, more = 1, ""
+        while f"refs/heads/there{more}" in there and await run("merge-base", "--is-ancestor", f"refs/heads/there{more}", sha, check=False) is None:
+            n += 1
+            more = f"-{n}"
+        branch += more
         since = await run("merge-base", "refs/heads/base", sha, check=False)
         if since is None:
             raise GitError(f"this work and {about['base']} on GitHub have no common history")
         commits = (await run("log", "-z", "--format=%h %s", f"refs/heads/base..{sha}")).decode(errors="replace").split("\0")[:-1]
+        if not commits:
+            raise GitError(f"all of this work is in {about['base']} on GitHub already")
         past = await run("log", "-c", "--format=", "--name-only", "-z", "--no-renames", f"refs/heads/base..{sha}")
         changed = _changed(await run("diff", *NUMBERS.split(), since.decode().strip(), sha))
         now = await run("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", since.decode().strip(), sha)
         gone = sorted({*past.split(b"\0")} - {*now.split(b"\0")} - {b""})
         tree = (await run("rev-parse", f"{sha}^{{tree}}")).decode().strip()
     pulls = await _api(home, f"repos/{about['repo']}/pulls?state=open&head={about['repo'].split('/')[0]}:{branch}", "[.[]|{number,url:.html_url,commit:.head.sha}]|tojson")
-    return {**about, "branch": branch, "commit": sha, "tree": tree, "commits": commits[:SHOWN], "more": max(len(commits) - SHOWN, 0), **changed,
+    return {**about, "branch": branch, "moved": bool(more) and f"refs/heads/there{more}" not in there, "commit": sha, "tree": tree, "commits": commits[:SHOWN], "more": max(len(commits) - SHOWN, 0), **changed,
             "checks": sum(name.startswith(CHECKS.encode()) for name in now.split(b"\0")), "gone": [name.decode(errors="replace") for name in gone[:SHOWN]], "gone_count": len(gone),
             "pull": next((_pull(about["repo"], p) for p in pulls or []), None)}
 

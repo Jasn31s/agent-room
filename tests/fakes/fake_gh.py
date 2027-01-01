@@ -46,7 +46,8 @@ elif args[0] == "api":
         print(json.dumps([{k: pull[k] for k in ("number", "url", "commit")} for pull in known["pulls"] if pull["head"] == found[2]]))
     elif (found := re.fullmatch(r"repos/([^/]+/[^/]+)/pulls", path)) and "POST" in args:
         if "says" in known:
-            no(1, known["says"])
+            print(json.dumps({"message": "Validation Failed", "errors": [{"message": known["says"]}]}))
+            no(1, "gh: Validation Failed (HTTP 422)")
         pull = json.loads(Path(args[args.index("--input") + 1]).read_text())
         pull |= {"number": 7, "url": f"{known['site']}/{found[1]}/pull/7", "commit": ""}
         KNOWN.write_text(json.dumps(known | {"pulls": [*known["pulls"], pull]}))

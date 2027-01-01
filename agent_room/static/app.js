@@ -683,6 +683,7 @@ async function prepare(a) {
   $("pull-files").replaceChildren(...bundle.files.map(([name, added, removed]) => h("li", {}, h("span", {}, visible(name)), h("span", { className: "lines" }, ...added === null ? ["not text"] : lines({ added, removed })))),
     ...rest(bundle.count, bundle.files.length));
   $("pull-open").hidden = !bundle.open;
+  $("pull-moved").hidden = !bundle.moved;
   $("pull-gone").hidden = !bundle.gone_count;
   put($("pull-gone").querySelector("span"), `${plural(bundle.gone_count, "file")} that it deleted again. In the history everybody who can read the repository can still read ${bundle.gone_count === 1 ? "it" : "them"}`);
   $("pull-gone").querySelector("ul").replaceChildren(...bundle.gone.map((name) => h("li", {}, visible(name))), ...rest(bundle.gone_count, bundle.gone.length));
