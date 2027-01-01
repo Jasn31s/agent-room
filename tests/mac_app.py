@@ -494,6 +494,17 @@ else: (here / args[1]).write_text({{"install": "out", "plan": "plan", "key": "pa
             "HUB agent_room --app", "ROOM #1", "RUNS sign-in claude key sk-ant-api03-refused-0000000000",  # who pays may have changed: the human is asked
             "Turn on the real AIs? | Turn On | Not Now | Claude Code 2.1.358: your subscription. It has its limits.", "HUB agent_room --app --live claude", "ROOM #1"], 20)
 
+    async def test_the_page_can_open_two_kinds_of_address_at_github_and_no_other(self):
+        box, said, left = self.presses()
+        app, page = await self.begin("-r", str(box))
+        good = ["https://github.com/login/device", "https://github.com/ada/parser.js/pull/7"]
+        for address in ("https://github.com/login/device?x=1", "https://github.com/login/oauth/authorize", "http://github.com/login/device", "https://github.com.evil.example/a/b/pull/1",
+                        "https://github.com@evil.example/login/device", "https://github.com/a/b/pull/1/../../settings", "https://github.com/a/b/pull/1#x", "https://github.com/a/b/pull/1\n", "file:///etc/passwd", *good):
+            self.assertIsNone(await page.evaluate("(address) => open(address, '_blank', 'noopener')", address))
+        opened = lambda: [line.removeprefix("OPENS ") for line in said.read_text().splitlines() if line.startswith("OPENS ")]  # noqa: E731
+        await until(lambda: opened()[-1:] == good[1:], 20)
+        self.assertEqual(opened(), ["https://github.com/a/b/pull/1", *good])  # a line break is no part of an address
+
     def test_the_app_knows_the_form_of_a_key_as_doctor_does(self):
         ais = (ROOT / "app" / "ais.js").read_text()
         for provider, form in doctor.KEYS.items():
