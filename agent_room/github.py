@@ -72,7 +72,8 @@ async def _behind_the_wall(home, folder, line, write=(), read=(), **env):
             if code != 0:
                 if b"does not have a commit checked out" in tail.kept:
                     raise GitError("the agent made a repository inside its folder: ask it to delete the .git in there")
-                raise GitError(f"git could not read the agent's folder: {scrub(tail.kept.decode(errors='replace')).strip()[-200:] or 'it took too long'}")
+                why = scrub(tail.kept.decode(errors="replace")).strip()
+                raise GitError(f"git could not read the agent's folder: {next((line for line in why.splitlines() if line.startswith('fatal: ')), why[-200:]) or 'it took too long'}")
             out.seek(0)
             return out.read()
 
@@ -271,8 +272,8 @@ async def look(home, me, project, slug, branch, start, sha):
         commits = [[short, by, words.strip()] for short, by, words in zip(*[iter(said)] * 3)]
         # What GitHub would make of both. None with a git older than 2.38: then GitHub says it later
         merged, *both = (await run("merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", "refs/heads/base", sha, check=False, fine=(0, 1)) or b"").split(b"\0")
-        if not commits or merged == (await run("rev-parse", "refs/heads/base^{tree}")).strip():
-            raise GitError(f"all of this work is in {about['base']} on GitHub already")
+        if not commits or not any(both) and merged == (await run("rev-parse", "refs/heads/base^{tree}")).strip():
+            raise GitError(f"merging this would change nothing in {about['base']} on GitHub. It was merged there before, or its changes cancel each other out")
         past = await run("log", "-c", "--format=", "--name-only", "-z", "--no-renames", f"refs/heads/base..{sha}")
         numbers = await run("diff", *NUMBERS.split(), since.decode().strip(), sha)
         now = {line.split(b"\t", 2)[2] for line in numbers.split(b"\0")[:-1]}
@@ -280,11 +281,14 @@ async def look(home, me, project, slug, branch, start, sha):
         # GitHub runs what is in the branch. So what the project itself has changed or deleted since the agent began counts too
         runs = await run("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--diff-filter=d", "refs/heads/base", sha, "--", CHECKS)
         checks = sorted({name for name in now if name.startswith(CHECKS.encode())} | {*runs.split(b"\0")} - {b""})
-        here = (await run("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--diff-filter=d", since.decode().strip(), sha)).split(b"\0")[:SHOWN]
-        kinds = await run("check-attr", "-z", f"--source={sha}", "filter", "--", *map(os.fsdecode, filter(None, here)), check=False) or b""  # None with a git older than 2.40
-        if large := [name.decode(errors="replace") for name, _, kind in zip(*[iter(kinds.split(b"\0"))] * 3) if kind == b"lfs"]:
-            raise GitError(f"this project keeps {large[0]} in Git LFS, which Agent Room can't upload. Push this work yourself")
-        yours = int(await run("rev-list", "--count", f"refs/heads/base..{start}", check=False) or 0)
+        here = (await run("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--diff-filter=d", since.decode().strip(), sha)).split(b"\0")[:-1]
+        for i in range(0, len(here), SHOWN):
+            kinds = await run("check-attr", "-z", f"--source={sha}", "filter", "--", *map(os.fsdecode, here[i:i + SHOWN]), check=False) or b""  # None with a git older than 2.40
+            if large := [name.decode(errors="replace") for name, _, kind in zip(*[iter(kinds.split(b"\0"))] * 3) if kind == b"lfs"]:
+                raise GitError(f"this project keeps {large[0]} in Git LFS, which Agent Room can't upload. Push this work yourself")
+        view = git._view(home, project)  # the agent can have rewritten the commit that it began with
+        began = await git._git(f"--git-dir={view}", "merge-base", start, sha, cwd=view, check=False)
+        yours = int(await run("rev-list", "--count", f"refs/heads/base..{began}")) if began else 0
         tree = (await run("rev-parse", f"{sha}^{{tree}}")).decode().strip()
     pulls = await _api(home, f"repos/{about['repo']}/pulls?state=open&head={about['repo'].split('/')[0]}:{branch}", "[.[]|{number,commit:.head.sha}]|tojson")
     return {**about, "branch": branch, "moved": bool(more) and f"refs/heads/there{more}" not in there, "commit": sha, "tree": tree, "more": max(len(commits) - SHOWN, 0), "yours": yours, **_changed(numbers),

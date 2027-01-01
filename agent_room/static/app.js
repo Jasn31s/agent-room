@@ -623,7 +623,7 @@ function renderWork() {
     if (el.was === (el.was = JSON.stringify([now, pull, more, why]))) return;
     el.querySelector(".lines").replaceChildren(...why ? [why] : lines(now));
     el.querySelector(".lines").title = why || plural(now.count, "file");
-    el.querySelector("button").hidden = why || pull && !more;
+    el.querySelector("button").hidden = !why && pull && !more;  // pressing it looks again
     const label = "box" in a ? pull ? "Commit & push" : "Commit, push & PR" : pull ? "Push" : "Push & PR";  // a worktree's agent commits by itself
     put(el.querySelector("button span"), label);
     el.querySelector("button").ariaLabel = `${label}: ${a.name}`;
@@ -636,7 +636,7 @@ function renderWork() {
 async function lookAt(id, after) {
   const error = h("p"), answer = await act("changes", { agent_id: id }, error);
   if (work.get(id)?.after !== after) return;
-  work.set(id, { ...answer?.result, why: error.textContent, after });
+  work.set(id, { ...work.get(id), ...answer?.result, why: error.textContent, after });
   renderWork();
 }
 
@@ -670,9 +670,9 @@ async function prepare(a) {
   if (!pull.open) pull.showModal();
   step("", a ? `Looking at what ${a.name} has changed\u2026` : "Asking GitHub\u2026");
   const answer = await act(a ? "prepare_pull" : "github_login", a ? { agent_id: a.id } : { wait: false }, pullError, now.signal);
+  if (a) lookAt(a.id, work.get(a.id)?.after);
   if (mine !== now) return;
   if (!a) return signIn(answer?.result && `Connected as ${answer.result}.`);
-  lookAt(a.id, work.get(a.id)?.after);
   if (!answer) return step("");
   if (!answer.result.repo) return signIn(answer.result.why);
   bundle = answer.result;
@@ -691,7 +691,7 @@ async function prepare(a) {
   $("pull-open").hidden = !bundle.open;
   $("pull-moved").hidden = !bundle.moved;
   $("pull-yours").hidden = !bundle.yours;
-  put($("pull-yours"), `${plural(bundle.yours, "commit")} here ${bundle.yours === 1 ? "is" : "are"} from your project, from before ${a.name} began, and not on GitHub yet. ${bundle.yours === 1 ? "It goes" : "They go"} out too.`);
+  put($("pull-yours"), `${plural(bundle.yours, "commit")} here ${bundle.yours === 1 ? "is" : "are"} in your own folder too, and not on GitHub yet. ${bundle.yours === 1 ? "It goes" : "They go"} out with this.`);
   $("pull-both").hidden = !bundle.both_count;
   $("pull-both").replaceChildren("GitHub can't merge this by itself, as both sides have changed ", ...few(bundle.both, bundle.both_count), ". You can open it, and then press Resolve conflicts on its page there.");
   $("pull-gone").hidden = !bundle.gone_count;

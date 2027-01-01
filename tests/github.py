@@ -349,6 +349,11 @@ class Pull(Online):
         self.sh("git push -q origin main", other)
         offer = await self.hub.prepare_pull(agent)
         self.assertEqual((offer["both"], offer["both_count"]), (["a.txt"], 1))
+        await self.hub.run_command(agent, "git rm -q a.txt; git commit -qm gone")  # git then keeps theirs, and still it is a conflict
+        offer = await self.hub.prepare_pull(agent)
+        self.assertEqual((offer["both"], offer["yours"]), (["a.txt"], 1))
+        await self.hub.run_command(agent, "git reset -q --soft HEAD~2; git commit -q --amend -m all")  # the human's own commit is in it now, under another name
+        self.assertEqual((await self.hub.prepare_pull(agent))["yours"], 0)
 
     async def test_once_it_is_merged_as_one_commit(self):
         agent = await self.worked()
@@ -358,7 +363,7 @@ class Pull(Online):
         self.commit("true", other)
         self.sh("git push -q origin main; git push -q origin :room/code/t", other)
         self.knows(pulls=[])
-        with self.assertRaisesRegex(HubError, "all of this work is in main on GitHub already"):
+        with self.assertRaisesRegex(HubError, "merging this would change nothing in main on GitHub"):
             await self.hub.prepare_pull(agent)
         await self.hub.run_command(agent, "echo more > c.txt")
         offer = await self.hub.prepare_pull(agent)
@@ -369,11 +374,11 @@ class Pull(Online):
         self.assertEqual((await self.hub.prepare_pull(agent))["count"], 3)
 
     async def test_what_git_lfs_should_have_is_refused(self):
-        agent = await self.worked("echo '*.bin filter=lfs' > .gitattributes; echo large > 'a b.bin'")
+        agent = await self.worked("echo '*.bin filter=lfs' > .gitattributes; echo large > 'a b.bin'; for i in $(seq 302); do echo > \"$i.txt\"; done")
         with self.assertRaisesRegex(HubError, "this project keeps a b.bin in Git LFS"):
             await self.hub.prepare_pull(agent)
         await self.hub.run_command(agent, "git rm -q 'a b.bin'")
-        self.assertEqual((await self.hub.prepare_pull(agent))["count"], 1)
+        self.assertEqual((await self.hub.prepare_pull(agent))["count"], 303)
 
     async def test_the_pull_request_is_known_after_a_restart(self):
         agent = await self.worked()
@@ -401,7 +406,7 @@ class Pull(Online):
         agent = await self.worked()
         await self.opened(agent)
         self.there("git update-ref refs/heads/main room/code/t")
-        with self.assertRaisesRegex(HubError, "all of this work is in main on GitHub already"):
+        with self.assertRaisesRegex(HubError, "merging this would change nothing in main on GitHub"):
             await self.hub.prepare_pull(agent)
         self.sh(f"rm -rf {self.remote}; git init -q --bare {self.remote}")
         with self.assertRaisesRegex(HubError, "ada/parser on GitHub is still empty"):
@@ -707,9 +712,12 @@ class Page(Account, m4_ui.Code):
     async def test_why_its_work_cannot_be_counted_stands_in_its_place(self):
         await self.does("git init -q app; echo x > app/x")
         await expect(self.card).to_contain_text("the agent made a repository inside its folder: ask it to delete the .git in there")
-        await expect(self.card.get_by_role("button")).to_be_hidden()
-        await self.does("rm -rf app; echo two > b.txt")
+        self.sh("rm -rf app; echo one > c.txt", self.tree)
+        await self.card.get_by_role("button").click()  # which looks again
+        await self.press(self.dialog, "Close")
         await expect(self.card).to_have_text("t+1 \u22120Commit, push & PR")
+        await self.does("echo two > b.txt")
+        await expect(self.card).to_have_text("t+2 \u22120Commit, push & PR")
 
     async def test_a_push_that_fails_after_the_dialog_was_closed(self):
         await self.does("echo two > b.txt")
