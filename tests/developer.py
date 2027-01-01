@@ -583,6 +583,7 @@ class Page(Repository, UiCase):
     async def terminal(self):
         await self.press(self.page, "Open a terminal")
         await self.printed("^> *$")
+        await expect(self.page.locator(".xterm-helper-textarea")).to_be_focused()  # it prints a moment before it has the keyboard
 
     async def printed(self, wanted, timeout=8000):
         """The last lines of the terminal in view, without the empty ones."""
@@ -959,9 +960,7 @@ class Page(Repository, UiCase):
         agent_id = await self.launch("bob", "codex")
         await expect(page.locator("#code")).to_be_hidden()
         await page.keyboard.press("Control+`")
-        await self.press(page, "Open a terminal")
-        await self.printed("^> *$")
-        await expect(page.locator(".xterm-helper-textarea")).to_be_focused()  # it prints a moment before it has the keyboard
+        await self.terminal()
         await page.keyboard.press("Control+`")  # no file is open: the only way out leads to the chat
         await expect(page.get_by_label("Message", exact=True)).to_be_focused()
         await self.file("a.txt", None)
